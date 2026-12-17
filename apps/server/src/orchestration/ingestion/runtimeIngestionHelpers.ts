@@ -2331,15 +2331,23 @@ export function runtimeEventToActivities(
           tone: event.payload.status === "failed" ? "error" : "info",
           kind: "task.completed",
           summary:
-            event.payload.status === "failed"
-              ? "Task failed"
-              : event.payload.status === "stopped"
-                ? "Task stopped"
-                : "Task completed",
+            event.payload.reason === "unfinished_at_resume"
+              ? "Stopped (previous session ended)"
+              : event.payload.status === "failed"
+                ? "Task failed"
+                : event.payload.status === "stopped"
+                  ? "Task stopped"
+                  : "Task completed",
           payload: {
             taskId: event.payload.taskId,
             ...(event.payload.runId ? { runId: event.payload.runId } : {}),
             status: event.payload.status,
+            ...(event.payload.durationMs !== undefined
+              ? { durationMs: event.payload.durationMs }
+              : {}),
+            ...(event.payload.reason ? { reason: event.payload.reason } : {}),
+            ...(event.payload.taskType ? { taskType: event.payload.taskType } : {}),
+            ...(event.payload.outputFile ? { outputFile: event.payload.outputFile } : {}),
             ...(event.payload.summary ? { detail: truncateDetail(event.payload.summary) } : {}),
             ...(event.payload.usage !== undefined ? { usage: event.payload.usage } : {}),
           },

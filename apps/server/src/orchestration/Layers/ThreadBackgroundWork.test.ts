@@ -96,6 +96,20 @@ it("classifies inert, monitor, and workflow task starts", () => {
   assert.equal(workflow?.ownership, "workflow");
 });
 
+it("includes the full Claude command duration in the settled row", () => {
+  const result = transitionFromProviderEvent({
+    ...eventBase(2),
+    type: "task.completed",
+    payload: {
+      taskId: RuntimeTaskId.makeUnsafe("shell"),
+      status: "completed",
+      summary: "Build finished",
+      durationMs: 3300,
+    },
+  });
+  assert.equal(result?.latestOutput, "Build finished · 3.3 s");
+});
+
 it.layer(testLayer)("ThreadBackgroundWork", (it) => {
   it.effect("preserves native session identity and reads dismissed owned rows", () =>
     Effect.gen(function* () {

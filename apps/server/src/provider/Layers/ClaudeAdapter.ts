@@ -85,6 +85,7 @@ import {
   buildClaudeToolCompletion,
   CLAUDE_SUBAGENT_TASK_MUTATION_TOOL_NAMES,
   claudeSubagentTaskToolOutput,
+  claudeToolResultMeta,
   readClaudeToolNonExecutionKind,
   storeClaudeToolCompletionArtifact,
 } from "../claudeToolCompletion.ts";
@@ -296,6 +297,7 @@ import {
 } from "../claudeSdkExecutable.ts";
 import {
   claudeHookOnFailureSupported,
+  supportsClaudeVersion,
   claudeInitializeDelivery,
   claudeSettingsDelivery,
   CLAUDE_SETTINGS_INITIALIZE_DELIVERY_MIN_VERSION,
@@ -3293,12 +3295,27 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                 ),
               )
             : completionDraft.envelope;
-          const itemStatus = completion.semanticSuccess ? "completed" : "failed";
-          const toolData = buildToolLifecycleData({
-            toolName: tool.toolName,
-            toolInput: tool.input,
-            result: toolResult.block,
-          });
+          // The CLI uses "cancelled" for other reasons too. Only suppress the
+          // exact paused-call result in the reply whose question we answered.
+          const skippedAfterQuestion =
+            context.turnState?.answeredQuestionMessageId !== undefined &&
+            context.turnState.answeredQuestionMessageId ===
+              context.turnState.assistantStreamMessageId &&
+            toolResult.isError &&
+            readClaudeToolNonExecutionKind(message, tool.itemId) === "cancelled" &&
+            toolResult.text ===
+              "[Tool call skipped: the turn paused before this call ran. Nothing refused it and it had no effects; re-run it if still needed.]";
+          const itemStatus =
+            completion.semanticSuccess || skippedAfterQuestion ? "completed" : "failed";
+          const title = skippedAfterQuestion ? "Skipped: question answered" : tool.title;
+          // Never synthesize a patch or successful task mutation for a skipped call.
+          const toolData = skippedAfterQuestion
+            ? { toolName: tool.toolName }
+            : buildToolLifecycleData({
+                toolName: tool.toolName,
+                toolInput: tool.input,
+                result: toolResult.block,
+              });
 
           const updatedStamp = yield* makeEventStamp(context);
           yield* offerRuntimeEvent({
@@ -3312,8 +3329,8 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             itemId: asRuntimeItemId(tool.itemId),
             payload: {
               itemType: tool.itemType,
-              status: toolResult.isError ? "failed" : "inProgress",
-              title: tool.title,
+              status: toolResult.isError && !skippedAfterQuestion ? "failed" : "inProgress",
+              title,
               ...(tool.detail ? { detail: tool.detail } : {}),
               ...(tool.requestKind ? { requestKind: tool.requestKind } : {}),
               data: toolData,
@@ -3326,20 +3343,25 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             },
           });
 
-          yield* emitToolResultOutput(context, message, tool, toolResult.text);
+          if (!skippedAfterQuestion)
+            yield* emitToolResultOutput(context, message, tool, toolResult.text);
 
-          const resultNote = completion.semanticSuccess
-            ? claudeToolResultNote(tool.toolName, completion.structuredOutput)
-            : undefined;
-          const completedDetail = [tool.detail, resultNote].filter(Boolean).join(" · ");
-          const completedStamp = yield* makeEventStamp(context);
-          // Ingestion files the app under `${eventId}:mcp-app`; the snapshot must match it.
-          // A failed call keeps its app only when the server returned structured content, as a
-          // write that defers to a form does; a denial or CLI error carries none.
           const rawToolResult =
             toolResultBlocks.length === 1
               ? (message as { readonly tool_use_result?: unknown }).tool_use_result
               : undefined;
+          const resultNote = completion.semanticSuccess
+            ? claudeToolResultNote(tool.toolName, rawToolResult ?? completion.structuredOutput)
+            : undefined;
+          const pluginNote =
+            claudeToolResultMeta(message, tool.itemId)?.rewritten_by_plugin === true
+              ? "Result rewritten by a plugin"
+              : undefined;
+          const completedDetail = [tool.detail, resultNote, pluginNote].filter(Boolean).join(" · ");
+          const completedStamp = yield* makeEventStamp(context);
+          // Ingestion files the app under `${eventId}:mcp-app`; the snapshot must match it.
+          // A failed call keeps its app only when the server returned structured content, as a
+          // write that defers to a form does; a denial or CLI error carries none.
           const failedWithResult =
             !completion.semanticSuccess &&
             toolResult.isError &&
@@ -3367,7 +3389,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             payload: {
               itemType: tool.itemType,
               status: itemStatus,
-              title: tool.title,
+              title,
               ...(completedDetail ? { detail: completedDetail } : {}),
               ...(tool.requestKind ? { requestKind: tool.requestKind } : {}),
               data: mcpAppData ? { ...toolData, ...mcpAppData } : toolData,
@@ -3381,7 +3403,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             },
           });
 
-          if (tool.itemType === "file_change" && context.turnState) {
+          if (!skippedAfterQuestion && tool.itemType === "file_change" && context.turnState) {
             const diffStamp = yield* makeEventStamp(context);
             yield* offerRuntimeEvent({
               type: "turn.diff.updated",
@@ -3773,6 +3795,11 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           context.turnState.rateLimitFailure ||
           (message.subtype === "success" && message.api_error_status === 429);
         const status = turnStatusFromResult(message);
+        const unchecked =
+          message.permission_denials?.filter((denial) => denial.auto_mode_unchecked).length ?? 0;
+        const uncheckedMessage = unchecked
+          ? `Auto mode could not check ${unchecked} ${unchecked === 1 ? "action" : "actions"}.`
+          : undefined;
         const gatewayUsageLimit =
           status === "failed" &&
           rejectedLimits.length === 0 &&
@@ -3790,7 +3817,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         const originalError =
           resultUserFacingError(message) ??
           (gatewayUsageLimit && message.subtype === "success" ? message.result : undefined);
-        const errorMessage =
+        const terminalError =
           (message.terminal_reason === "prompt_too_long" || (blockingLimit && !hint)
             ? CLAUDE_CONTEXT_WINDOW_FULL_ERROR
             : blockingLimit && hint
@@ -3805,6 +3832,18 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           (status === "failed" && message.terminal_reason === "api_error"
             ? "Claude gave up after repeated API errors."
             : undefined);
+        // Preserve independent API, authentication and quota failures. The SDK's
+        // unchecked-only diagnostic already describes the same denied actions.
+        const uncheckedOnly =
+          terminalError?.includes("[auto_mode_unchecked]") &&
+          !hint &&
+          message.terminal_reason !== "api_error";
+        const errorMessage =
+          uncheckedMessage && status === "failed" && (!terminalError || uncheckedOnly)
+            ? uncheckedMessage
+            : terminalError;
+        if (uncheckedMessage && errorMessage !== uncheckedMessage)
+          yield* emitRuntimeWarning(context, uncheckedMessage);
         const rejectedWindows = rejectedLimits
           .filter((limit) => limit.resettable)
           .map((limit) => limit.structuredWindow);
@@ -4327,13 +4366,15 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             )
               return;
             const completedTaskTurnId = context.taskStates.get(message.task_id)?.turnId;
+            const taskStatus =
+              message.reason === "unfinished_at_resume" ? "stopped" : message.status;
             yield* resolvePendingInteractions(context, message.task_id);
             // Either terminal notification can arrive first. Close the tool
             // while its launch metadata still exists, then publish the task edge.
             if (context.taskStates.get(message.task_id)?.tool) {
               yield* handleTaskUpdatedMessage(context, message, {
                 taskId: message.task_id,
-                patch: { terminalStatus: message.status },
+                patch: { terminalStatus: taskStatus },
                 malformed: false,
               });
             }
@@ -4344,7 +4385,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             context.taskStates.delete(message.task_id);
             const stoppingTask = context.nativeTaskStops.get(message.task_id);
             if (stoppingTask) {
-              const result = { taskId: message.task_id, status: message.status };
+              const result = { taskId: message.task_id, status: taskStatus };
               context.nativeReceipts.set(stoppingTask.operationId, { state: "completed", result });
               if (context.nativeReceipts.size > 32)
                 context.nativeReceipts.delete(context.nativeReceipts.keys().next().value!);
@@ -4361,8 +4402,16 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                 payload: {
                   taskId: RuntimeTaskId.makeUnsafe(message.task_id),
                   ...nativeTaskRunReference(context, message.task_id, message),
-                  status: message.status,
-                  ...(message.summary ? { summary: message.summary } : {}),
+                  status: taskStatus,
+                  ...(message.duration_ms !== undefined ? { durationMs: message.duration_ms } : {}),
+                  ...(message.task_type ? { taskType: message.task_type } : {}),
+                  ...(message.reason ? { reason: message.reason } : {}),
+                  ...(message.output_file ? { outputFile: message.output_file } : {}),
+                  ...(message.reason === "unfinished_at_resume"
+                    ? { summary: "Stopped (previous session ended)" }
+                    : message.summary
+                      ? { summary: message.summary }
+                      : {}),
                   ...(message.usage ? { usage: message.usage } : {}),
                 },
               });
@@ -4483,7 +4532,11 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               toolUseId: message.tool_use_id,
               toolName: message.tool_name,
               elapsedSeconds: message.elapsed_time_seconds,
-              ...(message.task_id ? { summary: `task:${message.task_id}` } : {}),
+              ...(message.task_id
+                ? { summary: `task:${message.task_id}` }
+                : message.description?.trim()
+                  ? { summary: message.description }
+                  : {}),
             },
           });
           return;
@@ -4628,6 +4681,19 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         // Native command bookkeeping has no user-facing turn lifecycle.
         if (sdkMessageType(message) === "command_lifecycle") return;
 
+        // A truncated root snapshot may contain the last text that never streamed.
+        // Backfill only text, never replay tool calls after an interrupt.
+        if (
+          message.type === "assistant" &&
+          message.aborted &&
+          !message.parent_tool_use_id &&
+          context.turnState
+        ) {
+          yield* backfillAssistantTextBlocksFromSnapshot(context, message);
+          context.lastAssistantUuid = message.uuid;
+          context.resumeLatest = false;
+          return;
+        }
         // If the current turn was interrupted, drop any buffered SDK output
         // except "result", which legitimately ends the turn via completeTurn.
         if (context.turnState?.interruptRequested && message.type !== "result") {
@@ -5891,6 +5957,8 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           Effect.gen(function* () {
             const requestId = ApprovalRequestId.makeUnsafe(yield* Random.nextUUIDv4);
 
+            const questionTurn = context.turnState;
+            const questionMessageId = questionTurn?.assistantStreamMessageId;
             // Parse questions from the SDK's AskUserQuestion input. The id
             // must match the full question text because Claude looks up
             // answers by question text when rendering the tool result.
@@ -6014,6 +6082,14 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                 Array.isArray(value) ? value.join(", ") : String(value ?? ""),
               ]),
             );
+            if (
+              questionTurn &&
+              questionMessageId &&
+              !callbackOptions.agentID &&
+              Object.values(sdkAnswers).some(Boolean)
+            ) {
+              questionTurn.answeredQuestionMessageId = questionMessageId;
+            }
             const annotations = claudeAskUserQuestionAnnotations(
               questions.map((question) => question.id),
               sdkAnswers,
@@ -6183,6 +6259,24 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                 } satisfies PermissionResult;
               }
 
+              const unchecked = callbackOptions.autoModeUnchecked === true;
+              const singleUse = unchecked || callbackOptions.suppressAlwaysAllowRule === true;
+              const approvalTurn = context.turnState;
+              if (
+                unchecked &&
+                (!approvalTurn ||
+                  approvalTurn.synthetic ||
+                  approvalTurn.unattended ||
+                  approvalTurn.interruptRequested ||
+                  input.unattended ||
+                  input.workflowExecutionProfile !== undefined ||
+                  input.approvalPolicy === "never")
+              )
+                return {
+                  behavior: "deny",
+                  message:
+                    "Auto mode could not check this action and no interactive approval is available.",
+                } satisfies PermissionResult;
               const mandatoryDenial = evaluateClaudeMandatoryPolicy(
                 {
                   subagentsEnabled: providerOptions?.subagentsEnabled,
@@ -6192,6 +6286,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               if (mandatoryDenial)
                 return { behavior: "deny", message: mandatoryDenial } satisfies PermissionResult;
               if (
+                !unchecked &&
                 !input.workflowExecutionProfile &&
                 threadServerName &&
                 isF5SendToUserTool(toolName, callbackOptions.mcpServer, threadServerName)
@@ -6202,6 +6297,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               // that would deny it: read-only workflow stages, removal safety, and plan mode
               // without approvals still decide below.
               if (
+                !unchecked &&
                 !input.workflowExecutionProfile &&
                 !(
                   context.configuredBase?.permissionMode === "plan" &&
@@ -6227,7 +6323,10 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               // F5's own preview tools, identified by exact server name and
               // `sdk` provenance. Observing never prompts; mutating follows the
               // runtime mode with one session-wide grant for the whole family.
-              if (classifyF5ComputerTool(toolName, context.agentBrowser, callbackOptions.mcpServer))
+              if (
+                !unchecked &&
+                classifyF5ComputerTool(toolName, context.agentBrowser, callbackOptions.mcpServer)
+              )
                 return { behavior: "allow", updatedInput: toolInput } satisfies PermissionResult;
               const previewToolClass = classifyF5PreviewTool(
                 toolName,
@@ -6235,12 +6334,14 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                 callbackOptions.mcpServer,
               );
               if (
+                !unchecked &&
                 previewToolClass === "observe" &&
                 !(input.workflowExecutionProfile && writesPreviewArtifact(toolName, toolInput))
               ) {
                 return { behavior: "allow", updatedInput: toolInput } satisfies PermissionResult;
               }
               if (
+                !unchecked &&
                 previewToolClass === "mutate" &&
                 !input.workflowExecutionProfile &&
                 ((input.runtimeMode ?? DEFAULT_RUNTIME_MODE) === "full-access" ||
@@ -6468,24 +6569,28 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                 (input.runtimeMode ?? DEFAULT_RUNTIME_MODE) === "full-access" &&
                 context.basePermissionMode === "bypassPermissions"
               ) {
-                return isClaudePlanModeWorkspaceEdit(toolName, toolInput, {
-                  plansDirectory,
-                  cwd: input.cwd,
-                })
-                  ? ({
-                      behavior: "deny",
-                      message: CLAUDE_PLAN_MODE_EDIT_DENIAL,
-                    } satisfies PermissionResult)
-                  : ({ behavior: "allow", updatedInput: toolInput } satisfies PermissionResult);
+                if (
+                  isClaudePlanModeWorkspaceEdit(toolName, toolInput, {
+                    plansDirectory,
+                    cwd: input.cwd,
+                  })
+                )
+                  return {
+                    behavior: "deny",
+                    message: CLAUDE_PLAN_MODE_EDIT_DENIAL,
+                  } satisfies PermissionResult;
+                if (!unchecked)
+                  return { behavior: "allow", updatedInput: toolInput } satisfies PermissionResult;
               }
               if (inPlanMode && input.approvalPolicy === "never")
                 return {
                   behavior: "deny",
                   message: "Plan mode requires approval for this tool, but approvals are disabled.",
                 } satisfies PermissionResult;
-              const runtimeMode = inPlanMode
-                ? "approval-required"
-                : (input.runtimeMode ?? DEFAULT_RUNTIME_MODE);
+              const runtimeMode =
+                inPlanMode || unchecked
+                  ? "approval-required"
+                  : (input.runtimeMode ?? DEFAULT_RUNTIME_MODE);
               switch (runtimeMode) {
                 case "full-access":
                   // CLI-forwarded requests still require a decision under bypass:
@@ -6519,7 +6624,8 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                 // A session accept saves the CLI's suggestions, or F5's preview grant. Workflow
                 // stages return above without a card, and "mutate" implies an agent browser.
                 sessionGrantAvailable:
-                  (callbackOptions.suggestions?.length ?? 0) > 0 || previewToolClass === "mutate",
+                  !singleUse &&
+                  ((callbackOptions.suggestions?.length ?? 0) > 0 || previewToolClass === "mutate"),
               });
               const decisionDeferred = yield* Deferred.make<ProviderApprovalDecision>();
               const pendingApproval: PendingApproval = {
@@ -6528,7 +6634,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                 detail,
                 decision: decisionDeferred,
                 resolvedExternally: false,
-                ...(callbackOptions.suggestions
+                ...(!singleUse && callbackOptions.suggestions
                   ? { suggestions: callbackOptions.suggestions }
                   : {}),
                 ...(presentation ? { presentation } : {}),
@@ -6633,6 +6739,17 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               }
 
               if (decision === "accept" || decision === "acceptForSession") {
+                if (
+                  unchecked &&
+                  (context.turnState !== approvalTurn ||
+                    approvalTurn?.interruptRequested ||
+                    callbackOptions.signal.aborted ||
+                    context.stopped)
+                )
+                  return {
+                    behavior: "deny",
+                    message: "The interactive turn ended before approval.",
+                  };
                 // Consent can stay open while the user pauses or changes policy.
                 // Revalidate the main-owned Chrome lease after the approval wait.
                 if (isClaudeInChromeTool(toolName)) {
@@ -6648,6 +6765,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                   if (denial) return { behavior: "deny", message: denial };
                 }
                 if (
+                  !singleUse &&
                   decision === "acceptForSession" &&
                   previewToolClass === "mutate" &&
                   context.agentBrowser
@@ -6657,7 +6775,9 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                 return {
                   behavior: "allow",
                   updatedInput: toolInput,
-                  ...(decision === "acceptForSession" && pendingApproval.suggestions?.length
+                  ...(!singleUse &&
+                  decision === "acceptForSession" &&
+                  pendingApproval.suggestions?.length
                     ? {
                         updatedPermissions: pendingApproval.suggestions.map((suggestion) => ({
                           ...suggestion,
@@ -7023,6 +7143,12 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             customExecutableVersion,
             CLAUDE_SETTINGS_INITIALIZE_DELIVERY_MIN_VERSION,
           ),
+          ...(!input.unattended &&
+          input.approvalPolicy !== "never" &&
+          input.workflowExecutionProfile === undefined &&
+          supportsClaudeVersion(customBinaryPath, customExecutableVersion, "2.1.339")
+            ? { askWhenAutoModeCannotCheck: true }
+            : {}),
           // Read-only stages start only the MCP servers F5 passes, so a repository's `.mcp.json`
           // can't start a server. A managed `managed-mcp.json` already ignores it, and Claude
           // refuses the flag then.
@@ -7957,6 +8083,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         const turnId = TurnId.makeUnsafe(yield* Random.nextUUIDv4);
         const turnState: ClaudeTurnState = {
           turnId,
+          unattended: input.submissionSource === "automation",
           startedAt: yield* nowIso,
           items: [],
           assistantTextBlocks: new Map(),

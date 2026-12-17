@@ -118,6 +118,16 @@ export function claudeToolResultNote(
 ): string | undefined {
   const output = asUnknownRecord(structuredOutput);
   if (!output) return undefined;
+  if (toolName === "Read") {
+    const file = asUnknownRecord(output.file);
+    if (typeof file?.notText === "string")
+      return "File is not editable as text (" + file.notText + ")";
+    const part = asUnknownRecord(file?.part);
+    if (typeof part?.firstCell === "number" && typeof part.totalCells === "number")
+      return "Partial notebook from cell " + part.firstCell + " of " + part.totalCells;
+  }
+  if (toolName === "NotebookEdit" && typeof output.old_cell_type === "string")
+    return "Previous cell type: " + output.old_cell_type;
   if ((toolName === "Grep" || toolName === "Glob") && output.timedOut === true)
     return CLAUDE_SEARCH_TIMED_OUT_NOTE;
   const fireTimes =
