@@ -24,7 +24,7 @@ describe("Antigravity capture projection", () => {
             _meta: { account: secret },
           },
         },
-        helpText: `Usage: agy acp [--model <id>] --yolo\n  --api-key ${secret}`,
+        helpText: `Usage: agy acp [--model <id>] --yolo --cli_dir_name\n  --api-key ${secret}`,
         session: {
           modes: {
             currentModeId: "default",
@@ -94,7 +94,7 @@ describe("Antigravity capture projection", () => {
         "promptCapabilities.audio": false,
       },
     });
-    expect(fixture.helpFlags).toEqual(["--api-key", "--model", "--yolo"]);
+    expect(fixture.helpFlags).toEqual(["--api-key", "--cli_dir_name", "--model", "--yolo"]);
     expect(fixture.session).toEqual({
       modeIds: ["default", "plan"],
       currentModeId: "default",
@@ -128,6 +128,40 @@ describe("Antigravity capture projection", () => {
     });
   });
 
+  it("retains known fixture identifiers and auto-review field names only", () => {
+    const fixture = projectAntigravityCapture(
+      {
+        permissions: [
+          {
+            step: "capture:thread_read",
+            sessionMode: "default",
+            request: {
+              toolCall: {
+                name: "call_mcp_tool",
+                title: "private title",
+                rawInput: {
+                  ServerName: "f5_thread_f5f5f5f5",
+                  ToolName: "thread_read",
+                  Arguments: { data: "private" },
+                },
+                _meta: { antigravity: { autoReview: { trigger: "private" } } },
+              },
+            },
+          },
+        ],
+      },
+      meta,
+    );
+    expect(fixture.permissions[0]?.probeIdentifiers).toEqual({
+      name: "call_mcp_tool",
+      "rawInput.ServerName": "f5_thread_f5f5f5f5",
+      "rawInput.ToolName": "thread_read",
+    });
+    expect(fixture.permissions[0]?.fieldsPresent).toContain(
+      "toolCall._meta.antigravity.autoReview.trigger",
+    );
+    expect(JSON.stringify(fixture)).not.toContain("private");
+  });
   it("rejects a capture date with more than the calendar day", () => {
     expect(
       projectAntigravityCapture({}, { ...meta, capturedOn: "2026-11-22T10:00:00Z" }).meta
