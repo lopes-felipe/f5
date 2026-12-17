@@ -1617,7 +1617,11 @@ export const makeCodexAdapter = (options?: CodexAdapterLiveOptions) =>
               if (event.method === "turn/completed") terminalFailureByThread.delete(key);
               if (event.method === "account/rateLimits/updated") {
                 const snapshot = asObject(asObject(event.payload)?.rateLimits);
-                if (snapshot) {
+                if (
+                  snapshot &&
+                  snapshot.usageUnavailable !== true &&
+                  asObject(event.payload)?.usageUnavailable !== true
+                ) {
                   const buckets = limitsByThread.get(key) ?? new Map();
                   const limitKey =
                     typeof snapshot.limitId === "string" ? snapshot.limitId : "codex";
