@@ -1,1 +1,0 @@
-- Assign a keyboard shortcut to regenerate the focused thread’s title.

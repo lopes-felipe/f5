@@ -1,5 +1,6 @@
 import { createRequire } from "node:module";
 import { EventEmitter } from "node:events";
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import type { BaseUpdater as BaseType } from "electron-updater/out/BaseUpdater";
 import type { MacUpdater as MacType } from "electron-updater/out/MacUpdater";
@@ -147,11 +148,67 @@ describe("Windows update signature check", () => {
     const updater = nsisUpdater(verify);
     native = updater.native;
 
-    await expect(updater.check()).resolves.toBe(
-      "Signature validation was skipped after a timed-out check.",
-    );
+    await expect(updater.check()).resolves.toBe("Signature validation was skipped.");
     expect(verify).toHaveBeenCalledTimes(2);
     expect(native.logger).toBe(logger);
+  });
+  it("rejects a skipped signature check on the first attempt", async () => {
+    const verify = vi.fn<VerifyUpdateCodeSignature>(async () => {
+      updater.native.logger?.warn(
+        "Ignoring signature validation due to unsupported powershell version.",
+      );
+      return null;
+    });
+    const updater = nsisUpdater(verify);
+    await expect(updater.check()).resolves.toBe("Signature validation was skipped.");
+    expect(verify).toHaveBeenCalledTimes(1);
+    expect(updater.native.logger).toBe(logger);
+  });
+
+  it.each([false, true])("serializes overlapping checks (first throws: %s)", async (throws) => {
+    let startFirst!: () => void;
+    const firstStarted = new Promise<void>((resolve) => {
+      startFirst = resolve;
+    });
+    let releaseFirst!: () => void;
+    const firstReleased = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const error = new Error("Cannot execute PowerShell");
+    const verify = vi
+      .fn<VerifyUpdateCodeSignature>()
+      .mockImplementationOnce(async () => {
+        startFirst();
+        await firstReleased;
+        if (throws) throw error;
+        updater.native.logger?.warn(
+          "Ignoring signature validation due to unsupported powershell version.",
+        );
+        return null;
+      })
+      .mockResolvedValueOnce(null);
+    const updater = nsisUpdater(verify);
+    const checks = Promise.allSettled([updater.check(), updater.check()]);
+
+    await firstStarted;
+    const concurrentCalls = verify.mock.calls.length;
+    releaseFirst();
+
+    expect(await checks).toEqual([
+      throws
+        ? { status: "rejected", reason: error }
+        : { status: "fulfilled", value: "Signature validation was skipped." },
+      { status: "fulfilled", value: null },
+    ]);
+    expect(concurrentCalls).toBe(1);
+    expect(verify).toHaveBeenCalledTimes(2);
+    expect(updater.native.logger).toBe(logger);
+  });
+
+  it("recognizes the warning emitted by the installed electron-updater verifier", () => {
+    const verifierPath =
+      require.resolve("electron-updater/out/windowsExecutableCodeSignatureVerifier");
+    expect(readFileSync(verifierPath, "utf8")).toContain("Ignoring signature validation");
   });
 });
 it.each([false, true])(

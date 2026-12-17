@@ -1,0 +1,2 @@
+- Removed the "Collapse composer while scrolling" setting: with the composer redesign the composer always collapses while you scroll, except with reduced motion.
+- Removed the global work log category setting: every chat starts on All and keeps its own filter.

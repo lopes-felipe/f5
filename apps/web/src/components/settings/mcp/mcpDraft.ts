@@ -40,6 +40,7 @@ export type ServerDraft = {
   readonly oauthCallbackPort: string;
   readonly oauthCallbackUrl: string;
   readonly oauthResource: string;
+  readonly allowPrivateNetwork: boolean | undefined;
   readonly description: string;
 };
 
@@ -77,6 +78,7 @@ export function createEmptyDraft(type: TransportType = "stdio"): ServerDraft {
     oauthCallbackPort: "",
     oauthCallbackUrl: "",
     oauthResource: "",
+    allowPrivateNetwork: undefined,
     description: "",
   };
 }
@@ -231,6 +233,7 @@ export function draftFromServer(
       server.oauthCallbackPort !== undefined ? String(server.oauthCallbackPort) : "",
     oauthCallbackUrl: server.oauthCallbackUrl ?? "",
     oauthResource: server.oauthResource ?? "",
+    allowPrivateNetwork: server.type === "stdio" ? undefined : server.allowPrivateNetwork,
     description: server.description ?? "",
   };
 }
@@ -385,6 +388,9 @@ export function decodeDraftServer(
       : {
           type: draft.type,
           url: draft.url,
+          ...(draft.allowPrivateNetwork !== undefined
+            ? { allowPrivateNetwork: draft.allowPrivateNetwork }
+            : {}),
           ...(parseStringRecordInput(draft.headers, "Headers")
             ? { headers: parseStringRecordInput(draft.headers, "Headers") }
             : {}),

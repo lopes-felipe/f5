@@ -6,7 +6,7 @@ import type {
 } from "@t3tools/contracts";
 import { rememberDraftSettings } from "../lib/draftSettingsDefaults";
 import { useQuery } from "@tanstack/react-query";
-import { serverConfigQueryOptions } from "../lib/serverReactQuery";
+import { serverConfigQueryOptions, selectServerConfigSettings } from "../lib/serverReactQuery";
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { APP_SETTINGS_STORAGE_KEY } from "../appSettings";
@@ -154,10 +154,10 @@ export function useMigrateClientSettings() {
   // before any effect can rewrite them; the lazy initializer runs it once.
   useState(stageLegacyClientSettings);
   const client = useQueryClient();
-  const config = useQuery(serverConfigQueryOptions());
+  const config = useQuery({ ...serverConfigQueryOptions(), select: selectServerConfigSettings });
   useEffect(() => {
-    if (config.data?.settings) rememberDraftSettings(config.data.settings);
-  }, [config.data?.settings]);
+    if (config.data) rememberDraftSettings(config.data);
+  }, [config.data]);
   useEffect(() => {
     let cancelled = false;
     let retry: ReturnType<typeof setTimeout>;

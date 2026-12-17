@@ -362,6 +362,7 @@ export const ProjectIssueAssetUrlResult = Schema.Array(
 export type ProjectIssueAssetUrlResult = typeof ProjectIssueAssetUrlResult.Type;
 
 export const ProjectOpenHtmlPreviewInput = Schema.Struct({
+  includeFolder: Schema.optionalKey(Schema.Boolean),
   identity: ProjectIssueAssetUrlInput.fields.identity,
   relativePath: TrimmedNonEmptyString.check(Schema.isMaxLength(4096)),
 });

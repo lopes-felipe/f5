@@ -6,6 +6,324 @@ Unreleased entries now live as one file each under [`changes/`](changes/README.m
 
 ## [Unreleased]
 
+## [0.1.15] - 2026-12-02
+
+### Added
+
+- Antigravity shows its 5-hour and weekly limits again, on by default for Google-account
+  instances. F5 runs the CLI's own `/usage` command for them, which Antigravity's terms now allow,
+  and still never calls Google's quota APIs directly. Turn off **Read limits with the Antigravity
+  CLI** in Settings → Providers to stop it. An "off" saved by an earlier beta is reset once.
+- When an Antigravity turn stops on an exhausted quota, the Limits card says so and shows when the
+  quota resets. The card also no longer claims the installed Antigravity version can't report
+  limits.
+- Copy a Snap Shot from its attachment or image preview and paste it into another composer in the same F5 profile with its capture context. Reloaded drafts retain Snap Shot context for copying.
+- Edit custom theme CSS in Appearance settings. In a full-access thread, ask an agent to apply a theme with custom colors and CSS to connected clients.
+- Find published themes in the Command Palette and ask an agent to remove themes you no longer use.
+- On macOS, drag file links and file mentions from a chat into Finder or another app.
+- Put a JPEG, PNG, or WebP up to 16 MiB beside a published theme to use it as wallpaper through the theme's CSS.
+- Published wallpapers update in connected clients when the image changes and retry after temporary download failures.
+- Pair the F5 iPhone companion over Tailscale from Settings → Phone access. See conversations that need attention, follow live responses, answer supported requests, and receive notifications from the host.
+- Keep iPhones paired across host restarts and temporary listener changes. Large transcripts can open with pending decisions, rewinds discard stale history, and approval cards show why the host is asking.
+- Register iPhone notifications after permission is granted and clear duplicate push registrations when a phone is paired again.
+- Added iPhone connection checks for saved Tailscale addresses, attachment transfers, and thread-list loading times.
+- Send text replies from the iPhone companion. F5 saves drafts on the phone and checks send receipts after a disconnect or app restart.
+- Claude can show full Markdown drafts and other messages before a turn ends. Quote that text directly from the conversation.
+- Agents can link up to 100 pull request URLs to a thread or unlink all thread links in selected states in one call. Batch results identify any updates that failed, and the work log shows the successful count.
+- Assign a keyboard shortcut to regenerate the focused thread’s title.
+- Click the version in Settings → About to copy it to the clipboard.
+- Agents can open a browser preview directly at a development server port. The work log shows the port and path used.
+- Choose whether to queue a reply, steer a supported running turn, or stop it from the iPhone composer.
+- Collapsed workflows in the sidebar list the threads that are running or waiting on you under
+  their row, so a follow-up turn in a finished workflow stays visible without expanding it.
+- Group iPhone conversations by project within each Home section and add actions to settle, snooze, or archive them.
+- Rename the paired phone and manage its notification preferences in the iPhone app.
+- Take or choose photos to attach to iPhone replies, with saved drafts and safe retries after a disconnect.
+- Implement a proposed plan from iPhone in Build mode. F5 checks that the plan still matches the one shown on the phone before the turn starts.
+- Start a text conversation from iPhone in an existing project checkout and recover the first send after a disconnect.
+- The Upstream page has a Mobile area, so upstream changes to the mobile app can be followed like
+  any other area.
+- An agent can update an HTML page it showed earlier instead of adding another copy. The earlier
+  version collapses to one line with **Show newest**, and stays available with
+  **Show this version**.
+- HTML pages agents show can be interactive. Turn on **Interactive HTML pages** in Conversation
+  settings, and a page can send a message from a click once you allow it, and tell the agent
+  what you chose in it with your next message. It is off by default, and turning it off keeps
+  stored page state from reaching the agent.
+- The iPhone app shows HTML pages agents publish as cards in the conversation. Tap one to open
+  it full screen. Pages never reach the network, and a page over 8 MiB asks you to open it on the
+  desktop. This needs a new iPhone build.
+- MCP app tool approvals offer **Allow for this session**, which stops asking for that tool in
+  that app until the agent's session changes.
+- Custom themes can now use `@position-try` rules for anchor positioning.
+- Open Settings → Performance to inspect resource usage, download a redacted report, or record a CPU profile. With background resource collection enabled, Home highlights sustained memory pressure and event-loop delays.
+- Sample server and child-process CPU and resident memory, track observed detached jobs, and summarize resource history with `f5 perf report`.
+- Settings › Conversation › Scroll to new messages chooses between gliding smoothly to new content
+  and jumping to it instantly. Reduce Motion always jumps.
+- The Antigravity Limits card shows your remaining Google AI credits, read with the CLI's own
+  `/credits` command. A new **Use AI credits when quota runs out** switch (off by default) lets
+  Antigravity spend them after a 5-hour or weekly quota is exhausted.
+- Let standalone servers listen on a private Unix socket, read an auth token from a private file, and suppress automatic network lookups.
+- Support installing or staging an update from a local runtime archive with a supplied size and SHA-256 digest.
+- Add managed Linux host lifecycle commands and a verified chunked upload path for remote runtime archives.
+- Add an experimental profile gateway for connecting to an F5 runtime over SSH.
+- Add experimental SSH environments to host profiles and choose where a project runs when adding it.
+- F5 can notify you when queued turns need attention in another conversation. Queue notifications are enabled by default and have their own notification preferences.
+- Queue turns for a specific time, after a successful turn, or until you release them.
+- Home shows queues across conversations and can release all manual pauses in one action.
+- **Endpoint-safe commands** (Settings → Threads, off by default) stops Claude, Cursor, Antigravity,
+  Grok and custom ACP threads from running shell commands that corporate endpoint-security software
+  tends to terminate F5 for, such as listing every process, scanning another vendor's executable,
+  reading `~/.ssh` or other agents' home folders, or deleting recursively outside the thread's
+  folder. Claude is told why the command did not run; the other agents only see that it was rejected.
+  It is a guardrail, not a sandbox: commands an agent runs without asking F5 are not checked.
+- Deny supported approval requests and reply to single free-text questions from iPhone notifications when request details are enabled.
+- Review changed files and read-only checkpoint diffs from an iPhone conversation.
+- Inspect, edit, reorder, cancel, promote, and pause or resume manually held queued turns in F5 for iPhone.
+- Follow planning, review, and investigation stages, open participant conversations, and retry failed workflows from iPhone.
+- The work log header has All / Tools / Hooks / Issues chips that filter the current chat only. A
+  filtered group shows how many steps it hides, with a "Show all" link, so the Settings default no
+  longer hides work silently.
+- Long work groups offer "Show all" next to "Show 6 more".
+- Failed or long work rows expand to show their full output, with a Copy button.
+- Finished tool rows show how long they ran, and collapsed work groups show their total duration.
+- A "Keep earlier turns' work" setting keeps reads, searches and other tool calls of finished turns
+  in the work log instead of only their edits. A call that never reported its completion no longer
+  shows a spinner there.
+- Work groups have a "⋯" menu that copies the group as Markdown, or only its issues.
+- Alt+Down and Alt+Up jump to the next or previous work log group with an error or warning, open it
+  and focus its header. They work outside text fields and can be rebound as `timeline.nextIssue` and
+  `timeline.previousIssue`.
+
+### Changed
+
+- The New Workflow dialog now opens on the workflow type you last started, with the models you
+  used for it (including extra authors or reviewers) and that type's options, such as own-model
+  review or the document type. Each type keeps its own setup, and switching type loads it. The
+  prompt, files, compare branch, plans directory, cost limit and reader persona still start
+  empty.
+- Turning on auto-post for a code review is remembered for that project only, and only after a
+  review that actually posted. The checkbox shows when it is on, even before a PR link is added,
+  so it can be turned off.
+- New branches are named `<prefix>/<type>/<slug>` (for example `f5/fix/login-redirect`), using the
+  Branch prefix setting or `f5` when it is empty. A new thread starts on a readable
+  `<prefix>/wip/<slug>` placeholder taken from its first message instead of `t3code/<hex>`, and
+  F5 gives it its final name before the first push. Pull request checkouts use
+  `<prefix>/pr-<n>/<head>`; existing `t3code/...` branches keep working.
+- Custom theme CSS supports up to 100,000 characters. An environment's published theme library can hold up to 2 MiB.
+- Desktop logs show which shutdown phases finished and how long they took, making slow quits
+  easier to diagnose.
+- What an MCP app tells the agent reaches it once per change instead of with every message,
+  which saves tokens on long threads, with Codex and Claude alike. It is sent again in a new
+  agent conversation, after a provider handoff, a compaction (including Codex's and Claude's
+  own) or a rewind. When state the agent received is cleared, replaced or rewound away, the next
+  message says so once. A Claude slash command does not count as delivering it. State from before a context
+  clear is no longer sent and no longer counts toward the app state limit.
+- Exported traces and metrics always appear under the `f5-server` service in the `f5` namespace,
+  even if you set a different service name or namespace in `OTEL_RESOURCE_ATTRIBUTES`.
+  Custom resource labels such as `host.name` still work.
+- The Jump to latest button is translucent with a higher-contrast label. It stays solid in
+  system high-contrast mode.
+- The README now links directly to the changelog fragment guide.
+- The next-turn queue shows each hold with the actions that can clear it, a recent history, and copyable diagnostics.
+
+### Performance
+
+- Typing an answer or moving between agent questions updates the composer without re-rendering the rest of the chat.
+- The first message sent to a cold thread loads its recent activity directly, saving a scan through older activity.
+- Terminal clients can request a smaller snapshot for their own connection. The web terminal and shared session events keep the full retained scrollback.
+- Streaming plans and thinking updates reuse the surrounding timeline rows, reducing work in long chats.
+- The chat and composer retain fewer old renders during long sessions.
+- Recently opened conversations keep their timeline visible while messages reload, reducing blank flashes when switching threads.
+- Remote browsers can reuse unchanged F5 web files when reconnecting or reloading. Only
+  fingerprinted files listed in the web build are cached as immutable.
+- ACP agents show the first text immediately and group subsequent chunks into short updates, reducing event traffic during long replies.
+- Desktop installers and updates are smaller because F5 bundles its JavaScript dependencies and
+  ships only the packages and native binaries needed at runtime.
+- macOS updates can reuse unchanged fonts and 3D models, reducing incremental download sizes.
+- Start new agent processes at lower priority by default and support configurable idle and memory-based session stopping.
+- Share overlapping Git status scans and show local changes before pull request metadata loads.
+- New thread opens the draft immediately while project settings load. Early sends wait for the workspace default and ask you to send again if the workspace is still being selected, the draft changes, or the default fails or switches to your local checkout. Reopened drafts keep their workspace.
+- Checkpoint capture skips repositories that exceed the capture budget and saves the repositories that completed. Capture activities include elapsed time and skipped repositories.
+- The checkpoint reactor attempts each finished turn once, including across restarts.
+- After a failed capture, retry the latest finished turn from the command palette to save the current files.
+- The worktree picker loads faster in repositories with many worktrees. F5 reuses each worktree's
+  change state for up to a minute while its Git index and HEAD are unchanged, runs more checks in
+  parallel, and no longer rescans every worktree when the window regains focus. Edits that don't
+  touch the index can take up to a minute to show; Refresh on the Worktrees page checks again
+  right away.
+- F5 now removes the Git checkpoint refs of deleted threads once a day. With storage cleanup on,
+  threads archived more than 30 days ago also keep only their newest checkpoint. Large
+  repositories with thousands of old refs list branches and run Git commands faster. Rewind stays
+  fully available for active and recently archived threads.
+
+### Fixed
+
+- The sidebar now lists workflow steps that have no thread yet, such as plan reviews waiting
+  behind the four that run at once, as "Waiting", "Starting" or "Failed" rows, and a phase's
+  count includes them. A three-author run with self-review shows "Reviews 9" instead of only
+  the reviews already running.
+- Planning and document workflows no longer fail an author for writing a long plan. Plans are
+  measured together before the merge, and only the ones that don't fit get a short follow-up turn
+  asking the author to condense them to their share. A branch that still doesn't fit after two
+  attempts stops with a Retry button.
+- Long question headers wrap in expanded cards so you can read them in full.
+- XLSX previews still open when a long cell would be shortened in the middle of an emoji.
+- Joining a running terminal preserves line breaks and tab stops when the saved history starts
+  inside a cut-off control sequence.
+- The Usage page's Claude card links to claude.ai's Usage settings when Claude keeps limit resets
+  to its own apps, instead of showing no limit resets with no explanation.
+- Agent preview tools forget closed tabs and use the active preview tab on subsequent calls.
+- MCP **Import → Detect configurations** no longer looks like it did nothing when it finds no
+  servers. It says so and lists the files it read. It now also reads VS Code's user `mcp.json`, and
+  warns that VS Code's `envFile` and sandbox settings are not imported.
+- In a separate profile, Detect reads only the profile's own home folder, where other clients'
+  configuration usually doesn't exist. It now offers **Also look in my home folder**, which adds
+  your own `~/.claude.json`, `~/.codex/config.toml` and other clients' files, all unselected.
+- Finished code reviews in the sidebar show the pull request they reviewed instead of whichever
+  PR the project folder's checked-out branch belongs to. Investigation and document workflows, and
+  a feature's planning threads, no longer show that branch's PR either. Existing reviews pick up
+  their reviewed PR the next time F5 starts.
+- On macOS, F5 replaces stale fnm directories in PATH when the login shell provides a usable Node
+  executable, preserving the inherited Node version when the replacement is missing.
+- Load a file's diff on demand when GitHub leaves it out of the changed-files list because of its size.
+- Fixed the Phone access buttons for saving APNs settings and renaming paired devices.
+- Antigravity keeps its discovered models after an update, a restart, a settings change or
+  turning the instance off and on, instead of falling back to only "Antigravity Default". If the
+  picker already lost them, refresh provider status on the Antigravity card once.
+- Keep the composer’s focus callbacks from retaining the chat’s initial render state.
+- Open PR Hub views refresh their linked threads when a link is added or removed.
+- If the Claude CLI exits as a turn starts, F5 reports the failure and clears the working or stopping state.
+- Claude replies stream as they arrive, and the final text corrects the streamed reply in place.
+- Turns that go silent during a provider retry now time out and show the retry error. Once the provider responds again, the turn can keep working or wait for an answer without the old retry interrupting it.
+- Include the iOS encryption declaration in F5 builds so TestFlight can process uploads without the recurring export-compliance questionnaire.
+- Keep typing and pasting in the chat composer while reconnecting. Sending resumes after the connection is ready.
+- Desktop profile windows reopen at their last position and size when the saved placement fits a connected display.
+- Switching a draft’s project carries its prompt, images, and reply reference while keeping terminal selections in the original draft.
+- Slow editor discovery no longer stalls server configuration indefinitely.
+- F5 servers can start on Linux ARM64 using the bundled terminal binary.
+- Keep editing a draft while a thread loads its messages. Sending becomes available when the thread’s details are ready.
+- Agent pull request tools and your own PR actions keep working while GitHub returns server
+  errors to background PR sync, instead of failing for minutes with "Thread tool failed. Check
+  the PR target, account and current thread".
+- When a forge refuses a pull request tool call, the agent now learns why, for example that
+  requests are paused and when to retry, or that the account needs reconnecting.
+- Antigravity keeps personal Google sign-ins in each provider instance’s credential file. Reconnect the instance in Settings → Providers if its sign-in was stored in the system keyring.
+- Existing personal OAuth threads keep their F5 history and start a fresh native session the first time they use isolated file storage.
+- Keep phone drafts recoverable across queue holds, rejected sends, and storage errors. Reject stale steering without turning it into a new send.
+- Prevent plan-authored links from granting transcript access when implementing a proposal.
+- Preserve unsaved phone names and improve unread completion tracking and Markdown rendering.
+- Refreshing pull request checks also updates PR Hub's status and merge availability.
+- On Windows, clicking a completed-thread notification opens the thread even after the
+  notification has moved into Notification Center.
+- When an ACP agent rejects a model selection, F5 names the selected model and explains how to retry.
+- Expanding stacked composer notices keeps the timeline in place while the agent is working.
+- Factory Droid accepts choices and custom text submitted through its AskUser cards.
+- Grok background commands that finish during a reply show their result when the reply ends, including failures followed by a duplicate completion notice.
+- Home-relative file links open in the read-only file panel outside your project, with media previews, browsable breadcrumbs, and editor handoff.
+- ACP command activity now shows a status or tool name in web chat and on iPhone when the agent provides no shell command.
+- Image reads by Antigravity and other ACP agents now offer a workspace image preview in chat.
+- Antigravity shows the provider error and tries to continue once when a 404 arrives after the model has replied.
+- F5 restores instructions after compaction on older Codex versions once the turn ends. Codex 0.171 and newer preserve those instructions themselves.
+- F5 protects worktrees with tracked edits hidden from Git status by index flags during storage cleanup and manual removal.
+- Git status and push use the correct remote tracking branch when a local branch shares its name.
+- Pull request watches recover after forge outages and stop after repeated access or confirmed not-found errors.
+- Turn and review diffs keep blank context lines and the correct line numbers even with Git's blank context suppression enabled.
+- Chat images reload when an agent changes the file at the same path.
+- Editing keyboard shortcuts preserves unreadable rules and reports where they appear in the configuration.
+- A failed plan follow-up preserves any newer draft and leaves the visible composer alone after you switch threads.
+- Background task Stop controls stay disabled while the stopped tasks wind down, with a timeout for retrying.
+- Pull request merge controls stay visible and explain why they're disabled while stack membership is being checked.
+- Word previews can open documents with embedded SVG pictures. A picture that resolves to SVG may
+  appear as a placeholder.
+- Unsigned macOS builds used for local development and CI receive a fresh ad hoc signature after
+  Electron applies its security settings.
+- Antigravity turns now finish when a subagent goes idle without sending a reply.
+- The Antigravity skill picker now shows skills from custom paths declared by installed plugins
+  and skips plugin folders that Antigravity cannot load because their manifest is missing or invalid.
+- Codex instances with shadow homes now start when their model caches are split by originator.
+- Imported Codex threads keep their saved names, including names at the start of a large session index’s recent entries.
+- Report an invalid Antigravity credential directory on Windows so F5 can distinguish a storage problem from a missing sign-in.
+- Relative times such as "just now" and "5m ago" in the sidebar, command palette, search, PR Hub,
+  Upstream, Usage and Settings now keep counting instead of freezing at the value first shown.
+- Clicking an image in an HTML render opens it in the image viewer with the page's other
+  images, so you can step through them.
+- Clicking a label inside an HTML render, or a page script that scrolls an element into view,
+  no longer scrolls the conversation.
+- Videos inside an HTML render can play and go full screen, and Escape always leaves full
+  screen in the desktop app.
+- Zooming a full-screen HTML render reflows the page to fit instead of enlarging it past the
+  edges, and full screen stays at a readable width on wide windows.
+- Agents are told to fix pages whose height follows the window through `vb` or `vmax` units,
+  signed or exponent values such as `+100vh` or `1e2vh`, or styles a script writes out, instead
+  of those pages growing until sizing pauses.
+- MCP apps keep working after their session goes idle or F5 restarts. The app loads right
+  away, and the first tool call you start in it resumes the session in the thread's
+  workspace, without sending a message.
+- An MCP app whose tool call fails while it waits for you to finish a form still opens, so
+  you can complete it.
+- MCP apps no longer flash white in dark mode while they load, and a full-screen app's header
+  stays clear of the desktop window controls.
+- Tool calls made from an open MCP app can return images, up to 8 MiB, instead of failing, and
+  app requests with empty values no longer fail.
+- Implementation reviews can start or retry after large checkpoint changes. Reviewers receive smaller file changes and a description of omitted content.
+- Working-tree and branch-range review previews also keep smaller complete file changes and name omitted files when the patch exceeds the preview limit.
+- Following a running conversation glides smoothly to new messages again, instead of jumping, and
+  new messages no longer leave an empty gap before they appear.
+- Sending a message and Jump to latest glide to the end when it is close by.
+- Local workflows with automatic reviews verify the implementation branch before queuing and sending feedback, including after a restart. Restoring the recorded branch lets reviews continue even if thread metadata is stale. Setup reports unreadable Git checkouts, detached HEAD, and temporary branches before implementation starts.
+- Implementation agents are reminded to keep changes in the checkout used by workflow reviews and checkpoints.
+- Local implementation turns and their retries verify the recorded checkout immediately before provider delivery. Restoring the recorded branch allows a blocked delivery to proceed.
+- Local implementations remember the assigned project folder even when another folder has the same branch. A rejected implementation delivery exposes Retry in the workflow and reuses the original delivery after the checkout is restored.
+- An Antigravity turn that stops on an exhausted quota without a reset time now takes the reset
+  from the account's limits, so the card shows it and a queued message resumes on time.
+- The slash menu defaults to an exact command match, so typing `/compact` can no longer default to `/autocompact`.
+- Typing digits in the file editor or its find field no longer selects an answer to a waiting question.
+- Re-importing a CLI session refreshes its existing thread before it has run in F5, even when the import limit retains fewer messages. Truncation notices stay visible after the first F5 turn.
+- The chat no longer jitters up and down at the bottom while any thread streams, and switching threads lands steadily at the end. Smooth scrolling still glides new and streaming content.
+- Queued turns send as soon as the previous turn ends and the agent is idle, even while F5 saves a checkpoint.
+- Rewind warns when restoring a checkpoint may restore edits from the following turn.
+- Queue pauses are tracked by cause, so retrying delivery or fixing a workspace preserves unrelated pauses.
+- Resuming after a failed turn acknowledges that turn and keeps later session updates from pausing the queue again.
+- Keep queued turns held for unresolved rewinds, recover queue controls after delivery or worktree failures, and preserve long send schedules and unsaved schedule edits.
+- Keep checkpoints on their own turns during overlapping captures and leave skipped repositories untouched during later captures and rewinds.
+- Pause queued turns when a provider fails before a turn starts, and keep Stop effective for later automatic submissions.
+- Rewind to the retained turn's checkpoint even when a later turn reserved its checkpoint number first.
+- Keep queued prompts and provider error details out of shareable queue diagnostics.
+- Settings → Performance now says why it cannot measure agents and terminals, for example that
+  the system refused to run `ps`, and the server log records it once. The downloaded report
+  includes the kind of failure and labels desktop processes (Main, Window, GPU).
+- Collapsed work log summaries count each edited or read file once, even when the agent touched it
+  several times, and show errors and warnings as separate pills instead of folding them into
+  "N more". Failed calls from earlier turns stay in the work log, so their errors still count.
+- Side-question (aside) rows in the work log match the other rows and expand to show the answer.
+- Filtering the work log no longer merges two separate computer or preview runs into one card.
+- On Windows, Codex profiles now reliably detach private files that were still hard-linked to the
+  shared Codex home, instead of leaving them shared on some disks.
+
+### Security
+
+- F5 omits HTTP usernames, passwords, and query tokens when identifying repositories. New fork
+  remotes added during pull-request checkout use the configured Git credentials instead of any
+  username or token embedded in the clone URL.
+- Changing an OpenCode server URL, a text generator endpoint, or Grok's CLIProxyAPI hub URL clears
+  its saved credential unless you enter a credential for the new address.
+- Desktop preview controls now accept requests only from an authorized F5 window’s top frame.
+- ZIP and Office previews enforce their XML size limits for uppercase and mixed-case file extensions.
+- Approving an MCP app tool call now gets a single-use token from the server, minted when you
+  choose Allow, that binds the arguments you reviewed to one call within 60 seconds, so changed
+  arguments or a new session are refused. This checks what F5 shows you; like before, any
+  signed-in F5 client can still approve calls. A request retried with the same operation id
+  never runs the tool a second time, and F5 keeps no copy of tool results.
+- Custom theme CSS can no longer load remote files through shorthand declarations with variable
+  fallbacks, even when a later declaration overrides part of the shorthand.
+- Close existing WebSockets, private downloads, and gateway tunnels when their browser session is logged out, expires, or is evicted.
+- Require authentication by default on local web servers and background services, and create single-use browser sign-in links with f5 web-url.
+- Check Host and browser origin before authentication. Reverse proxies must be configured with a trusted address and external origin.
+- Store the default loopback browser session under its exact origin so services on another port never receive F5's session credential.
+- Preserve exact browser origins for local web sessions, including trailing dots, and accept canonical default ports from trusted proxies.
+- Fix local sign-in links for development profiles and explicitly configured credentials. Keep attachment images and downloads working with browser sessions.
+
 ## [0.1.14] - 2026-11-27
 
 ### Added

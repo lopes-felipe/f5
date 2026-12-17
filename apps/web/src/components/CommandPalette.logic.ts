@@ -28,6 +28,8 @@ export interface CommandPaletteItem {
   readonly statusPill?: ThreadStatusPill | null;
   readonly icon: ReactNode;
   readonly shortcutCommand?: KeybindingCommand;
+  /** A secondary button at the end of the row, such as "Open in Settings". */
+  readonly trailingAction?: { readonly label: string; readonly run: () => void };
 }
 
 export interface CommandPaletteActionItem extends CommandPaletteItem {
@@ -41,6 +43,11 @@ export interface CommandPaletteSubmenuItem extends CommandPaletteItem {
   readonly addonIcon: ReactNode;
   readonly groups: ReadonlyArray<CommandPaletteGroup>;
   readonly initialQuery?: string;
+  /**
+   * Keep this submenu's options out of root search. For submenus that list the same
+   * threads as the Threads group, where a "<stem> <title>" row would outrank navigation.
+   */
+  readonly excludeFromNestedSearch?: boolean;
 }
 
 export interface CommandPaletteGroup {
@@ -492,6 +499,7 @@ export function buildNestedSearchItems(
   const normalizedQuery = normalizeSearchText(query);
   return items.flatMap((parent) => {
     if (parent.kind !== "submenu" || typeof parent.title !== "string") return [];
+    if (parent.excludeFromNestedSearch) return [];
     const stem = parent.title.replace(/(\.\.\.|…)$/u, "");
     // A query that only names the submenu ("new thread in") wants the submenu row itself.
     if (normalizeSearchText(stem).startsWith(normalizedQuery)) return [];

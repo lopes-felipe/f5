@@ -119,6 +119,8 @@ export const STATIC_KEYBINDING_COMMANDS = [
   "workflow.new",
   "chat.scrollToBottom",
   "chat.find",
+  "timeline.nextIssue",
+  "timeline.previousIssue",
   "chat.queueTurn",
   "chat.steerTurn",
   "chat.queueTurnNext",

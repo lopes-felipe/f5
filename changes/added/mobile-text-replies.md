@@ -1,1 +1,0 @@
-- Send text replies from the iPhone companion. F5 saves drafts on the phone and checks send receipts after a disconnect or app restart.

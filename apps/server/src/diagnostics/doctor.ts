@@ -14,6 +14,7 @@ import type {
 
 import { version as SERVER_APP_VERSION } from "../../package.json" with { type: "json" };
 import { isLoopbackHost } from "../networkHost.ts";
+import { redactDiagnosticText } from "./redactDiagnosticText.ts";
 import { databaseDamageMarkerPath, getDatabaseDamage } from "../persistence/databaseHealth.ts";
 import { openRuntimeSqliteDatabase } from "../persistence/runtimeSqlite.ts";
 import {
@@ -147,6 +148,8 @@ export interface RunDoctorInput {
   readonly platform?: NodeJS.Platform;
   readonly arch?: string;
   readonly appVersion?: string;
+  /** Remote environment rows, present only when the feature is enabled for this profile. */
+  readonly remoteEnvironmentChecks?: () => Promise<ReadonlyArray<DoctorCheck>>;
 }
 
 export interface RedactedSupportBundle {
@@ -154,6 +157,8 @@ export interface RedactedSupportBundle {
   readonly exportedAt: string;
   readonly doctor: ServerDoctorReport;
   readonly serverHealth?: ServerHealth | null;
+  /** Remote environment records (no credentials) and their last status transitions. */
+  readonly remoteEnvironments?: { readonly records: unknown; readonly transitions: unknown };
 }
 
 export function formatBytesCompact(bytes: number): string {
@@ -169,67 +174,7 @@ export function formatBytesCompact(bytes: number): string {
   return `${value >= 10 ? Math.round(value) : value.toFixed(1)} ${units[unitIndex]}`;
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-}
-
-function replaceHomePrefix(text: string, homeVariant: string, caseInsensitive: boolean): string {
-  if (homeVariant.length <= 1) return text;
-  // Require a path/token boundary before and after the home prefix so `/Users/al`
-  // never rewrites `/Users/alice` into `~ice`.
-  const pattern = new RegExp(
-    `(^|[\\s"'(\`=,;:])${escapeRegExp(homeVariant)}(?=$|[\\\\/\\s"')\\]\`,;:])`,
-    caseInsensitive ? "giu" : "gu",
-  );
-  return text.replace(pattern, "$1~");
-}
-
-/**
- * Scrubs inline URL credentials, credential query parameters, common bearer/API
- * tokens, email addresses, and user home-directory prefixes from diagnostic text.
- */
-export function redactDiagnosticText(
-  value: string,
-  homeDir = OS.homedir(),
-  platform: NodeJS.Platform = process.platform,
-): string {
-  // 1. Inline URL credentials (`scheme://user:pass@host`)
-  let result = value.replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/giu, "$1***@");
-
-  // 2. Credential query parameters (`?token=...`, `&api_key=...`, etc.)
-  result = result.replace(
-    /([?&](?:access_token|api_key|apikey|auth|bearer|key|passwd|password|secret|sig|signature|token)=)[^&\s"'<>#]+/giu,
-    "$1***",
-  );
-
-  // 3. Bearer / Authorization tokens
-  result = result.replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/giu, "$1***");
-
-  // 4. Common provider / forge API token prefixes
-  result = result.replace(
-    /\b(?:sk-(?:proj-|ant-)?|gh[pousr]_|github_pat_|glpat-|xox[baprs]-|AIza)[A-Za-z0-9_-]{8,}\b/gu,
-    "[REDACTED_TOKEN]",
-  );
-
-  // 5. Email addresses
-  result = result.replace(
-    /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/gu,
-    "[REDACTED_EMAIL]",
-  );
-
-  // 6. User home directory prefixes (case-insensitive on macOS and Windows)
-  const trimmedHome = homeDir.replace(/[\\/]+$/u, "");
-  const caseInsensitive = platform === "darwin" || platform === "win32";
-  if (trimmedHome.length > 1) {
-    result = replaceHomePrefix(result, trimmedHome, caseInsensitive);
-    const posixHome = trimmedHome.replace(/\\/gu, "/");
-    if (posixHome !== trimmedHome) {
-      result = replaceHomePrefix(result, posixHome, caseInsensitive);
-    }
-  }
-
-  return result;
-}
+export { redactDiagnosticText };
 
 async function fileSizeIfExists(filePath: string): Promise<number | null> {
   try {
@@ -609,6 +554,19 @@ export async function runDoctorDiagnostics(input: RunDoctorInput): Promise<Serve
     });
   }
 
+  if (input.remoteEnvironmentChecks) {
+    // Remote rows carry names and failure reasons; scrub them like every other check.
+    const remote = await input.remoteEnvironmentChecks().catch(() => []);
+    checks.push(
+      ...remote.map((check) => ({
+        ...check,
+        title: redactDiagnosticText(check.title),
+        summary: redactDiagnosticText(check.summary),
+        ...(check.hint ? { hint: redactDiagnosticText(check.hint) } : {}),
+      })),
+    );
+  }
+
   // 2. Database integrity, WAL size, migrations & damage markers
   const [dbSize, walSize, damageMarkerSize, recoveryCount] = await Promise.all([
     fileSizeIfExists(input.dbPath),
@@ -863,12 +821,14 @@ export function buildRedactedSupportBundle(input: {
   readonly report: ServerDoctorReport;
   readonly serverHealth?: ServerHealth | null;
   readonly exportedAt?: string;
+  readonly remoteEnvironments?: RedactedSupportBundle["remoteEnvironments"];
 }): RedactedSupportBundle {
   return {
     schemaVersion: 1,
     exportedAt: input.exportedAt ?? new Date().toISOString(),
     doctor: input.report,
     ...(input.serverHealth !== undefined ? { serverHealth: input.serverHealth } : {}),
+    ...(input.remoteEnvironments ? { remoteEnvironments: input.remoteEnvironments } : {}),
   };
 }
 

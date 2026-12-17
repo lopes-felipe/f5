@@ -53,6 +53,13 @@ jobs:
           private-key: ${{ secrets.F5_RELEASE_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-actions: write
+          # Stable only; betas keep the narrower token (an empty input requests nothing).
+          # A stable source stays pinned to its merge commit while main moves on. Creating
+          # the v0.1.15 draft there, after main changed workflow files, returned 403 with
+          # Contents/Actions write; every successful draft was created at main's tip. Whether
+          # Workflows write is what the endpoint wants is unconfirmed: createDraft logs
+          # X-Accepted-GitHub-Permissions on failure. See docs/release.md.
+          permission-workflows: ${{ steps.lease.outputs.candidate_kind == 'stable' && 'write' || '' }}
       - id: reconcile
         if: steps.lease.outputs.candidate_run != ''
         run: node scripts/reconcile-releases.ts --lease release-publication-lease.json

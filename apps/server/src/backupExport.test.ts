@@ -28,7 +28,8 @@ describe("backup secrets", () => {
     expect([...copies.keys()]).toEqual([encrypted]);
     expect(new Uint8Array(await readFile(copies.get(encrypted)!))).toEqual(plain);
 
-    // Without the key the value cannot be read, so it is exported as stored.
-    expect((await exportableSecrets(secretsDir, stagingDir, undefined)).size).toBe(0);
+    await expect(exportableSecrets(secretsDir, stagingDir, undefined)).rejects.toThrow(
+      "Cannot export an unreadable encrypted credential",
+    );
   });
 });

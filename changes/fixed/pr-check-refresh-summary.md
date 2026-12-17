@@ -1,1 +1,0 @@
-- Refreshing pull request checks also updates PR Hub's status and merge availability.

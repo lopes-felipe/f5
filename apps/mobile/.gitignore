@@ -1,4 +1,5 @@
 /ios/
+/.ios-hidden-for-verify/
 /android/
 /.expo/
 /uniwind-types.d.ts

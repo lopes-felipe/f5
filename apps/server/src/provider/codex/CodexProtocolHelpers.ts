@@ -28,6 +28,7 @@ import {
   DEFAULT_MODEL_BY_PROVIDER,
   type ModelCapabilities,
   type ProjectMemory,
+  type ShipPolicyMode,
   ProviderItemId,
   ProviderRequestKind,
   type ProviderUserInputAnswers,
@@ -338,6 +339,7 @@ export interface CodexAppServerStartSessionInput {
   readonly projectTitle?: string;
   readonly threadTitle?: string;
   readonly branchNamePrefix?: string;
+  readonly shipPolicyMode?: ShipPolicyMode;
   readonly turnCount?: number;
   readonly projectMemories?: ReadonlyArray<ProjectMemory>;
   readonly priorWorkSummary?: string;
@@ -1306,6 +1308,7 @@ export function buildCodexTurnInstructions(input: {
     ...(context?.projectTitle ? { projectTitle: context.projectTitle } : {}),
     ...(context?.threadTitle ? { threadTitle: context.threadTitle } : {}),
     ...(context?.branchNamePrefix ? { branchNamePrefix: context.branchNamePrefix } : {}),
+    ...(context?.shipPolicyMode ? { shipPolicyMode: context.shipPolicyMode } : {}),
     ...(context?.turnCount !== undefined ? { turnCount: context.turnCount } : {}),
     ...(context?.cwd ? { cwd: context.cwd } : {}),
     ...(context?.workflowExecutionProfile
@@ -1362,6 +1365,7 @@ export function buildCodexInstructionContext(
     ...(input.projectTitle ? { projectTitle: input.projectTitle } : {}),
     ...(input.threadTitle ? { threadTitle: input.threadTitle } : {}),
     ...(input.branchNamePrefix ? { branchNamePrefix: input.branchNamePrefix } : {}),
+    ...(input.shipPolicyMode ? { shipPolicyMode: input.shipPolicyMode } : {}),
     ...(input.turnCount !== undefined ? { turnCount: input.turnCount } : {}),
     cwd: resolvedCwd,
     runtimeMode: input.runtimeMode,

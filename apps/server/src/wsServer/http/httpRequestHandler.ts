@@ -1,4 +1,5 @@
 import type http from "node:http";
+import { PassThrough } from "node:stream";
 import { proxyEnvironmentHttp } from "../../remoteEnvironments/gateway";
 import type { RemoteEnvironments } from "../../remoteEnvironments/RemoteEnvironments";
 import { promisify } from "node:util";
@@ -7,7 +8,9 @@ import { gzip } from "node:zlib";
 import Mime from "@effect/platform-node/Mime";
 import {
   F5_PROTOCOL_HEADER,
+  F5_PROTOCOL_MIN_SERVER_HEADER,
   type OrchestrationGetStartupSnapshotInput,
+  type ServerBootstrap,
   type ServerRuntimeReadiness,
   ThreadId,
 } from "@t3tools/contracts";
@@ -43,7 +46,7 @@ import {
 import type { ServerSettingsService } from "../../serverSettings.ts";
 import type { ForgeAccounts } from "../../sourceControl/accountRouting.ts";
 import type { makeWorkspaceAssetAuthorizer } from "../../WorkspaceAssetAuthorizer.ts";
-import { protocolMatches, SERVER_BOOTSTRAP, UPGRADE_REQUIRED } from "../protocol.ts";
+import { protocolAccepted, SERVER_BOOTSTRAP, UPGRADE_REQUIRED } from "../protocol.ts";
 import {
   buildStaticAssetResponseHeaders,
   readImmutableBuildAssets,
@@ -59,6 +62,10 @@ const gzipSnapshot = promisify(gzip);
 
 export interface HttpRequestHandlerDependencies {
   readonly remoteEnvironments?: RemoteEnvironments | undefined;
+  /** True on a managed remote runtime, which admits clients inside the protocol window. */
+  readonly protocolWindow?: boolean;
+  /** This instance's bootstrap; defaults to the import-time one. */
+  readonly bootstrap?: ServerBootstrap;
   readonly port: number;
   readonly mode: string;
   readonly devUrl: URL | undefined;
@@ -158,11 +165,36 @@ export function createHttpRequestListener(
         const isCapabilityAssetPath =
           isThemeBackgroundPath || url.pathname.startsWith("/api/workspace-assets/");
         const isPrivatePath = isPrivateHttpPath(url.pathname) && !isCapabilityAssetPath;
+        const isAuthPath = url.pathname.startsWith("/auth/");
         const requestOrigin = req.headers.origin;
+        const fetchSite = req.headers["sec-fetch-site"];
+        const desktopAssetRequest =
+          mode === "desktop" &&
+          serverAuth.enabled &&
+          isPrivatePath &&
+          (req.method === "GET" || req.method === "HEAD") &&
+          typeof req.headers.authorization === "string" &&
+          /^Bearer /iu.test(req.headers.authorization);
+        if (
+          (isAuthPath || isPrivatePath) &&
+          (requestOrigin !== undefined
+            ? !serverAuth.isWebSocketOriginAllowed(req)
+            : !desktopAssetRequest &&
+              fetchSite !== undefined &&
+              fetchSite !== "same-origin" &&
+              fetchSite !== "none")
+        ) {
+          respond(
+            403,
+            { "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8" },
+            JSON.stringify({ error: "Request origin is not allowed." }),
+          );
+          return;
+        }
         // Attachment URLs are also loaded by <img>, whose requests do not
         // carry an Origin header. Keep those cache entries separate from
         // authenticated CORS fetches used by copy and download actions.
-        if (isPrivatePath || isCapabilityAssetPath) {
+        if (isPrivatePath || isCapabilityAssetPath || isAuthPath) {
           res.setHeader("Vary", "Origin");
         }
         const isExplicitPrivateCorsOrigin =
@@ -179,7 +211,7 @@ export function createHttpRequestListener(
           res.setHeader("Access-Control-Expose-Headers", "Content-Length, Content-Range");
         }
         const isAllowedPrivateCorsRequest =
-          isPrivatePath &&
+          (isPrivatePath || isAuthPath) &&
           typeof requestOrigin === "string" &&
           isExplicitPrivateCorsOrigin &&
           serverAuth.isWebSocketOriginAllowed(req);
@@ -188,7 +220,7 @@ export function createHttpRequestListener(
           res.setHeader("Access-Control-Allow-Origin", requestOrigin);
           res.setHeader("Access-Control-Expose-Headers", "Content-Disposition, Content-Length");
         }
-        if (req.method === "OPTIONS" && isPrivatePath) {
+        if (req.method === "OPTIONS" && (isPrivatePath || isAuthPath)) {
           if (!isAllowedPrivateCorsRequest) {
             respond(
               403,
@@ -261,23 +293,19 @@ export function createHttpRequestListener(
           );
           return;
         }
-        if (
-          isPrivatePath &&
-          (url.pathname.startsWith("/api/") || url.pathname.startsWith("/env/")) &&
-          !serverAuth.isWebSocketOriginAllowed(req)
-        ) {
-          respond(
-            403,
-            { "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8" },
-            JSON.stringify({ error: "Request origin is not allowed." }),
-          );
-          return;
+        if (isPrivatePath) {
+          const access = serverAuth.trackAuthenticatedSession(req, () => res.destroy());
+          if (!access.isActive()) return;
+          res.once("close", access.release);
         }
-
         if (
           isPrivatePath &&
           !["GET", "HEAD", "OPTIONS"].includes(req.method ?? "") &&
-          !protocolMatches(req.headers[F5_PROTOCOL_HEADER.toLowerCase()])
+          !protocolAccepted(
+            req.headers[F5_PROTOCOL_HEADER.toLowerCase()],
+            req.headers[F5_PROTOCOL_MIN_SERVER_HEADER.toLowerCase()],
+            { window: deps.protocolWindow === true },
+          )
         ) {
           respond(
             426,
@@ -384,7 +412,7 @@ export function createHttpRequestListener(
           respond(
             200,
             { "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8" },
-            JSON.stringify(SERVER_BOOTSTRAP),
+            JSON.stringify(deps.bootstrap ?? SERVER_BOOTSTRAP),
           );
           return;
         }
@@ -439,14 +467,15 @@ export function createHttpRequestListener(
             return;
           }
           const includeSecrets = url.searchParams.get("includeSecrets") === "1";
+          const encrypt = includeSecrets || url.searchParams.get("encrypt") === "1";
           const passwordHeader = req.headers["x-f5-backup-password"];
           const password = Array.isArray(passwordHeader) ? passwordHeader[0] : passwordHeader;
-          if (includeSecrets && (!password || password.length < 12)) {
+          if ((encrypt || password !== undefined) && (!password || password.length < 12)) {
             respond(
               400,
               { "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8" },
               JSON.stringify({
-                error: "Encrypted secret export requires a password of at least 12 characters.",
+                error: "Encrypted backup export requires a password of at least 12 characters.",
               }),
             );
             return;
@@ -522,20 +551,47 @@ export function createHttpRequestListener(
             );
             return;
           }
+          // Archive parsing owns its stream. Keep it separate from the HTTP socket so
+          // a rejected header or password can still receive a structured response.
+          const upload = new PassThrough();
+          upload.on("error", () => {});
+          const forwardError = (error: Error) => upload.destroy(error);
+          const forwardClose = () => {
+            if (!req.complete) upload.destroy(new Error("Backup upload disconnected."));
+          };
+          req.on("error", forwardError);
+          req.on("close", forwardClose);
+          req.pipe(upload);
           const exit = yield* Effect.exit(
-            backupService.stageRestore({
-              source: req,
-              ...(password ? { password } : {}),
-              ...(contentLength !== undefined ? { contentLength } : {}),
-            }),
+            backupService
+              .stageRestore({
+                source: upload,
+                ...(password ? { password } : {}),
+                ...(contentLength !== undefined ? { contentLength } : {}),
+              })
+              .pipe(
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    req.unpipe(upload);
+                    req.off("error", forwardError);
+                    req.off("close", forwardClose);
+                    upload.destroy();
+                  }),
+                ),
+              ),
           );
           if (Exit.isFailure(exit)) {
+            if (!req.complete) res.once("finish", () => req.destroy());
             const failure = Cause.squash(exit.cause);
             const message =
               failure instanceof Error ? failure.message : "Unable to validate and stage backup.";
             respond(
               400,
-              { "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8" },
+              {
+                "Cache-Control": "no-store",
+                "Content-Type": "application/json; charset=utf-8",
+                ...(!req.complete ? { Connection: "close" } : {}),
+              },
               JSON.stringify({ error: message }),
             );
             return;

@@ -890,7 +890,10 @@ describe("CheckpointStoreLive", () => {
             execute: (input) =>
               Effect.sync(() => {
                 calls.push(input);
-                if (input.args[0] === "check-ignore") return { code: 0, stdout: ".\n", stderr: "" };
+                if (input.args[0] === "rev-parse" && input.args.includes("--show-prefix"))
+                  return { code: 0, stdout: "ignored/\n", stderr: "" };
+                if (input.args[0] === "check-ignore")
+                  return { code: 0, stdout: "../ignored\n", stderr: "" };
                 if (input.args.includes("HEAD^{commit}"))
                   return { code: 0, stdout: "head-oid\n", stderr: "" };
                 if (input.args.includes("head-oid:./")) return { code: 1, stdout: "", stderr: "" };
@@ -948,6 +951,33 @@ describe("CheckpointStoreLive", () => {
         rmSync(root, { recursive: true, force: true });
       }
     });
+
+    it.each([
+      { workspace: "the repository root", subdirectory: "" },
+      { workspace: "a subdirectory", subdirectory: "sub" },
+    ])(
+      "keeps new files in $workspace when the root .gitignore has a blank CRLF line",
+      async ({ subdirectory }) => {
+        const { root, git } = makeRepository();
+        try {
+          writeFileSync(path.join(root, ".gitignore"), "a.txt\r\n\r\nb.txt\r\n");
+          const cwd = path.join(root, subdirectory);
+          mkdirSync(cwd, { recursive: true });
+          writeFileSync(path.join(cwd, "notes.md"), "notes\n");
+          const notesPath = subdirectory === "" ? "notes.md" : `${subdirectory}/notes.md`;
+          const checkpointRef = CheckpointRef.makeUnsafe("refs/t3/checkpoints/crlf/0");
+
+          const captured = await capture(cwd, checkpointRef);
+
+          expect(captured._tag).toBe("Success");
+          expect(git("ls-tree", "-r", "--name-only", checkpointRef).split("\n")).toContain(
+            notesPath,
+          );
+        } finally {
+          rmSync(root, { recursive: true, force: true });
+        }
+      },
+    );
 
     it.each([
       { tracking: "committed-only", committed: ["committed.txt"], staged: [] },

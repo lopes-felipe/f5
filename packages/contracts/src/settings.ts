@@ -21,6 +21,7 @@ import { ProviderInstanceConfig, ProviderInstanceId } from "./providerInstance";
 import { ThreadEnvMode, type ThreadEnvMode as ThreadEnvModeType } from "./threadEnvMode";
 import { ComputerPasswordMasking } from "./computerAutomation";
 import { UpstreamPortsSettings, UpstreamPortsSettingsPatch } from "./upstreamPortsWire";
+import { ShipPolicy, ShipPolicyPatch } from "./shipPolicy";
 export { ThreadEnvMode };
 
 // ── Client Settings (local-only) ───────────────────────────────
@@ -552,6 +553,8 @@ export const ProjectSettingsOverrides = Schema.Struct({
   enableAgentComputerUse: Schema.optionalKey(Schema.Boolean),
   autoPullDefaultBranch: Schema.optionalKey(Schema.Boolean),
   upstreamPorts: Schema.optionalKey(UpstreamPortsSettings),
+  /** Only the fields the project sets; the rest follow the global policy. */
+  shipPolicy: Schema.optionalKey(ShipPolicyPatch),
 });
 export type ProjectSettingsOverrides = typeof ProjectSettingsOverrides.Type;
 
@@ -800,7 +803,7 @@ export const ServerSettings = Schema.Struct({
   ),
   /** Global within this profile. Fast masking can miss fields omitted by accessibility. */
   computerUsePasswordMasking: ComputerPasswordMasking.pipe(
-    Schema.withDecodingDefault(() => "fast" as const),
+    Schema.withDecodingDefault(() => "conservative" as const),
   ),
   /** Allow agents to request control of apps. Each app still requires approval. */
   enableAgentComputerUse: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
@@ -809,6 +812,8 @@ export const ServerSettings = Schema.Struct({
   autoLinkShellCreatedMergeRequests: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   /** Upstream tracking schedule and models. Local only; a checked-in file never sets it. */
   upstreamPorts: UpstreamPortsSettings.pipe(Schema.withDecodingDefault(() => ({}))),
+  /** How far agents take approved work on their own. Local only; a checked-in file never sets it. */
+  shipPolicy: ShipPolicy.pipe(Schema.withDecodingDefault(() => ({}))),
   /**
    * How GitHub API requests travel: f5's HTTP client, or `gh api` as before
    * the HTTP move. "gh" is a fallback kept for one release.
@@ -1025,6 +1030,7 @@ export const ServerSettingsPatch = Schema.Struct({
   autoLinkShellCreatedMergeRequests: Schema.optionalKey(Schema.Boolean),
   autoPullDefaultBranch: Schema.optionalKey(Schema.Boolean),
   upstreamPorts: Schema.optionalKey(UpstreamPortsSettingsPatch),
+  shipPolicy: Schema.optionalKey(ShipPolicyPatch),
   githubTransport: Schema.optionalKey(GitHubTransport),
   observability: Schema.optionalKey(
     Schema.Struct({
@@ -1093,6 +1099,7 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "enableAgentComputerUse",
   "autoPullDefaultBranch",
   "upstreamPorts",
+  "shipPolicy",
 ] as const satisfies ReadonlyArray<keyof ServerSettings>;
 export type ProjectScopedServerSettingKey = (typeof PROJECT_SCOPED_SERVER_SETTING_KEYS)[number];
 export const ProjectSettingSource = Schema.Literals([
@@ -1111,6 +1118,17 @@ export const ProjectSkillScanWarning = Schema.Struct({
 });
 export type ProjectSkillScanWarning = typeof ProjectSkillScanWarning.Type;
 export const ProjectSettingsResult = Schema.Struct({
+  ignoredCheckedIn: Schema.optional(
+    Schema.Record(
+      Schema.Literals(PROJECT_SCOPED_SERVER_SETTING_KEYS),
+      Schema.optionalKey(
+        Schema.Struct({
+          requested: Schema.Unknown,
+          sourceFile: Schema.Literals(["f5.json", "t3.json"]),
+        }),
+      ),
+    ),
+  ),
   skillScanWarnings: Schema.optional(Schema.Array(ProjectSkillScanWarning)),
   settings: ServerSettings,
   sources: Schema.Record(Schema.Literals(PROJECT_SCOPED_SERVER_SETTING_KEYS), ProjectSettingSource),

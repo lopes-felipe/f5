@@ -31,6 +31,17 @@ Out of scope:
 - Misconfiguration when deliberately exposing the server to the public internet without the documented `--auth-token` (see [REMOTE.md](./REMOTE.md)).
 - Issues that require an attacker already running code as the same OS user as F5.
 
+## Runtime protections
+
+See the [F5 security model](docs/security-model.md) for runtime boundaries and current limitations.
+
+On macOS, the desktop executable currently supports Electron's RunAsNode mode. Treat local
+code running as your user as capable of exercising F5's Screen Recording and Accessibility
+grants until the desktop backend ships with a separate JavaScript runtime.
+
+Standalone loopback servers and services require an owner credential by default.
+Use `f5 web-url` to generate a single-use sign-in link on the server machine.
+
 ## Response expectations
 
 F5 is an early-stage project maintained on a best-effort basis. We will:

@@ -9,7 +9,8 @@ type ProfileMethod =
   | typeof WS_METHODS.profilesList
   | typeof WS_METHODS.profilesCreate
   | typeof WS_METHODS.profilesUpdate
-  | typeof WS_METHODS.profilesDelete;
+  | typeof WS_METHODS.profilesDelete
+  | typeof WS_METHODS.profilesReadSettingsTransfer;
 
 export interface ProfileRouteDependencies {
   readonly store: Pick<ProfileRegistryStore, "create" | "update" | "remove">;
@@ -19,6 +20,8 @@ export interface ProfileRouteDependencies {
   readonly defaultStateDir: string;
   /** The profile this server runs as. */
   readonly activeProfileId: string;
+  /** Another profile's transferable server settings (read-only, so allowed for guests). */
+  readonly readSettingsTransfer: (profileId: string) => Promise<unknown>;
   /**
    * Set when this server may only list profiles (a Linux VM guest): creating, changing and
    * deleting fail with this message, before the store is touched.
@@ -32,6 +35,7 @@ export const profileRoutes = ({
   list,
   defaultStateDir,
   activeProfileId,
+  readSettingsTransfer,
   mutationRefusal,
 }: ProfileRouteDependencies): RouteTable<ProfileMethod> => {
   const mutate = <A>(run: () => Promise<A>) =>
@@ -54,5 +58,7 @@ export const profileRoutes = ({
     [WS_METHODS.profilesUpdate]: (body) =>
       mutate(() => store.update(Struct.omit(body, ["_tag"]))).pipe(Effect.map(answer)),
     [WS_METHODS.profilesDelete]: ({ profileId }) => mutate(() => store.remove(profileId)),
+    [WS_METHODS.profilesReadSettingsTransfer]: ({ profileId }) =>
+      routePromise(() => readSettingsTransfer(profileId)),
   };
 };

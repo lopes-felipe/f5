@@ -1,6 +1,5 @@
-import { DiagnosticsSettings } from "../DiagnosticsSettings";
-import { DoctorDiagnosticsSettings } from "../DoctorDiagnosticsSettings";
-import { KeepAwakeSettings } from "../KeepAwakeSettings";
+import { LinkSettings } from "../BrowserSettings";
+import { SnoozePresetsSettings } from "../SnoozePresetsSettings";
 import {
   SIDEBAR_OLDER_THREAD_DAYS_OPTIONS,
   type SidebarOlderThreadDays,
@@ -11,11 +10,25 @@ import {
   WORKSPACE_FILE_TREE_ENTRY_LIMIT_OPTIONS,
   buildAppSettingsPatch,
 } from "../../../appSettings";
-import { useSettingsRouteContext } from "../SettingsRouteContext";
-import { SettingsCard, SettingsRow } from "../SettingsCard";
+import { SettingsAdvancedGate, SettingsCard, SettingsRow } from "../SettingsCard";
+import { SettingsRecommendations } from "../SettingsRecommendations";
 import { Button } from "../../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
 import { Switch } from "../../ui/switch";
+import { useSettings, useUpdateSettings } from "../../../hooks/useSettings";
+import { DEFAULT_UNIFIED_WEB_SETTINGS, pickSettings } from "../../../hooks/settingsSelection";
+
+const selectGeneralSettings = pickSettings([
+  "confirmThreadDelete",
+  "openFileLinksInPanel",
+  "quitShortcutMode",
+  "sidebarOlderThreadDays",
+  "sidebarThreadPreviewCount",
+  "tasksPanelAutoOpen",
+  "timestampFormat",
+  "windowTitleDetail",
+  "workspaceFileTreeEntryLimit",
+]);
 
 export { GENERAL_SETTINGS_DESCRIPTORS } from "./GeneralSettings.descriptors";
 
@@ -47,10 +60,13 @@ const TIME_AND_TITLE_KEYS = ["timestampFormat", "windowTitleDetail"] as const;
 const SAFETY_KEYS = ["confirmThreadDelete"] as const;
 
 export function GeneralSettings() {
-  const { settings, defaults, updateSettings } = useSettingsRouteContext();
+  const settings = useSettings(selectGeneralSettings);
+  const { updateSettings } = useUpdateSettings();
+  const defaults = DEFAULT_UNIFIED_WEB_SETTINGS;
 
   return (
     <>
+      <SettingsRecommendations />
       <SettingsCard
         title="Sidebar & panels"
         description="What the sidebar and side panels show and when they open."
@@ -69,6 +85,7 @@ export function GeneralSettings() {
         }
       >
         <SettingsRow
+          settingId="general.sidebar-preview"
           title="Sidebar thread preview count"
           description='How many threads to show before "Show more" collapses the rest.'
           control={
@@ -100,6 +117,7 @@ export function GeneralSettings() {
           }
         />
         <SettingsRow
+          settingId="general.sidebar-older-threads"
           title="Fold idle sidebar threads"
           description='Threads idle this long fold into an "older" row in each project. Pinned, running, unread and open threads never fold.'
           control={
@@ -127,6 +145,7 @@ export function GeneralSettings() {
           }
         />
         <SettingsRow
+          settingId="general.task-sidebar"
           title="Open task sidebar automatically"
           description="Show task and plan sidebars automatically when a thread starts tracking steps."
           control={
@@ -140,6 +159,7 @@ export function GeneralSettings() {
           }
         />
         <SettingsRow
+          settingId="general.file-tree-limit"
           title="File tree entry limit"
           description="Maximum entries loaded for the Files panel tree. Search still uses backend ranking."
           control={
@@ -171,6 +191,7 @@ export function GeneralSettings() {
           }
         />
         <SettingsRow
+          settingId="general.file-links"
           title="Open file links in code panel"
           description="Open clicked file links in the side panel instead of the external editor."
           control={
@@ -201,6 +222,7 @@ export function GeneralSettings() {
         }
       >
         <SettingsRow
+          settingId="general.timestamp-format"
           title="Timestamp format"
           description={
             <>
@@ -228,6 +250,7 @@ export function GeneralSettings() {
           }
         />
         <SettingsRow
+          settingId="general.window-title"
           title="Window title"
           description="What window and tab titles show for threads and workflows. Thread titles can appear in screen shares and window switchers."
           control={
@@ -251,37 +274,40 @@ export function GeneralSettings() {
       </SettingsCard>
 
       {typeof window !== "undefined" && window.desktopBridge && (
-        <SettingsCard title="Desktop">
-          <SettingsRow
-            title="Quit shortcut"
-            description="How the quit shortcut confirms before closing the app."
-            control={
-              <Select
-                value={settings.quitShortcutMode}
-                onValueChange={(value) => {
-                  if (value === "hold" || value === "double-click" || value === "direct")
-                    updateSettings({ quitShortcutMode: value });
-                }}
-              >
-                <SelectTrigger className="w-56" aria-label="Quit shortcut">
-                  <SelectValue>
-                    {settings.quitShortcutMode === "hold"
-                      ? "Hold or press twice"
-                      : settings.quitShortcutMode === "double-click"
-                        ? "Press twice"
-                        : "Quit immediately"}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectPopup align="end">
-                  <SelectItem value="hold">Hold or press twice</SelectItem>
-                  <SelectItem value="double-click">Press twice</SelectItem>
-                  <SelectItem value="direct">Quit immediately</SelectItem>
-                </SelectPopup>
-              </Select>
-            }
-          />
-          <KeepAwakeSettings />
-        </SettingsCard>
+        // Its only row is advanced, so the whole card hides with it.
+        <SettingsAdvancedGate settingId="general.quit-shortcut">
+          <SettingsCard title="Desktop">
+            <SettingsRow
+              settingId="general.quit-shortcut"
+              title="Quit shortcut"
+              description="How the quit shortcut confirms before closing the app."
+              control={
+                <Select
+                  value={settings.quitShortcutMode}
+                  onValueChange={(value) => {
+                    if (value === "hold" || value === "double-click" || value === "direct")
+                      updateSettings({ quitShortcutMode: value });
+                  }}
+                >
+                  <SelectTrigger className="w-56" aria-label="Quit shortcut">
+                    <SelectValue>
+                      {settings.quitShortcutMode === "hold"
+                        ? "Hold or press twice"
+                        : settings.quitShortcutMode === "double-click"
+                          ? "Press twice"
+                          : "Quit immediately"}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup align="end">
+                    <SelectItem value="hold">Hold or press twice</SelectItem>
+                    <SelectItem value="double-click">Press twice</SelectItem>
+                    <SelectItem value="direct">Quit immediately</SelectItem>
+                  </SelectPopup>
+                </Select>
+              }
+            />
+          </SettingsCard>
+        </SettingsAdvancedGate>
       )}
 
       <SettingsCard
@@ -300,6 +326,7 @@ export function GeneralSettings() {
         }
       >
         <SettingsRow
+          settingId="general.confirm-delete"
           title="Confirm thread deletion"
           description="Ask for confirmation before deleting a thread and its chat history."
           control={
@@ -313,8 +340,8 @@ export function GeneralSettings() {
           }
         />
       </SettingsCard>
-      <DiagnosticsSettings />
-      <DoctorDiagnosticsSettings />
+      <LinkSettings />
+      <SnoozePresetsSettings />
     </>
   );
 }

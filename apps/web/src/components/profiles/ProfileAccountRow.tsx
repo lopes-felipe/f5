@@ -1,7 +1,7 @@
 import { isProviderDriverKind, type ProfileSummary } from "@t3tools/contracts";
 import { useQuery } from "@tanstack/react-query";
 
-import { serverConfigQueryOptions } from "../../lib/serverReactQuery";
+import { serverConfigQueryOptions, selectServerProviders } from "../../lib/serverReactQuery";
 import { Badge } from "../ui/badge";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { ProviderAccountPanel } from "../settings/ProviderAccountPanel";
@@ -18,8 +18,8 @@ type ProfileAccount = ProfileSummary["providerAccounts"][number];
 export function ProfileAccountRow({ account }: { readonly account: ProfileAccount }) {
   const presentation = profileAccountPresentation(account);
   const driverKind = isProviderDriverKind(account.driver) ? account.driver : null;
-  const serverConfigQuery = useQuery(serverConfigQueryOptions());
-  const authType = serverConfigQuery.data?.providers?.find(
+  const providersQuery = useQuery({ ...serverConfigQueryOptions(), select: selectServerProviders });
+  const authType = providersQuery.data?.find(
     (provider) => provider.instanceId === account.instanceId,
   )?.auth.type;
 

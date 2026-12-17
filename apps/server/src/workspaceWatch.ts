@@ -115,14 +115,16 @@ async function resolvesInsideWorkspace(root: string, absolutePath: string): Prom
 
 async function statSignature(absolutePath: string, kind: WorkspaceWatchKind) {
   try {
-    const stat = await fsp.stat(absolutePath);
+    // BigInt stats: NTFS file IDs carry a sequence number in their high bits, so as a double they
+    // lose their low bits and a file replaced by a save can report the old file's ino.
+    const stat = await fsp.stat(absolutePath, { bigint: true });
     if (kind === "directory" ? !stat.isDirectory() : !stat.isFile()) return null;
-    if (kind === "file") return `${stat.ino}:${stat.mtimeMs}:${stat.size}`;
+    if (kind === "file") return `${stat.ino}:${stat.mtimeNs}:${stat.size}`;
     // Entry names as well as mtime: a directory's mtime can miss a rename where
     // timestamps are coarse or lazily updated (NTFS ticks, FAT, network shares).
     const names = (await fsp.readdir(absolutePath)).toSorted();
     const listing = createHash("sha1").update(names.join("\0")).digest("base64url");
-    return `${stat.ino}:${stat.mtimeMs}:${listing}`;
+    return `${stat.ino}:${stat.mtimeNs}:${listing}`;
   } catch {
     return null;
   }

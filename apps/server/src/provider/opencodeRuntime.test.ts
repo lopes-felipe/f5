@@ -95,6 +95,48 @@ describe("OpenCode startup locks", () => {
   }
 });
 
+it.skipIf(process.env.F5_OPENCODE_LIVE_TEST !== "1")(
+  "requires the generated credential on a real OpenCode server",
+  async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "f5-opencode-live-"));
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const runtime = yield* OpenCodeRuntime;
+          const server = yield* runtime.connectToOpenCodeServer({
+            binaryPath: "opencode",
+            environment: {
+              PATH: process.env.PATH,
+              HOME: home,
+              XDG_CONFIG_HOME: path.join(home, "config"),
+              XDG_DATA_HOME: path.join(home, "data"),
+              XDG_CACHE_HOME: path.join(home, "cache"),
+              XDG_STATE_HOME: path.join(home, "state"),
+            },
+          });
+          expect(server.serverPassword).toMatch(/^[a-zA-Z0-9_-]{43}$/u);
+          const endpoint = new URL("/session", server.url);
+          const unsigned = yield* Effect.promise(() => fetch(endpoint));
+          expect(unsigned.status).toBe(401);
+          yield* Effect.promise(() => unsigned.body?.cancel() ?? Promise.resolve());
+          const credentials = Buffer.from("opencode:" + server.serverPassword).toString("base64");
+          const signed = yield* Effect.promise(() =>
+            fetch(endpoint, { headers: { Authorization: "Basic " + credentials } }),
+          );
+          expect(signed.status).toBe(200);
+          yield* Effect.promise(() => signed.body?.cancel() ?? Promise.resolve());
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(OpenCodeRuntimeLive.pipe(Layer.provide(NodeServices.layer))),
+        ),
+      );
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+  30_000,
+);
+
 it("resolves local passwords from the child environment and honors explicit overrides", async () => {
   const { createServer } = await import("node:http");
   const received = Promise.withResolvers<string | undefined>();

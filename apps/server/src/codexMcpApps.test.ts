@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { ThreadId } from "@t3tools/contracts";
 import { CodexAppServerManager } from "./codexAppServerManager.ts";
+import { hashMcpAppJson } from "./mcpApps/toolDigest.ts";
 const threadId = ThreadId.makeUnsafe("app-native-thread");
 function fixture() {
   const manager = new CodexAppServerManager();
@@ -23,6 +24,11 @@ function fixture() {
     onList: undefined as (() => void) | undefined,
     onCall: undefined as (() => void) | undefined,
   };
+  const tool = () => ({
+    name: "forecast",
+    annotations: { readOnlyHint: state.readonly },
+    _meta: { ui: { visibility: state.hidden ? ["model"] : ["app"] } },
+  });
   const request = vi
     .spyOn(
       manager as unknown as { sendRequest: (...args: unknown[]) => Promise<unknown> },
@@ -36,11 +42,7 @@ function fixture() {
             {
               name: "weather",
               tools: {
-                forecast: {
-                  name: "forecast",
-                  annotations: { readOnlyHint: state.readonly },
-                  _meta: { ui: { visibility: state.hidden ? ["model"] : ["app"] } },
-                },
+                forecast: tool(),
               },
             },
           ],
@@ -56,7 +58,7 @@ function fixture() {
         return { contents: [{ uri: "ui://weather/app", text: "Weather" }] };
       return {};
     });
-  return { manager, context, sessions, state, request };
+  return { manager, context, sessions, state, request, digest: () => hashMcpAppJson(tool()) };
 }
 describe("native Codex MCP app controls", () => {
   it("uses the existing idle session and native thread identity, with no session recovery", async () => {
@@ -68,7 +70,7 @@ describe("native Codex MCP app controls", () => {
       "forecast",
       { city: "Berlin" },
       identity,
-      true,
+      f.digest(),
     );
     expect(f.state.calls).toBe(1);
     expect(f.request).toHaveBeenCalledWith(
@@ -93,15 +95,19 @@ describe("native Codex MCP app controls", () => {
   it("rechecks app visibility and read-only metadata immediately before native dispatch", async () => {
     const f = fixture(),
       identity = f.manager.getMcpAppSessionIdentity(threadId);
+    const original = f.digest();
     await expect(
-      f.manager.callMcpAppTool(threadId, "weather", "forecast", {}, identity, false),
+      f.manager.callMcpAppTool(threadId, "weather", "forecast", {}, identity, ""),
     ).rejects.toThrow(/approval/);
     expect(f.state.calls).toBe(0);
     f.state.readonly = true;
-    await f.manager.callMcpAppTool(threadId, "weather", "forecast", {}, identity, false);
+    await expect(
+      f.manager.callMcpAppTool(threadId, "weather", "forecast", {}, identity, original),
+    ).rejects.toThrow(/fresh approval/);
+    await f.manager.callMcpAppTool(threadId, "weather", "forecast", {}, identity, f.digest());
     f.state.hidden = true;
     await expect(
-      f.manager.callMcpAppTool(threadId, "weather", "forecast", {}, identity, true),
+      f.manager.callMcpAppTool(threadId, "weather", "forecast", {}, identity, f.digest()),
     ).rejects.toThrow(/unavailable/);
     expect(f.state.calls).toBe(1);
   });
@@ -111,12 +117,12 @@ describe("native Codex MCP app controls", () => {
     await f.manager.reloadMcpConfig(threadId);
     expect(f.manager.getMcpAppSessionIdentity(threadId)).not.toBe(identity);
     await expect(
-      f.manager.callMcpAppTool(threadId, "weather", "forecast", {}, identity, true),
+      f.manager.callMcpAppTool(threadId, "weather", "forecast", {}, identity, f.digest()),
     ).rejects.toThrow(/changed/);
     const current = f.manager.getMcpAppSessionIdentity(threadId);
     f.state.onList = () => f.sessions.set(threadId, { ...f.context });
     await expect(
-      f.manager.callMcpAppTool(threadId, "weather", "forecast", {}, current, true),
+      f.manager.callMcpAppTool(threadId, "weather", "forecast", {}, current, f.digest()),
     ).rejects.toThrow(/superseded|changed/);
     expect(f.state.calls).toBe(0);
   });
@@ -125,7 +131,7 @@ describe("native Codex MCP app controls", () => {
       identity = f.manager.getMcpAppSessionIdentity(threadId);
     f.state.onCall = () => f.sessions.set(threadId, { ...f.context });
     await expect(
-      f.manager.callMcpAppTool(threadId, "weather", "forecast", {}, identity, true),
+      f.manager.callMcpAppTool(threadId, "weather", "forecast", {}, identity, f.digest()),
     ).rejects.toThrow(/outcome is unknown/);
     expect(f.state.calls).toBe(1);
   });
@@ -139,7 +145,7 @@ describe("native Codex MCP app controls", () => {
         "forecast",
         { text: "x".repeat(65537) },
         identity,
-        true,
+        f.digest(),
       ),
     ).rejects.toThrow(/Invalid/);
     expect(f.request).not.toHaveBeenCalled();

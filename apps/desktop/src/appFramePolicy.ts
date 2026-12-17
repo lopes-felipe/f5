@@ -51,6 +51,24 @@ export const ALLOWED_EMBEDDED_FRAME_PERMISSIONS: ReadonlySet<string> = new Set([
 
 interface FramePermissionDetails {
   readonly isMainFrame?: boolean;
+  readonly requestingUrl?: string;
+  readonly embeddingOrigin?: string | undefined;
+}
+
+export function isAppRendererUrl(value: string | undefined, expectedOrigin: string): boolean {
+  if (!value) return false;
+  try {
+    const url = new URL(value);
+    return (
+      !url.username &&
+      !url.password &&
+      (url.origin === "null"
+        ? url.protocol === "t3:" && "t3://" + url.host === expectedOrigin
+        : url.origin === expectedOrigin)
+    );
+  } catch {
+    return false;
+  }
 }
 
 interface AppPermissionSessionLike {
@@ -72,20 +90,51 @@ interface AppPermissionSessionLike {
   ): void;
 }
 
-export function allowsAppPermission(permission: string, details: FramePermissionDetails): boolean {
-  return details.isMainFrame !== false || ALLOWED_EMBEDDED_FRAME_PERMISSIONS.has(permission);
+export function allowsAppPermission(
+  permission: string,
+  details: FramePermissionDetails,
+  requestingUrl: string | undefined,
+  expectedOrigin: string,
+): boolean {
+  if (details.isMainFrame !== false) return isAppRendererUrl(requestingUrl, expectedOrigin);
+  if (!ALLOWED_EMBEDDED_FRAME_PERMISSIONS.has(permission)) return false;
+  if (isAppRendererUrl(requestingUrl, expectedOrigin)) return true;
+  return (
+    (requestingUrl === "null" || requestingUrl?.split("#", 1)[0] === "about:srcdoc") &&
+    isAppRendererUrl(details.embeddingOrigin, expectedOrigin)
+  );
+}
+
+function embedderOrigin(contents: unknown): string | undefined {
+  if (typeof contents !== "object" || contents === null || !("getURL" in contents)) return;
+  return typeof contents.getURL === "function" ? contents.getURL() : undefined;
 }
 
 const installedSessions = new WeakSet<object>();
 
 /** Installed once per app renderer session, before its first window loads. */
-export function installAppFramePermissionPolicy(session: AppPermissionSessionLike): void {
+export function installAppFramePermissionPolicy(
+  session: AppPermissionSessionLike,
+  expectedOrigin: string,
+): void {
   if (installedSessions.has(session)) return;
   installedSessions.add(session);
-  session.setPermissionRequestHandler((_webContents, permission, callback, details) =>
-    callback(allowsAppPermission(permission, details)),
+  session.setPermissionRequestHandler((contents, permission, callback, details) =>
+    callback(
+      allowsAppPermission(
+        permission,
+        { ...details, embeddingOrigin: embedderOrigin(contents) },
+        details.requestingUrl,
+        expectedOrigin,
+      ),
+    ),
   );
-  session.setPermissionCheckHandler((_webContents, permission, _origin, details) =>
-    allowsAppPermission(permission, details),
+  session.setPermissionCheckHandler((contents, permission, origin, details) =>
+    allowsAppPermission(
+      permission,
+      { ...details, embeddingOrigin: details.embeddingOrigin ?? embedderOrigin(contents) },
+      details.requestingUrl ?? origin,
+      expectedOrigin,
+    ),
   );
 }

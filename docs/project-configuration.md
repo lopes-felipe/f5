@@ -32,7 +32,7 @@ who opens the project in F5 then starts from the same defaults.
   (default `"upstream"`), `branch` (default `"main"`) and `ledgerDir` (default `"upstream"`) are
   optional. The schedule and triage model are personal settings and are never read from here.
 - Most project-scoped settings, such as `defaultRuntimeMode`, `worktreeSubmodules`,
-  `enableAssistantStreaming`, `textGenerationModelSelection`, `sourceControlWriting` and
+  `enableAssistantStreaming`, `sourceControlWriting` and
   `prHubDefaultMergeMethod`. [Project settings](user/project-settings.md) lists them with their
   defaults.
 
@@ -43,6 +43,11 @@ Malformed fields are reported one by one in **Settings**. The other fields still
 - F5 also reads `t3.json` when `f5.json` is absent, for compatibility with upstream T3 Code. It
   never writes `t3.json`.
 - Your project override in Settings always wins over the checked-in file.
+- A repository can request a less autonomous runtime mode or less extensive submodule
+  initialization than your global setting. Settings shows any wider request that F5 ignored.
+- The text generation model, agent browser access, and automatic turn resume are user settings.
+  Repositories can still provide `threadTitleInstructions` and
+  `sourceControlWriting.customInstructions` to guide generated text.
 - `$schema` is metadata only. F5 never downloads it.
 
 > [!WARNING]

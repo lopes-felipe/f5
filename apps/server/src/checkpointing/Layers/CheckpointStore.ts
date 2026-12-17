@@ -264,23 +264,48 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
             const capturedHead = yield* resolveHeadCommit(input.cwd);
             const headExists = capturedHead !== null;
             // An ignored workspace is a normal outcome, so settle it before any index work.
-            // Pass the path as an argument: outside a repository Git exits before reading
-            // stdin, and a late stdin write then fails with an unhandled EPIPE.
-            const ignoreCheck = yield* executeCapture({
+            // The working-tree root is never ignored. A subdirectory is probed as
+            // "../<name>" rather than ".", because Git adds a trailing slash to "." that a
+            // blank or whitespace-only ignore line (such as a CRLF blank line) matches.
+            const prefixResult = yield* executeCapture({
               operation,
               cwd: input.cwd,
-              args: ["check-ignore", "--no-index", "--", "."],
+              args: ["rev-parse", "--show-prefix"],
               allowNonZeroExit: true,
             });
-            if (ignoreCheck.code !== 0 && ignoreCheck.code !== 1) {
+            if (prefixResult.code !== 0) {
               return yield* new GitCommandError({
                 operation,
-                command: "git check-ignore",
+                command: "git rev-parse --show-prefix",
                 cwd: input.cwd,
-                detail: ignoreCheck.stderr.trim() || "git check-ignore failed.",
+                detail: prefixResult.stderr.trim() || "git rev-parse --show-prefix failed.",
               });
             }
-            const workspaceIgnored = ignoreCheck.code === 0 && ignoreCheck.stdout.trim() === ".";
+            const workspacePrefix = prefixResult.stdout.replace(/\n$/u, "");
+            const workspaceProbe =
+              workspacePrefix === ""
+                ? null
+                : `../${workspacePrefix.replace(/\/$/u, "").split("/").at(-1)}`;
+            let workspaceIgnored = false;
+            if (workspaceProbe !== null) {
+              // Pass the path as an argument: outside a repository Git exits before reading
+              // stdin, and a late stdin write then fails with an unhandled EPIPE.
+              const ignoreCheck = yield* executeCapture({
+                operation,
+                cwd: input.cwd,
+                args: ["check-ignore", "--no-index", "--", workspaceProbe],
+                allowNonZeroExit: true,
+              });
+              if (ignoreCheck.code !== 0 && ignoreCheck.code !== 1) {
+                return yield* new GitCommandError({
+                  operation,
+                  command: "git check-ignore",
+                  cwd: input.cwd,
+                  detail: ignoreCheck.stderr.trim() || "git check-ignore failed.",
+                });
+              }
+              workspaceIgnored = ignoreCheck.code === 0;
+            }
             // HEAD omits staged-only paths. Seed just this workspace's additions so
             // unrelated staged changes elsewhere in the repository stay out.
             const ignoredAdditions = workspaceIgnored
@@ -636,7 +661,14 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
             yield* executeCapture({
               operation,
               cwd: input.cwd,
-              args: [...durableWrite, "update-ref", "--", input.checkpointRef, commitOid],
+              args: [
+                ...durableWrite,
+                ...gitConfigArgs([["core.hooksPath", tempDir]]),
+                "update-ref",
+                "--",
+                input.checkpointRef,
+                commitOid,
+              ],
             });
             return {
               commitOid,
@@ -670,35 +702,18 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
       const pathspecs = ["--", ".", ...excludePaths.map((entry) => ":(exclude,literal)" + entry)];
       // Never takes the index lock: this runs beside the user's own Git.
       const env = { GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C", LANGUAGE: "C" };
-      const [locations, fsmonitor] = yield* Effect.all(
-        [
-          git.execute({
-            operation,
-            cwd: input.cwd,
-            args: ["rev-parse", "--show-toplevel", "--path-format=absolute", "--git-path", "index"],
-            env,
-          }),
-          // A non-boolean value names a hook script, which F5 must not run on its own.
-          git.execute({
-            operation,
-            cwd: input.cwd,
-            args: ["config", "--type=bool", "--get", "core.fsmonitor"],
-            env,
-            allowNonZeroExit: true,
-          }),
-        ],
-        { concurrency: 2 },
-      );
+      const locations = yield* git.execute({
+        operation,
+        cwd: input.cwd,
+        args: ["rev-parse", "--show-toplevel", "--path-format=absolute", "--git-path", "index"],
+        env,
+      });
       const [root = "", indexPath = ""] = locations.stdout.split(/\r?\n/);
       if (root.length === 0 || indexPath.length === 0) return null;
-      // Unlike a capture's scratch index, the listing trusts the repository's own built-in
-      // fsmonitor daemon and untracked cache, as the user's `git status` does. A daemon
-      // that misses an event hides that edit from reuse until a later change is seen.
       const status = yield* git.execute({
         operation,
         cwd: input.cwd,
         args: [
-          ...(fsmonitor.code > 1 ? gitConfigArgs([["core.fsmonitor", "false"]]) : []),
           "status",
           "--porcelain=v2",
           "-z",
@@ -765,6 +780,20 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
         .digest("hex");
     }).pipe(Effect.orElseSucceed(() => null));
 
+  const makeCheckpointHooksPath = (operation: string) => {
+    const directory = fs.makeTempDirectory({ prefix: "f5-checkpoint-hooks-" });
+    return directory.pipe(
+      Effect.mapError(
+        (cause) =>
+          new CheckpointInvariantError({
+            operation,
+            detail: "Could not create an empty Git hooks directory.",
+            cause,
+          }),
+      ),
+    );
+  };
+
   const reuseCheckpoint: CheckpointStoreShape["reuseCheckpoint"] = (input) =>
     Effect.gen(function* () {
       const operation = "CheckpointStore.reuseCheckpoint";
@@ -777,17 +806,27 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
           operation,
           detail: "Invalid checkpoint ref or object id for reuse.",
         });
-      const result = yield* executeCapture({
-        operation,
-        cwd: input.cwd,
-        args: [...durableWrite, "update-ref", "--stdin"],
-        stdin:
-          "start\n" +
-          `verify ${input.sourceRef} ${input.sourceOid}\n` +
-          `update ${input.targetRef} ${input.sourceOid}\n` +
-          "prepare\ncommit\n",
-        allowNonZeroExit: true,
-      });
+      const result = yield* Effect.acquireUseRelease(
+        makeCheckpointHooksPath(operation),
+        (hooksPath) =>
+          executeCapture({
+            operation,
+            cwd: input.cwd,
+            args: [
+              ...durableWrite,
+              ...gitConfigArgs([["core.hooksPath", hooksPath]]),
+              "update-ref",
+              "--stdin",
+            ],
+            stdin:
+              "start\n" +
+              `verify ${input.sourceRef} ${input.sourceOid}\n` +
+              `update ${input.targetRef} ${input.sourceOid}\n` +
+              "prepare\ncommit\n",
+            allowNonZeroExit: true,
+          }),
+        (hooksPath) => fs.remove(hooksPath, { recursive: true }).pipe(Effect.orDie),
+      );
       return result.code === 0;
     });
 
@@ -1137,13 +1176,23 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
           });
         deletions.push(`delete ${ref}${expected ? ` ${expected}` : ""}\n`);
       }
-      yield* git.execute({
-        operation,
-        cwd: input.cwd,
-        // --no-deref: a symbolic ref is deleted itself, never its target.
-        args: ["update-ref", "--no-deref", "--stdin"],
-        stdin: `start\n${deletions.join("")}prepare\ncommit\n`,
-      });
+      yield* Effect.acquireUseRelease(
+        makeCheckpointHooksPath(operation),
+        (hooksPath) =>
+          git.execute({
+            operation,
+            cwd: input.cwd,
+            // --no-deref: a symbolic ref is deleted itself, never its target.
+            args: [
+              ...gitConfigArgs([["core.hooksPath", hooksPath]]),
+              "update-ref",
+              "--no-deref",
+              "--stdin",
+            ],
+            stdin: `start\n${deletions.join("")}prepare\ncommit\n`,
+          }),
+        (hooksPath) => fs.remove(hooksPath, { recursive: true }).pipe(Effect.orDie),
+      );
     });
 
   return {

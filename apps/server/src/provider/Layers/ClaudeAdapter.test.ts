@@ -197,7 +197,7 @@ function makeHarness(config?: {
       Layer.provideMerge(
         ServerConfig.layerTest(
           config?.cwd ?? "/tmp/claude-adapter-test",
-          config?.stateDir ?? "/tmp",
+          config?.stateDir ?? { prefix: "f5-claude-adapter-" },
           config?.previewAutomationBroker ? { mode: "desktop" } : undefined,
         ),
       ),
@@ -269,7 +269,7 @@ function makeRealSdkHarness(config?: {
       Layer.provideMerge(
         ServerConfig.layerTest(
           config?.cwd ?? "/tmp/claude-adapter-test",
-          config?.stateDir ?? "/tmp",
+          config?.stateDir ?? { prefix: "f5-claude-adapter-" },
         ),
       ),
       Layer.provideMerge(NodeServices.layer),
@@ -2537,16 +2537,16 @@ describe("ClaudeAdapterLive", () => {
         const options = harness.getLastCreateQueryInput()?.options;
         const settings = options?.settings as Record<string, unknown> | undefined;
         const permissions = settings?.permissions as Record<string, unknown> | undefined;
-        // The harness's state dir is `/tmp`; Windows resolves it under a drive letter.
+        const { stateDir } = yield* ServerConfig;
         assert.ok(
           (permissions?.blockReadsExemptPaths as string[] | undefined)?.includes(
-            path.resolve("/tmp/attachments"),
+            path.resolve(stateDir, "attachments"),
           ),
         );
         // Workflow prompts reference pasted files there by absolute path.
         assert.ok(
           (permissions?.blockReadsExemptPaths as string[] | undefined)?.includes(
-            path.resolve("/tmp/workflow-attachments"),
+            path.resolve(stateDir, "workflow-attachments"),
           ),
         );
         assert.equal(permissions?.blockWritesOutsideWorkingDirectories, true);

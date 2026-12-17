@@ -12,10 +12,11 @@ on:
       suite:
         description: Which CI command to repeat
         type: choice
-        options: [server-unit, server-integration, server-git, web-browser, desktop-smoke]
+        options:
+          [server-unit, server-integration, server-git, web-browser, workspace, desktop-smoke]
         default: server-unit
       filter:
-        description: Test file or pattern relative to the package (required except for desktop-smoke)
+        description: Test file or pattern relative to the package; for workspace, relative to the repository (required except for desktop-smoke)
         type: string
         default: ""
       repeats:
@@ -84,6 +85,17 @@ jobs:
             server-integration) command=(env F5_CI_SUITE_ID=server-integration bun run --cwd apps/server test:file "$FILTER" --testTimeout=60000) ;;
             server-git) command=(bun run --cwd apps/server test:file "$FILTER" --sequence.concurrent --maxConcurrency=4) ;;
             web-browser) command=(bun run --cwd apps/web test:browser "$FILTER") ;;
+            # Any other package's Vitest suite: apps/desktop, apps/web unit tests,
+            # packages/* and scripts. The filter names the package by its path.
+            workspace)
+              # Prints the package and the file inside it, or an error annotation.
+              if ! split="$(node scripts/ci-repro-target.ts "$FILTER")"; then
+                echo "$split"
+                exit 1
+              fi
+              { read -r package; read -r target; } <<< "$split"
+              command=(bun run --cwd "$package" test "$target")
+              ;;
             desktop-smoke)
               if [[ "$RUNNER_OS" == Linux ]]; then
                 command=(xvfb-run --auto-servernum bun run test:desktop-smoke)

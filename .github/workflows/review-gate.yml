@@ -1,0 +1,86 @@
+name: Review gate
+# Publishes the `Review gate` commit status (scripts/review-gate.ts) on the pull request's head
+# commit, so events that run on the default branch (CodeRabbit finishing a check) can update it
+# too. Runs the default branch's script and reads only API data. A same-repository PR can still
+# edit this file, so the gate guards against agent mistakes, not against a hostile PR; see
+# docs/ci.md#review-gate.
+on:
+  pull_request:
+    types:
+      [
+        opened,
+        reopened,
+        synchronize,
+        ready_for_review,
+        converted_to_draft,
+        labeled,
+        unlabeled,
+        edited,
+      ]
+  # Resolving a thread raises no workflow event. CodeRabbit approves once its threads are
+  # resolved (request_changes_workflow), which reruns the gate; so does the next push.
+  pull_request_review:
+    types: [submitted, dismissed]
+  check_run:
+    types: [completed]
+  # Re-evaluates a PR on demand, e.g. after resolving threads: gh workflow run review-gate.yml -f pr=<n>
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+        type: number
+permissions:
+  contents: read
+# GitHub keeps one running and one pending run per group, and a newer event replaces the
+# pending one. Every run reads live state and decides staleness from timestamps, so the last
+# run to finish publishes the current verdict whichever events were dropped.
+concurrency:
+  group: review-gate-${{ github.event.pull_request.number || inputs.pr || github.event.check_run.head_sha }}
+  cancel-in-progress: false
+jobs:
+  evaluate:
+    name: Evaluate review gate
+    # check_run fires for every app's checks; only CodeRabbit finishing a review matters. An
+    # edit matters only when it changes the base, which changes the diff. Fork PR events get a
+    # read-only token that cannot publish a status; fork PRs are merged by the maintainer.
+    if: >-
+      ${{
+        (github.event_name != 'check_run' || github.event.check_run.app.slug == 'coderabbitai') &&
+        (github.event.action != 'edited' || github.event.changes.base != null) &&
+        (github.event.pull_request == null ||
+          github.event.pull_request.head.repo.full_name == github.repository)
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      issues: write
+      pull-requests: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: |
+            .node-version
+            scripts
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+      - name: Publish the review gate verdict
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBERS: ${{ github.event.pull_request.number || inputs.pr }}
+          HEAD_SHA: ${{ github.event.check_run.head_sha }}
+          REVIEW_GATE_MAINTAINERS: ${{ vars.REVIEW_GATE_MAINTAINERS }}
+        # The default branch has no gate until the PR that adds it merges; publish nothing then.
+        run: |
+          if [ ! -f scripts/review-gate.ts ]; then
+            echo "scripts/review-gate.ts is not on the default branch yet; nothing to evaluate."
+            exit 0
+          fi
+          node scripts/review-gate.ts

@@ -7,20 +7,20 @@ import { render } from "vitest-browser-react";
 import { DiagnosticsSettings } from "./DiagnosticsSettings";
 
 const state = vi.hoisted(() => ({ update: vi.fn() }));
-vi.mock("./SettingsRouteContext", () => ({
-  useSettingsRouteContext: () => ({
-    settings: {
+vi.mock("../../hooks/useSettings", () => ({
+  useUpdateSettings: () => ({ updateSettings: state.update }),
+  useSettings: <T,>(select: (settings: unknown) => T) =>
+    select({
       ...DEFAULT_SERVER_SETTINGS,
       observability: {
         otlpTracesUrl: "",
         otlpMetricsUrl: "",
         otlpHeaders: [{ name: "existing", value: "", valueRedacted: true }],
       },
-    },
-    updateSettings: state.update,
-  }),
+    }),
 }));
-vi.mock("../../lib/serverReactQuery", () => ({
+vi.mock("../../lib/serverReactQuery", async (original) => ({
+  ...(await original<typeof import("../../lib/serverReactQuery")>()),
   serverConfigQueryOptions: () => ({
     queryKey: ["diagnostics-fixture"],
     queryFn: async () => ({

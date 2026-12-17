@@ -34,6 +34,7 @@ import ProjectScriptsControl, { type NewProjectScriptInput } from "../ProjectScr
 import { OpenInPicker } from "./OpenInPicker";
 import { ThreadQueueCountBadge } from "../thread/ThreadQueueCountBadge";
 import { ThreadStatusPillBadge } from "../thread/ThreadStatusPillBadge";
+import { ChromeStatusChip } from "./ChromeStatusChip";
 import { Button } from "../ui/button";
 import {
   Menu,
@@ -66,6 +67,7 @@ import type { Project } from "../../types";
 import { ProjectPicker } from "../ProjectPicker";
 import type { ComposerProjectPickerControls } from "./composer/composerControls";
 import type { RightPanelSurfaceHeaderState } from "../../rightPanelStore";
+import { EnvironmentLocationBadge } from "../EnvironmentLocationBadge";
 import {
   DISPLAY_PROFILE_CUSTOM_WARNING,
   DISPLAY_PROFILE_LABELS,
@@ -87,6 +89,8 @@ interface ChatHeaderProps {
   activeProjectIcon?: Project["icon"] | undefined;
   activeProjectName: string | undefined;
   activeProjectCwd?: string | undefined;
+  /** A remote environment id puts an "on <remote>" chip after the project crumb. */
+  activeEnvironmentId?: string | undefined;
   /**
    * Unsent drafts can still change project: the crumb becomes a project picker
    * instead of the project actions menu.
@@ -171,6 +175,7 @@ export const ChatHeader = memo(function ChatHeader({
   activeProjectIcon,
   activeProjectName,
   activeProjectCwd,
+  activeEnvironmentId,
   projectPicker,
   onNewThreadInProject,
   onOpenProjectSettings,
@@ -383,6 +388,7 @@ export const ChatHeader = memo(function ChatHeader({
             <span className="truncate">{activeProjectName}</span>
           </span>
         ) : null}
+        <EnvironmentLocationBadge environmentId={activeEnvironmentId} prefix="on" />
         {projectPicker || activeProjectName ? CRUMB_SEPARATOR : null}
         {workflowTitle && onOpenWorkflow ? (
           <>
@@ -452,6 +458,7 @@ export const ChatHeader = memo(function ChatHeader({
             className="shrink-0"
           />
         ) : null}
+        <ChromeStatusChip activeThreadId={activeThreadId} />
         {/* Full wording when there is room; icon and count when the header is narrow. */}
         <ThreadQueueCountBadge
           threadId={activeThreadId}

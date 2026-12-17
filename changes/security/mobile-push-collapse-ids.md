@@ -1,0 +1,1 @@
+- Use device-specific collapse identifiers for Apple push notifications.

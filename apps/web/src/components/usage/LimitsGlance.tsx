@@ -175,7 +175,7 @@ function AccountTile(props: {
           size="xs"
           variant="outline"
           className="relative z-10 self-start"
-          render={<Link to="/settings" search={{ category: "providers" }} />}
+          render={<Link to="/settings" search={{ category: "agents" }} />}
         >
           Open provider settings
         </Button>

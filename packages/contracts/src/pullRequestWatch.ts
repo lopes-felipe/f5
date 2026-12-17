@@ -12,6 +12,12 @@ export const ThreadPullRequestWatch = Schema.Struct({
   remarkIds: Schema.Array(TrimmedNonEmptyString),
   conflicting: Schema.Boolean,
   wakes: NonNegativeInt,
+  /**
+   * F5 started this watch because the thread opened the PR under a ship policy. Only these
+   * watches get the policy's instructions, round limit and stacked-PR wakes; a watch an agent
+   * or the user starts on any other PR keeps the plain wake text and the fixed limit.
+   */
+  authored: Schema.optionalKey(Schema.Boolean),
 });
 export type ThreadPullRequestWatch = typeof ThreadPullRequestWatch.Type;
 

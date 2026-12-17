@@ -1,1 +1,0 @@
-- F5 protects worktrees with tracked edits hidden from Git status by index flags during storage cleanup and manual removal.

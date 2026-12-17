@@ -1,1 +1,0 @@
-- Recently opened conversations keep their timeline visible while messages reload, reducing blank flashes when switching threads.

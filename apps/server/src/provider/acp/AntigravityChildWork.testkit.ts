@@ -176,7 +176,11 @@ export const makeProfile = Effect.fn("makeProfile")(function* (input: {
   const insert = database.prepare(
     "INSERT INTO steps (idx, step_type, step_payload) VALUES (?, ?, ?)",
   );
+  // One transaction: an autocommit per row creates, syncs and deletes a journal file each time,
+  // which pushed the 250-row fixtures past the 30 s test timeout on Windows CI runners.
+  database.exec("BEGIN");
   for (const [idx, type, payload] of input.steps(logUri)) insert.run(idx, type, payload);
+  database.exec("COMMIT");
   database.close();
   return { profile, transcriptPath, logUri };
 });

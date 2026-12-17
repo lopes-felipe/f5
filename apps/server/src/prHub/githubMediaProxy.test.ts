@@ -46,7 +46,7 @@ describe("GitHub media proxy", () => {
       "https://private-user-images.githubusercontent.com/a",
       "https://git.example.com/uploads/a",
     ]) {
-      expect(isAllowedGitHubMediaUrl(new URL(url), ["git.example.com"])).toBe(true);
+      expect(isAllowedGitHubMediaUrl(new URL(url), new URL(url).host)).toBe(true);
     }
     for (const url of [
       "http://github.com/user-attachments/a",
@@ -58,8 +58,11 @@ describe("GitHub media proxy", () => {
       "https://token@github.com/user-attachments/a",
       "https://github.com:444/user-attachments/a",
     ]) {
-      expect(isAllowedGitHubMediaUrl(new URL(url), ["git.example.com"])).toBe(false);
+      expect(isAllowedGitHubMediaUrl(new URL(url), "git.example.com")).toBe(false);
     }
+    expect(
+      isAllowedGitHubMediaUrl(new URL("https://github.com/user-attachments/a"), "git.example.com"),
+    ).toBe(false);
   });
 
   it("rejects an escaping redirect and cancels its body before any second fetch", async () => {
@@ -154,6 +157,13 @@ describe("GitHub media proxy", () => {
         (await request("https://github.com/user-attachments/a", "unknown.example.com")).status,
       ).toBe(400);
       expect((await request("https://example.com/a")).status).toBe(400);
+      expect((await request("https://git.example.com/api/v3/user", "git.example.com")).status).toBe(
+        400,
+      );
+      expect((await request("https://git.example.com/uploads/a", "github.com")).status).toBe(400);
+      expect(
+        (await request("https://git.example.com/uploads/a%2fother", "git.example.com")).status,
+      ).toBe(400);
     });
     expect(fetchMedia).not.toHaveBeenCalled();
   });

@@ -175,7 +175,10 @@ describe("UsageLimitNotice", () => {
       .element(page.getByText("Global default. Project settings can override it."))
       .toBeInTheDocument();
     await page.getByRole("menuitemcheckbox", { name: "Always continue automatically" }).click();
-    expect(mocks.update).toHaveBeenCalledWith({ autoResumeUsageLimitedThreads: true });
+    expect(mocks.update).toHaveBeenCalledWith(
+      { autoResumeUsageLimitedThreads: true },
+      { reportErrors: false },
+    );
   });
 
   for (const global of [false, true]) {

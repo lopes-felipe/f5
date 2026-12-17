@@ -104,6 +104,7 @@ export const writeFileStringAtomically = (input: {
   readonly contents: string;
   /** Settings may follow user-owned links; asset writers keep their existing behavior. */
   readonly followSymlinks?: boolean;
+  readonly maxMode?: number;
   /** Overrides the platform for rename retries only. */
   readonly platform?: NodeJS.Platform;
   /** Sync the file and, where supported, its directory. Defaults to true. */
@@ -145,10 +146,8 @@ export const writeFileStringAtomically = (input: {
             yield* file.writeAll(new TextEncoder().encode(input.contents));
           }
           if (process.platform !== "win32") {
-            yield* fs.chmod(
-              tempPath,
-              yield* replacedMode(fs, canonicalTarget, input.followSymlinks ?? false),
-            );
+            const mode = yield* replacedMode(fs, canonicalTarget, input.followSymlinks ?? false);
+            yield* fs.chmod(tempPath, mode & (input.maxMode ?? 0o7777));
           }
           if (durable) yield* file.sync;
         }),

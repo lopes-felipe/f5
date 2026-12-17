@@ -20,7 +20,10 @@ import { ChevronDownIcon } from "lucide-react";
 import { useAppSettings } from "../../appSettings";
 import { gitBranchesQueryOptions } from "../../lib/gitReactQuery";
 import { useProjectThreadEnvModeResolver } from "../../lib/projectConfigReactQuery";
-import { serverConfigQueryOptions } from "../../lib/serverReactQuery";
+import {
+  serverConfigQueryOptions,
+  selectServerProvidersAndSettings,
+} from "../../lib/serverReactQuery";
 import { getModelPreferences, recordModelSelection } from "../../modelPreferencesStore";
 import { readNativeApi } from "../../nativeApi";
 import { useStore } from "../../store";
@@ -171,7 +174,10 @@ export function WorkflowImplementDialog(props: {
   onOpenChange: (open: boolean) => void;
 }) {
   const { settings } = useAppSettings();
-  const serverConfigQuery = useQuery(serverConfigQueryOptions());
+  const serverConfigQuery = useQuery({
+    ...serverConfigQueryOptions(),
+    select: selectServerProvidersAndSettings,
+  });
   const resolveProjectThreadEnvMode = useProjectThreadEnvModeResolver();
   const initialDefaults = resolveImplementationDefaults(props.workflow);
   const [provider, setProvider] = useState<ProviderKind>(initialDefaults.provider);

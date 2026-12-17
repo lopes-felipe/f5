@@ -1,4 +1,11 @@
-import { FolderPlusIcon, KeyboardIcon, PlusIcon, SettingsIcon } from "lucide-react";
+import {
+  ActivityIcon,
+  FolderPlusIcon,
+  KeyboardIcon,
+  type LucideIcon,
+  PlusIcon,
+  SettingsIcon,
+} from "lucide-react";
 import { useShortcutsDialogStore } from "../shortcutsDialogStore";
 import { attachSidebarTree, SIDEBAR_TREE_PROPS } from "../lib/sidebarTree";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -27,6 +34,7 @@ import {
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { projectRepositoriesQueryOptions } from "./RepositoryPicker";
 import { useLocation, useNavigate, useParams, useRouter } from "@tanstack/react-router";
+import { type PreloadablePath, usePreloadRouteOnIntent } from "../hooks/usePreloadRouteOnIntent";
 import { type AppSettings, useAppSettingsSelector } from "../appSettings";
 import { projectChoices } from "../lib/projectChoices";
 import { updateProjectVisibility } from "./ProjectPinButton";
@@ -202,6 +210,7 @@ export default function Sidebar() {
   const navigate = useNavigate();
   // Read at click time: an object selector here re-rendered the sidebar on every router update.
   const router = useRouter();
+  const preloadSettingsOnIntent = usePreloadRouteOnIntent("/settings");
   const pathname = useLocation({ select: (loc) => loc.pathname });
   const appSettings = useAppSettingsSelector(selectSidebarSettings);
   const threadPreviewLimit = appSettings.sidebarThreadPreviewCount;
@@ -1592,6 +1601,7 @@ export default function Sidebar() {
                     ) : null}
                   </TooltipPopup>
                 </Tooltip>
+                <SidebarFooterPageButton path="/system" label="System status" icon={ActivityIcon} />
                 <div className="shrink-0">
                   <Tooltip>
                     <TooltipTrigger
@@ -1600,6 +1610,7 @@ export default function Sidebar() {
                           variant="ghost"
                           size="icon-sm"
                           aria-label="Settings"
+                          {...preloadSettingsOnIntent}
                           onClick={() =>
                             void navigate({
                               to: "/settings",
@@ -1619,6 +1630,37 @@ export default function Sidebar() {
           </SidebarFooter>
         </div>
       </SidebarPeekProvider>
+    </div>
+  );
+}
+
+/** A footer icon button for a page that left Settings (System status). */
+function SidebarFooterPageButton(props: {
+  readonly path: Extract<PreloadablePath, "/system">;
+  readonly label: string;
+  readonly icon: LucideIcon;
+}) {
+  const navigate = useNavigate();
+  const preloadOnIntent = usePreloadRouteOnIntent(props.path);
+  const Icon = props.icon;
+  return (
+    <div className="shrink-0">
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={props.label}
+              {...preloadOnIntent}
+              onClick={() => void navigate({ to: props.path })}
+            />
+          }
+        >
+          <Icon aria-hidden="true" className="size-4" />
+        </TooltipTrigger>
+        <TooltipPopup side="top">{props.label}</TooltipPopup>
+      </Tooltip>
     </div>
   );
 }

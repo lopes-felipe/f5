@@ -266,6 +266,12 @@ export interface GitCoreShape extends MoveSnapshotOperations {
   readonly inspectCheckoutIdentity: (
     path: string,
   ) => Effect.Effect<CheckoutIdentity, GitCommandError>;
+  /** Confirm a branch rename from the linked checkout's own HEAD reflog. */
+  readonly wasWorktreeBranchRenamed?: (input: {
+    cwd: string;
+    previousBranch: string;
+    branch: string;
+  }) => Effect.Effect<boolean, GitCommandError>;
   readonly inspectCheckout: (
     path: string,
     options?: {
@@ -353,6 +359,15 @@ export interface GitCoreShape extends MoveSnapshotOperations {
     cwd: string,
     fallbackBranch: string | null,
   ) => Effect.Effect<GitPushResult, GitCommandError>;
+
+  /**
+   * Where `pushCurrentBranch` would push the checked-out branch: the remote and the branch
+   * name on it. Null with no remote, or when a plain `git push` lets Git pick.
+   */
+  readonly resolvePushTarget: (
+    cwd: string,
+    current: { readonly branch: string; readonly hasUpstream: boolean },
+  ) => Effect.Effect<{ remoteName: string; branchName: string } | null, GitCommandError>;
 
   /**
    * Collect commit/diff context between base branch and current HEAD.

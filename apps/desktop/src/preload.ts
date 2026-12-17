@@ -140,6 +140,10 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     },
   },
   htmlPreview: (input) => ipcRenderer.invoke("desktop:html-preview", input),
+  openActiveHtmlFilePreview: (grant) =>
+    ipcRenderer.invoke("desktop:active-html-file-preview", grant),
+  closeActiveHtmlFilePreviewForProject: (projectId) =>
+    ipcRenderer.invoke("desktop:close-active-html-file-preview", projectId),
   browserOpen: {
     current: () => ipcRenderer.invoke("desktop:browser-open-current"),
     onRequested: (listener) => {
@@ -367,6 +371,8 @@ contextBridge.exposeInMainWorld("desktopBridge", {
       list: () => ipcRenderer.invoke("browser-profiles:list"),
       create: (name, persistent) => ipcRenderer.invoke("browser-profiles:create", name, persistent),
       select: (id) => ipcRenderer.invoke("browser-profiles:select", id),
+      setAgentsAllowed: (id, allowed) =>
+        ipcRenderer.invoke("browser-profiles:set-agents-allowed", id, allowed),
       delete: (id) => ipcRenderer.invoke("browser-profiles:delete", id),
     },
     browserImport: {
@@ -403,11 +409,12 @@ contextBridge.exposeInMainWorld("desktopBridge", {
       ipcRenderer.invoke(PREVIEW_SET_VIEWPORT_CHANNEL, tabId, viewport),
     setColorScheme: (tabId, colorScheme) =>
       ipcRenderer.invoke(PREVIEW_SET_COLOR_SCHEME_CHANNEL, tabId, colorScheme),
-    captureScreenshot: (tabId) => ipcRenderer.invoke(PREVIEW_CAPTURE_SCREENSHOT_CHANNEL, tabId),
+    captureScreenshot: (tabId, agent) =>
+      ipcRenderer.invoke(PREVIEW_CAPTURE_SCREENSHOT_CHANNEL, tabId, agent),
     setArtifactRetention: (days) =>
       ipcRenderer.invoke(PREVIEW_SET_ARTIFACT_RETENTION_CHANNEL, days),
     recording: {
-      start: (tabId) => ipcRenderer.invoke(PREVIEW_RECORDING_START_CHANNEL, tabId),
+      start: (tabId, agent) => ipcRenderer.invoke(PREVIEW_RECORDING_START_CHANNEL, tabId, agent),
       appendChunk: (recordingId, chunk) =>
         ipcRenderer.invoke(PREVIEW_RECORDING_APPEND_CHANNEL, recordingId, chunk),
       stop: (recordingId) => ipcRenderer.invoke(PREVIEW_RECORDING_STOP_CHANNEL, recordingId),

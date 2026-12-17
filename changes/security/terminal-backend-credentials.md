@@ -1,0 +1,1 @@
+- Filter internal backend and MCP credentials from terminal environments, including terminal overrides.

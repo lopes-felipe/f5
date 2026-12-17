@@ -110,6 +110,10 @@ export const RPC_METHOD_POLICY = {
   "environments.stopServer": long(false, null),
   "environments.updateRuntime": long(false, null),
   "environments.uninstall": long(false, null),
+  "environments.test": long(false, null),
+  "environments.suggestHosts": READ,
+  "environments.forwardPort": MUTATION,
+  "environments.closeForward": MUTATION,
 
   "filesystem.browse": READ,
 
@@ -344,6 +348,7 @@ export const RPC_METHOD_POLICY = {
   "profiles.create": MUTATION,
   "profiles.delete": MUTATION,
   "profiles.list": READ,
+  "profiles.readSettingsTransfer": READ,
   "profiles.update": MUTATION,
 
   "projects.authorizeEntry": MUTATION,

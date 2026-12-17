@@ -3695,12 +3695,32 @@ export const makeWorkflowService = Effect.gen(function* () {
                 Stream.runLast,
                 Effect.map(Option.getOrNull),
               ));
-          const verifiedRename =
+          let verifiedRename = false;
+          if (
             sameWorktreeRename &&
             sameWorktreeRename.type === "thread.meta-updated" &&
-            sameWorktreeRename.commandId?.startsWith("server:worktree-branch-rename:") &&
-            sameWorktreeRename.payload.branch === thread.branch &&
-            sameWorktreeRename.payload.worktreePath === thread.worktreePath;
+            sameWorktreeRename.payload.branch === thread.branch
+          ) {
+            if (sameWorktreeRename.commandId?.startsWith("server:worktree-branch-rename:")) {
+              verifiedRename = sameWorktreeRename.payload.worktreePath === thread.worktreePath;
+            } else if (
+              sameWorktreeRename.commandId?.startsWith("server:workspace-branch:") &&
+              (sameWorktreeRename.payload.worktreePath === undefined ||
+                sameWorktreeRename.payload.worktreePath === thread.worktreePath) &&
+              thread.worktreePath !== null &&
+              thread.branch !== null &&
+              implementation.branch != null &&
+              gitCore.wasWorktreeBranchRenamed
+            ) {
+              verifiedRename = yield* gitCore
+                .wasWorktreeBranchRenamed({
+                  cwd: thread.worktreePath,
+                  previousBranch: implementation.branch,
+                  branch: thread.branch,
+                })
+                .pipe(Effect.orElseSucceed(() => false));
+            }
+          }
           if (
             (implementation.worktreePath !== undefined &&
               implementation.worktreePath !== thread.worktreePath) ||
@@ -8192,8 +8212,9 @@ function createCodeReviewThread({
     model: reviewerSlot.model,
     runtimeMode: DEFAULT_RUNTIME_MODE,
     interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+    // Reviewers borrow the checkout and must not rename or recreate its branch.
     branch: null,
-    worktreePath: null,
+    worktreePath: workflow.implementation?.worktreePath ?? null,
     createdAt,
   });
 }
@@ -8201,31 +8222,30 @@ function createCodeReviewThread({
 function implementationReviewPromptArtifact(
   workflow: PlanningWorkflow,
 ): Parameters<typeof buildCodeReviewPrompt>[0]["reviewArtifact"] {
-  const artifact = workflow.implementation?.reviewArtifact;
+  const implementation = workflow.implementation;
+  const artifact = implementation?.reviewArtifact;
+  const source = {
+    workflowId: workflow.id,
+    stage: "implementation",
+    ...(implementation?.implementationTurnId
+      ? { turnId: implementation.implementationTurnId }
+      : {}),
+  } as const;
+  const worktreePath = implementation?.worktreePath ?? undefined;
   return artifact
     ? {
         patchText: artifact.patchText,
         fullPatchHash: artifact.fullPatchHash,
         truncated: artifact.truncated,
         truncationReason: artifact.truncationReason,
-        source: {
-          workflowId: workflow.id,
-          stage: "implementation",
-          ...(workflow.implementation?.implementationTurnId
-            ? { turnId: workflow.implementation.implementationTurnId }
-            : {}),
-        },
+        source,
+        worktreePath,
       }
     : {
         patchText:
-          "The implementation delta is in the current workspace. Inspect it with read-only Git commands, including committed, staged, unstaged, and untracked changes. If the workspace contains nested Git repositories, inspect every repository affected by the implementation.",
-        source: {
-          workflowId: workflow.id,
-          stage: "implementation",
-          ...(workflow.implementation?.implementationTurnId
-            ? { turnId: workflow.implementation.implementationTurnId }
-            : {}),
-        },
+          "Inspect the implementation delta with read-only Git commands, including committed, staged, unstaged, and untracked changes. If the workspace contains nested Git repositories, inspect every repository affected by the implementation.",
+        source,
+        worktreePath,
       };
 }
 

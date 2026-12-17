@@ -1,1 +1,0 @@
-- Slow editor discovery no longer stalls server configuration indefinitely.

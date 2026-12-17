@@ -20,6 +20,20 @@ export const FOLLOW_GLIDE_TAU_MS = 80;
 export const FOLLOW_FAR_VIEWPORTS = 1.5;
 
 /**
+ * The next `followNextTailNonce`: the request time (`performance.now()`), kept strictly
+ * increasing. The timeline drops a request older than the reader's last scroll away, so
+ * a wheel landing between the request and the timeline acting on it is never undone.
+ */
+export function nextFollowTailRequest(previous: number, now = performance.now()): number {
+  return now > previous ? now : previous + 0.001;
+}
+
+/** Whether a follow request was made before the reader last scrolled away from the end. */
+export function isFollowRequestSuperseded(request: number, lastLeftEndAt: number): boolean {
+  return lastLeftEndAt > request;
+}
+
+/**
  * One frame of the tail-follow glide: the distance to move toward the end, given the
  * remaining `delta`, the frame's elapsed time and the viewport height.
  */
@@ -147,7 +161,7 @@ export function timelineIsAtEnd(state: {
 }
 
 import { extractTrailingAttachedFiles } from "../../lib/attachedFiles";
-import { matchesWorkLogFilter, type WorkLogEntry } from "../../session-logic";
+import { formatDuration, matchesWorkLogFilter, type WorkLogEntry } from "../../session-logic";
 import type { WorkLogFilter } from "../../appSettings";
 import { extractTrailingTerminalContexts } from "../../lib/terminalContext";
 
@@ -630,6 +644,15 @@ type WorkGroupIssueSource = Pick<WorkLogEntry, "tone" | "status" | "isIssue" | "
   readonly nestedDiagnostics?: ReadonlyArray<WorkGroupIssueSource> | undefined;
 };
 
+/** Whether a work entry, or a hook or review nested under it, is an error or other issue. */
+export function workEntryHasIssue(entry: WorkGroupIssueSource): boolean {
+  return (
+    isWorkEntryError(entry) ||
+    entry.isIssue === true ||
+    (entry.nestedDiagnostics?.some(workEntryHasIssue) ?? false)
+  );
+}
+
 /**
  * Errors and other issues (warnings, failed hooks) of a work group, shown as pills. Hooks
  * nested under a call count too, and a merged warning counts each time it occurred.
@@ -702,6 +725,141 @@ export function workGroupDurationMs(
   }
   if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return undefined;
   return end - start;
+}
+
+export type WorkGroupMarkdownEntry = Pick<
+  WorkLogEntry,
+  | "label"
+  | "toolTitle"
+  | "tone"
+  | "status"
+  | "isIssue"
+  | "command"
+  | "changedFiles"
+  | "readPaths"
+  | "searchSummary"
+  | "detail"
+> & {
+  /** Hook and review results shown under the row; the issues among them are listed too. */
+  readonly nestedDiagnostics?:
+    | ReadonlyArray<Pick<WorkLogEntry, "label" | "toolTitle" | "tone" | "status" | "isIssue">>
+    | undefined;
+};
+
+const MARKDOWN_PATHS_MAX = 5;
+const MARKDOWN_DETAIL_MAX_CHARS = 160;
+
+/** Text on one line, so it cannot break out of its list item. */
+function singleLine(value: string): string {
+  return value.replace(/\s*\n\s*/g, " ").trim();
+}
+
+/**
+ * Inline code that survives backticks and newlines in the value: the fence is one backtick
+ * longer than the longest run inside, padded when the value starts or ends with one.
+ */
+function markdownCode(value: string): string {
+  const text = singleLine(value);
+  const longestRun = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = "`".repeat(longestRun + 1);
+  const pad = longestRun > 0 ? " " : "";
+  return `${fence}${pad}${text}${pad}${fence}`;
+}
+
+/** Whether a group has anything to copy; thinking rows are left out of the export. */
+export function hasWorkGroupMarkdownContent(
+  entries: ReadonlyArray<Pick<WorkLogEntry, "tone">>,
+): boolean {
+  return entries.some((entry) => entry.tone !== "thinking");
+}
+
+function sameText(left: string, right: string): boolean {
+  return left.trim().toLowerCase() === right.trim().toLowerCase();
+}
+
+function workEntryMarkdownPreview(entry: WorkGroupMarkdownEntry, heading: string): string | null {
+  if (entry.command) return markdownCode(entry.command);
+  const paths = entry.changedFiles?.length ? entry.changedFiles : entry.readPaths;
+  if (paths && paths.length > 0) {
+    const shown = paths.slice(0, MARKDOWN_PATHS_MAX).map(markdownCode).join(", ");
+    const more = paths.length - MARKDOWN_PATHS_MAX;
+    return more > 0 ? `${shown} +${more} more` : shown;
+  }
+  const search = entry.searchSummary ? singleLine(entry.searchSummary) : "";
+  if (search) return search;
+  const detail = entry.detail?.trim().split("\n")[0]?.trim();
+  if (!detail || sameText(detail, heading)) return null;
+  return detail.length > MARKDOWN_DETAIL_MAX_CHARS
+    ? `${detail.slice(0, MARKDOWN_DETAIL_MAX_CHARS - 1)}…`
+    : detail;
+}
+
+/**
+ * A work group as a Markdown list for pasting into an issue or a chat: one line per step
+ * with its command or paths in code spans, failed and declined steps marked. Thinking rows
+ * are left out; `issuesOnly` keeps only errors and other issues.
+ */
+export function formatWorkGroupMarkdown<Entry extends WorkGroupMarkdownEntry>(
+  entries: ReadonlyArray<Entry>,
+  options: {
+    readonly issuesOnly?: boolean;
+    readonly durationMs?: number | undefined;
+    /** The row's display heading; defaults to its tool title or label. */
+    readonly headingOf?: (entry: Entry) => string;
+  } = {},
+): string {
+  const lines: string[] = [];
+  for (const entry of entries) {
+    if (entry.tone === "thinking") continue;
+    if (options.issuesOnly && !workEntryHasIssue(entry)) continue;
+    const heading = singleLine(options.headingOf?.(entry) ?? normalizedWorkEntryHeading(entry));
+    const preview = workEntryMarkdownPreview(entry, heading);
+    const outcome =
+      entry.status === "failed" ? ": failed" : entry.status === "declined" ? ": declined" : "";
+    // A command row's heading is often the command itself; say it once, as code.
+    const text =
+      entry.command && sameText(entry.command, heading)
+        ? markdownCode(entry.command)
+        : `${heading}${preview ? ` - ${preview}` : ""}`;
+    lines.push(`- ${text}${outcome}`);
+    for (const diagnostic of entry.nestedDiagnostics ?? []) {
+      if (!workEntryHasIssue(diagnostic)) continue;
+      lines.push(`  - ${singleLine(normalizedWorkEntryHeading(diagnostic))}`);
+    }
+  }
+  const title =
+    options.durationMs !== undefined && options.durationMs >= WORK_ENTRY_DURATION_MIN_MS
+      ? `## Work log (${formatDuration(options.durationMs)})`
+      : "## Work log";
+  return [title, "", ...lines].join("\n");
+}
+
+/**
+ * The row an issue jump lands on. After a jump whose row is still in view, the next or
+ * previous issue row past it. Otherwise the first issue in view or below it going down, and
+ * the last one in view or above it going up, so an issue already on screen is reached first.
+ * `undefined` at either end.
+ */
+export function resolveIssueJumpTarget(input: {
+  readonly issueRowIndices: ReadonlyArray<number>;
+  readonly direction: 1 | -1;
+  readonly firstVisibleIndex: number;
+  readonly lastVisibleIndex: number;
+  readonly lastJumpIndex: number;
+}): number | undefined {
+  const { issueRowIndices, direction, firstVisibleIndex, lastVisibleIndex, lastJumpIndex } = input;
+  if (
+    lastJumpIndex >= 0 &&
+    lastJumpIndex >= firstVisibleIndex &&
+    lastJumpIndex <= lastVisibleIndex
+  ) {
+    return direction > 0
+      ? issueRowIndices.find((index) => index > lastJumpIndex)
+      : issueRowIndices.findLast((index) => index < lastJumpIndex);
+  }
+  return direction > 0
+    ? issueRowIndices.find((index) => index >= firstVisibleIndex)
+    : issueRowIndices.findLast((index) => index <= lastVisibleIndex);
 }
 
 /** Details longer than this, or spanning lines, expand under their row instead of truncating. */
@@ -842,6 +1000,23 @@ export const TIMELINE_TURN_RAIL_PERSISTENT_GUTTER = 48;
 export const TIMELINE_TURN_RAIL_HIT_STRIP_LEFT = 4;
 export const TIMELINE_TURN_RAIL_HIT_STRIP_MAX_WIDTH = 40;
 export const TIMELINE_TURN_RAIL_EXPANDED_HIT_STRIP_WIDTH = "22rem";
+
+/** Left gutter needed before the turn outline replaces the left tick rail. */
+export const TURN_OUTLINE_MIN_GUTTER = 280;
+/** Right gutter needed before status cards leave the transcript for the gutter. */
+export const GUTTER_CARDS_MIN_GUTTER = 320;
+/** Hide a gutter feature this far below its threshold, so a drag across it cannot flicker. */
+export const GUTTER_FEATURE_HYSTERESIS = 24;
+
+export function resolveGutterFeature(
+  gutterPx: number,
+  wasOn: boolean,
+  showAt: number,
+  hysteresis: number = GUTTER_FEATURE_HYSTERESIS,
+): boolean {
+  if (!Number.isFinite(gutterPx)) return false;
+  return gutterPx >= (wasOn ? showAt - hysteresis : showAt);
+}
 
 export function resolveTimelineTurnRailHasPersistentGutter(gutterPx: number): boolean {
   return Number.isFinite(gutterPx) && gutterPx >= TIMELINE_TURN_RAIL_PERSISTENT_GUTTER;
@@ -1071,6 +1246,30 @@ export function deriveTimelineAssistantRailItems(
   return items;
 }
 
+/**
+ * Each turn's answer: the last answer destination at or after the turn's
+ * prompt and before the next one, or null while the turn has none.
+ * Both lists are in row order.
+ */
+export function pairTurnRailAnswers(
+  turns: ReadonlyArray<TimelineTurnRailItem>,
+  answers: ReadonlyArray<TimelineTurnRailItem>,
+): Array<TimelineTurnRailItem | null> {
+  const paired: Array<TimelineTurnRailItem | null> = [];
+  let next = 0;
+  for (let index = 0; index < turns.length; index += 1) {
+    const start = turns[index]!.rowIndex;
+    const end = turns[index + 1]?.rowIndex ?? Number.POSITIVE_INFINITY;
+    let match: TimelineTurnRailItem | null = null;
+    while (next < answers.length && answers[next]!.rowIndex < end) {
+      if (answers[next]!.rowIndex >= start) match = answers[next]!;
+      next += 1;
+    }
+    paired.push(match);
+  }
+  return paired;
+}
+
 export function resolveCodexCollaborationHeading(
   tool: CodexCollaborationTool,
   status: RuntimeItemStatus | undefined,
@@ -1257,6 +1456,18 @@ export function classifyTimelineTailChange(
     return (current.textRevision ?? 0) > (baseline.textRevision ?? 0) ? "response-updated" : null;
   }
   return current.text !== baseline.text ? "response-updated" : null;
+}
+
+/** Inline diffs start open; a row's entry records only the reader's choice. */
+export function isInlineFileChangeDiffExpanded(
+  workEntryId: string,
+  expandedFileChangeDiffs: Record<string, boolean>,
+): boolean {
+  return expandedFileChangeDiffs[workEntryId] ?? true;
+}
+
+export function formatInlineDiffFileCountLabel(fileCount: number): string {
+  return fileCount === 1 ? "1 file" : `${fileCount} files`;
 }
 
 /** Narrowed copies by entry and filter, so an unchanged row keeps its identity. */

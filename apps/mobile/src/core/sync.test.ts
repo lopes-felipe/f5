@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import fixtures from "../../../../packages/contracts/src/mobile/fixtures/v1/wire.json";
 import { useMobileModel } from "./model";
 import type { PairedServer } from "./pairing";
-import { writePairedServer } from "./storage";
+import { writePairedServers } from "./storage";
 import { mobileSync } from "./sync";
 import { MobileConnectionError, MobileRpcError } from "./wsClient";
 
@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
   shell: vi.fn(),
   rpc: vi.fn(),
 }));
-vi.mock("./storage", () => ({ readPairedServer: vi.fn(), writePairedServer: vi.fn() }));
+vi.mock("./storage", () => ({ readPairedServers: vi.fn(), writePairedServers: vi.fn() }));
 vi.mock("./replyStorage", () => ({
   clearReplyDrafts: vi.fn(async () => {}),
   pruneReplyDrafts: vi.fn(async () => {}),
@@ -40,13 +40,41 @@ const tail = {
 };
 
 beforeEach(() => {
-  vi.mocked(writePairedServer).mockResolvedValue(undefined);
+  vi.mocked(writePairedServers).mockResolvedValue(undefined);
 });
 
 afterEach(async () => {
-  await mobileSync.setServer(null);
+  while (useMobileModel.getState().server) await mobileSync.setServer(null);
+  useMobileModel.setState({ servers: [] });
   mobileSync.active(true);
   vi.resetAllMocks();
+});
+
+it("switches between paired hosts and moves to the next one when forgetting", async () => {
+  mocks.shell.mockResolvedValue(shell);
+  mocks.rpc.mockResolvedValue({ head: 10, snapshotRequired: true, batches: [] });
+  mocks.connect.mockImplementation(async (server) => ({
+    origin: server.origins[0],
+    welcome: fixtures.bootstrap,
+    rpc: mocks.rpc,
+    drain: async () => {},
+  }));
+  const { clearReplyDrafts } = await import("./replyStorage");
+  const other = { ...paired, serverId: "other-host", deviceId: "other-phone" };
+  await mobileSync.setServer(paired);
+  await mobileSync.setServer(other);
+  expect(useMobileModel.getState().servers).toEqual([other, paired]);
+  await vi.waitFor(() => expect(useMobileModel.getState().status).toBe("ready"));
+
+  await mobileSync.switchServer(paired.serverId);
+  expect(useMobileModel.getState()).toMatchObject({ server: paired, servers: [paired, other] });
+  expect(writePairedServers).toHaveBeenLastCalledWith([paired, other]);
+  await vi.waitFor(() => expect(mocks.connect.mock.calls.at(-1)?.[0]).toBe(paired));
+  expect(clearReplyDrafts).not.toHaveBeenCalled();
+
+  await mobileSync.setServer(null);
+  expect(useMobileModel.getState()).toMatchObject({ server: other, servers: [other] });
+  expect(clearReplyDrafts).toHaveBeenCalledWith(paired.deviceId);
 });
 
 it("suspends normal sync during a diagnostic and resumes the same pairing afterward", async () => {
@@ -110,7 +138,7 @@ it("starts a replacement pairing before an old diagnostic's drain finishes", asy
 it("waits for a replacement pairing to persist before starting a check or reconnect", async () => {
   await startDiagnosticFixture(async () => {});
   const writing = Promise.withResolvers<void>();
-  vi.mocked(writePairedServer).mockReturnValueOnce(writing.promise);
+  vi.mocked(writePairedServers).mockReturnValueOnce(writing.promise);
   const replacement = { ...paired, deviceId: "replacement-phone" };
   const replacing = mobileSync.setServer(replacement);
   const run = vi.fn(async (_server: PairedServer) => ({ routes: [] }));
@@ -144,7 +172,7 @@ it("keeps revocation authoritative during a diagnostic drain", async () => {
   await canceled;
   expect(run).not.toHaveBeenCalled();
   expect(useMobileModel.getState()).toMatchObject({ server: null, status: "revoked" });
-  expect(writePairedServer).toHaveBeenLastCalledWith(null);
+  expect(writePairedServers).toHaveBeenLastCalledWith([]);
   expect(mocks.connect).toHaveBeenCalledTimes(1);
 });
 
@@ -271,7 +299,7 @@ it("reuses the shell on selection and discards a history page racing a rewind an
   await vi.waitFor(() => expect(model().status).toBe("ready"));
   mobileSync.select(threadId);
   await vi.waitFor(() => expect(model().details.get(threadId)?.messages).toHaveLength(1));
-  await vi.waitFor(() => expect(model().stale).toBe(false));
+  await vi.waitFor(() => expect(model().refreshing).toBe(false));
   expect(mocks.shell).toHaveBeenCalledTimes(1);
 
   // Load an older row into the window so a preserving refresh has something to discard.
@@ -311,6 +339,55 @@ it("reuses the shell on selection and discards a history page racing a rewind an
   await vi.waitFor(() => {
     expect(model().details.get(threadId)?.cursor).toBeNull();
     expect(model().details.get(threadId)?.messages).toEqual([]);
-    expect(model().stale).toBe(false);
+    expect(model().refreshing).toBe(false);
   });
+});
+
+it("keeps actions available while a tool batch refreshes the open thread", async () => {
+  const refreshTail = Promise.withResolvers<unknown>();
+  let push!: (channel: string, body: unknown) => void;
+  mocks.connect.mockImplementation(async (_server, _signal, handlers) => {
+    push = handlers.push;
+    return { origin: paired.origins[0], welcome: fixtures.bootstrap, rpc: mocks.rpc };
+  });
+  mocks.shell.mockResolvedValue(shell);
+  let tailReads = 0;
+  mocks.rpc.mockImplementation(async (method, body) => {
+    switch (method) {
+      case "subscribe":
+        return { head: 10, snapshotRequired: !body.resume, batches: [] };
+      case "getThreadTail":
+        return ++tailReads === 1 ? tail : refreshTail.promise;
+      case "interrupt":
+        return {};
+      default:
+        throw new Error("Unexpected RPC " + method);
+    }
+  });
+  const model = useMobileModel.getState;
+  await mobileSync.setServer(paired);
+  await vi.waitFor(() => expect(model().status).toBe("ready"));
+  mobileSync.select(threadId);
+  await vi.waitFor(() => expect(model().refreshing).toBe(false));
+
+  // A tool starting on the host invalidates the open thread's tail.
+  push("mobile.batch", {
+    afterSequence: 10,
+    throughSequence: 11,
+    selectedThreadId: threadId,
+    messages: [],
+    threadIds: [threadId],
+    projectsChanged: false,
+    tailInvalidated: true,
+    transcriptReset: false,
+  });
+  await vi.waitFor(() => expect(tailReads).toBe(2));
+  expect(model().refreshing).toBe(true);
+  expect(model().status).toBe("ready");
+  await expect(mobileSync.rpc("interrupt", { threadId, turnId: "turn-1" }, true)).resolves.toEqual(
+    {},
+  );
+
+  refreshTail.resolve({ ...tail, snapshotSequence: 11 });
+  await vi.waitFor(() => expect(model().refreshing).toBe(false));
 });

@@ -683,6 +683,7 @@ export const makeCodexAdapter = (options?: CodexAdapterLiveOptions) =>
           ...(input.branchNamePrefix !== undefined
             ? { branchNamePrefix: input.branchNamePrefix }
             : {}),
+          ...(input.shipPolicyMode !== undefined ? { shipPolicyMode: input.shipPolicyMode } : {}),
           ...(input.turnCount !== undefined ? { turnCount: input.turnCount } : {}),
           ...(input.projectMemories !== undefined
             ? { projectMemories: input.projectMemories }
@@ -2086,10 +2087,10 @@ export const makeCodexAdapter = (options?: CodexAdapterLiveOptions) =>
             },
             catch: (cause) => toRequestError(threadId, "mcpServerStatus/list", cause),
           }),
-        callTool: ({ threadId, server, tool, arguments: args, sessionIdentity, approved }) =>
+        callTool: ({ threadId, server, tool, arguments: args, sessionIdentity, toolDigest }) =>
           Effect.tryPromise({
             try: () =>
-              manager.callMcpAppTool(threadId, server, tool, args, sessionIdentity, approved),
+              manager.callMcpAppTool(threadId, server, tool, args, sessionIdentity, toolDigest),
             catch: (cause) => toRequestError(threadId, "mcpServer/tool/call", cause),
           }),
         readResource: ({ threadId, server, uri, originCallId, target }) =>

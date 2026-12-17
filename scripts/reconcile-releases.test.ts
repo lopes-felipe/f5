@@ -210,7 +210,14 @@ it("checks only the newest eligible passing source in main order", async () => {
   expect(state.load).toHaveBeenCalledWith(101);
 });
 it("records a publication lease before any shipping download or release mutation", async () => {
+  vi.stubEnv("GITHUB_OUTPUT", "/fixture/output");
+  vi.mocked(appendFileSync).mockClear();
   await reconcileReleases({ leaseOnly: true });
+  // The kind scopes the App token; the lease file keeps the exact identity only.
+  expect(appendFileSync).toHaveBeenCalledWith(
+    "/fixture/output",
+    "selection_ready=true\nlease_key=100-1\ncandidate_run=100\nattempt=1\ncandidate_kind=beta\n",
+  );
   expect(JSON.parse(state.writes.get("release-publication-lease.json")!)).toEqual({
     sourceSha: state.b,
     candidateRun: 100,

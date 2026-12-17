@@ -21,7 +21,10 @@ import { useCopyToClipboard } from "../../../hooks/useCopyToClipboard";
 import { Button } from "../../ui/button";
 import { toastManager } from "../../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../ui/tooltip";
-import { useSettingsRouteContext } from "../SettingsRouteContext";
+import { useSettings, useUpdateSettings } from "../../../hooks/useSettings";
+import { pickSettings } from "../../../hooks/settingsSelection";
+
+const selectAboutSettings = pickSettings(["onboardingLiteStatus"]);
 
 export { ABOUT_SETTINGS_DESCRIPTORS } from "./AboutSettings.descriptors";
 
@@ -38,7 +41,8 @@ export function AboutSettings() {
   const canCheck = typeof window.desktopBridge?.checkForUpdates === "function";
   const canSetChannel = typeof window.desktopBridge?.setUpdateChannel === "function";
   const action = state ? resolveAboutUpdateAction(state) : "none";
-  const { settings, updateSettings } = useSettingsRouteContext();
+  const settings = useSettings(selectAboutSettings);
+  const { updateSettings } = useUpdateSettings();
   const { copyToClipboard, isCopied } = useCopyToClipboard({
     onError: (error) =>
       toastManager.add({

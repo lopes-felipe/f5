@@ -1,7 +1,18 @@
 // Adapted by behavior from upstream packages/ssh/src/command.ts at df2cbe3961.
+import { SSH_HOST_PATTERN } from "@t3tools/contracts";
 import { assertSshSocketPath } from "./socketPaths";
 
-const HOST = /^(?:[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}@)?[A-Za-z0-9_][A-Za-z0-9_.-]{0,252}$/u;
+const HOST = SSH_HOST_PATTERN;
+/** Whether F5 accepts this alias or `user@host`; anything else never reaches ssh. */
+export const isSshHost = (value: string): boolean => HOST.test(value) && value.trim() === value;
+
+/** The alias disables host-key checking and no consent was given for it. */
+export class SshHostKeyConsentRequiredError extends Error {
+  constructor() {
+    super("This SSH host disables host-key checking. Explicit consent is required.");
+    this.name = "SshHostKeyConsentRequiredError";
+  }
+}
 const MASTER_OPTIONS = [
   "BatchMode=yes",
   "ControlMaster=yes",
@@ -22,7 +33,7 @@ const MASTER_OPTIONS = [
 ] as const;
 
 function sshHost(host: string): string {
-  if (!HOST.test(host) || host.trim() !== host) throw new Error("Invalid SSH host or alias.");
+  if (!isSshHost(host)) throw new Error("Invalid SSH host or alias.");
   return host;
 }
 
@@ -52,7 +63,7 @@ export function resolveSshHostPolicy(output: string, allowUnverifiedHostKey = fa
     case "off":
     case "false":
       if (allowUnverifiedHostKey) return { hasProxyCommand, hostKeyChecking: "no" as const };
-      throw new Error("This SSH host disables host-key checking. Explicit consent is required.");
+      throw new SshHostKeyConsentRequiredError();
     default:
       throw new Error("Could not verify the effective SSH host-key policy.");
   }
@@ -138,6 +149,42 @@ export function sshForwardArgs(
     "forward",
     "-L",
     forward + ":" + remote,
+    "--",
+    sshHost(host),
+  ];
+}
+
+/** Remote dev-server ports F5 forwards: unprivileged only. */
+export const MIN_FORWARDED_REMOTE_PORT = 1024;
+
+/**
+ * Adds or cancels a loopback-only TCP forward on an existing master: local
+ * 127.0.0.1:<localPort> reaches 127.0.0.1:<remotePort> on the host.
+ */
+export function sshTcpForwardArgs(
+  host: string,
+  control: string,
+  operation: "forward" | "cancel",
+  localPort: number,
+  remotePort: number,
+): string[] {
+  const valid = (port: number, min: number) =>
+    Number.isInteger(port) && port >= min && port <= 65535;
+  if (!valid(localPort, 1)) throw new Error(`Invalid local port: ${localPort}`);
+  if (!valid(remotePort, MIN_FORWARDED_REMOTE_PORT))
+    throw new Error(
+      `Only ports ${MIN_FORWARDED_REMOTE_PORT} to 65535 on the remote host can be forwarded.`,
+    );
+  return [
+    "-F",
+    "none",
+    ...controlArgs(control),
+    "-O",
+    operation,
+    "-L",
+    // The remote end is `localhost`, so sshd tries each address it resolves: a dev server
+    // bound only to ::1 works as well as one on 127.0.0.1. The local end stays IPv4 loopback.
+    `127.0.0.1:${localPort}:localhost:${remotePort}`,
     "--",
     sshHost(host),
   ];

@@ -80,6 +80,7 @@ const GIT_CONFIG_OVERRIDE_KEYS = new Set([
   "core.fsync",
   "core.fsyncmethod",
   "core.fsmonitor",
+  "core.hookspath",
   "core.quotepath",
   "index.sparse",
   "sparse.expectfilesoutsideofpatterns",

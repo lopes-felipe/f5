@@ -179,9 +179,16 @@ export const PULL_REQUEST_MCP_TOOLS = [
     false,
   ),
   tool(
+    "pull_request_ready",
+    "Check merge readiness",
+    "Check whether this PR may be merged now under the project's ship policy: checks, conflicts, unresolved review threads, the auto-review, drafts and exclusions. Returns every blocker with what to do about it.",
+    { ...pr },
+    true,
+  ),
+  tool(
     "pull_request_merge",
     "Merge pull request",
-    "Merge the reviewed head revision only when requested. Use stack for a GitHub atomic stack merge.",
+    "Merge the reviewed head revision only when requested, or when pull_request_ready reports ready under a merging ship policy. Release PRs and PRs labelled no-automerge are refused. Use stack for a GitHub atomic stack merge.",
     {
       ...pr,
       ...operation,

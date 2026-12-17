@@ -5,21 +5,37 @@ import { chromiumKey, cookieScope, decryptChromium, type ImportedCookie } from "
 import { parseBinaryCookies } from "./safari";
 import type { SourceProfile } from "./sources";
 
-async function command(file: string, args: string[], maxBuffer = 128 * 1024): Promise<string> {
+async function command(
+  file: string,
+  args: string[],
+  maxBuffer = 128 * 1024,
+  stdin?: string,
+): Promise<string> {
   const { execFile } = await import("node:child_process");
-  return new Promise((resolve, reject) =>
-    execFile(file, args, { timeout: 15_000, maxBuffer, windowsHide: true }, (error, stdout) =>
-      error
-        ? reject(new Error("The OS credential store is unavailable or permission was denied."))
-        : resolve(stdout.trim()),
-    ),
-  );
+  return new Promise((resolve, reject) => {
+    const child = execFile(
+      file,
+      args,
+      { timeout: 15_000, maxBuffer, windowsHide: true },
+      (error, stdout) =>
+        error
+          ? reject(new Error("The OS credential store is unavailable or permission was denied."))
+          : resolve(stdout.trim()),
+    );
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(stdin);
+  });
 }
 async function windowsUnprotect(bytes: Buffer): Promise<Buffer> {
-  const encoded = bytes.toString("base64");
-  const script = `Add-Type -AssemblyName System.Security; [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String('${encoded}'), $null, [Security.Cryptography.DataProtectionScope]::CurrentUser))`;
+  const script =
+    "Add-Type -AssemblyName System.Security; $blob=[Console]::In.ReadToEnd(); [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($blob), $null, [Security.Cryptography.DataProtectionScope]::CurrentUser))";
   return Buffer.from(
-    await command("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script]),
+    await command(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", script],
+      undefined,
+      bytes.toString("base64"),
+    ),
     "base64",
   );
 }
@@ -60,9 +76,13 @@ async function keys(
       os_crypt?: { encrypted_key?: string };
     };
     const encrypted = Buffer.from(state.os_crypt?.encrypted_key ?? "", "base64");
-    if (encrypted.toString("ascii", 0, 5) !== "DPAPI")
-      throw new Error("App-bound or unsupported browser encryption.");
-    return { v10: await windowsUnprotect(encrypted.subarray(5)) };
+    try {
+      if (encrypted.toString("ascii", 0, 5) !== "DPAPI")
+        throw new Error("App-bound or unsupported browser encryption.");
+      return { v10: await windowsUnprotect(encrypted.subarray(5)) };
+    } finally {
+      encrypted.fill(0);
+    }
   }
   throw new Error("Unsupported browser platform.");
 }
@@ -74,6 +94,7 @@ export async function readCookies(
   const directory = await mkdtemp(path.join(tmpdir(), "f5-cookie-import-"));
   const cookies: ImportedCookie[] = [];
   let skipped = 0;
+  let keyMaterial: Awaited<ReturnType<typeof keys>> = {};
   try {
     signal.throwIfAborted();
     if ((await stat(profile.database)).size > 128 * 1024 * 1024)
@@ -200,9 +221,7 @@ export async function readCookies(
               legacyValues.set(row, Buffer.from(result[index], "base64").toString("utf8"));
           });
         }
-        const keyMaterial = rows.some(
-          (row) => !row.value && (row.encrypted_value as Uint8Array)?.length,
-        )
+        keyMaterial = rows.some((row) => !row.value && (row.encrypted_value as Uint8Array)?.length)
           ? await keys(profile, platform)
           : {};
         for (const [index, row] of rows.entries()) {
@@ -264,6 +283,8 @@ export async function readCookies(
         : "Cookie source could not be read. Close the browser, check credential-store permissions and retry. App-bound encryption is unsupported.",
     );
   } finally {
+    keyMaterial.v10?.fill(0);
+    keyMaterial.v11?.fill(0);
     await rm(directory, { recursive: true, force: true });
   }
 }

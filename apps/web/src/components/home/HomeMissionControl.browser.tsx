@@ -2619,10 +2619,7 @@ describe("HomeMissionControl", () => {
           await chip.click();
           await expect
             .poll(() => view.router.state.location.search)
-            .toEqual({
-              category: "performance",
-              item: "performance.overview",
-            });
+            .toEqual({ tab: "performance" });
         } else {
           await expect.element(chip).not.toBeInTheDocument();
         }

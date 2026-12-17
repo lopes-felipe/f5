@@ -20,12 +20,15 @@ vi.mock("../../nativeApi", () => ({
   readNativeApi: () => nativeApiRef.current,
 }));
 
-// The GitHub sign-in and the forge accounts on this page have their own tests.
+// The GitHub sign-in, forge accounts and phone access on this page have their own tests.
 vi.mock("../settings/GithubAccountPanel", () => ({
   GithubAccountPanel: () => null,
 }));
 vi.mock("../settings/ForgeAccountsPanel", () => ({
   ForgeAccountsPanel: () => null,
+}));
+vi.mock("../settings/PhoneAccessSettings", () => ({
+  PhoneAccessSettings: () => null,
 }));
 
 const { AccountsSettings: ProfilesSettings } =

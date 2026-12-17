@@ -2,6 +2,8 @@ import { createConnection } from "node:net";
 import { Schema } from "effect";
 import WebSocket from "ws";
 import {
+  F5_PROTOCOL_MIN_SERVER,
+  F5_PROTOCOL_MIN_SERVER_QUERY,
   F5_PROTOCOL_QUERY,
   F5_PROTOCOL_VERSION,
   ORCHESTRATION_WS_METHODS,
@@ -17,7 +19,11 @@ export async function readRemoteIndex(connection: RemoteConnection) {
     let snapshot: unknown;
     let providers: string[] | undefined;
     let requested = false;
-    const ws = new WebSocket("ws://localhost/?" + F5_PROTOCOL_QUERY + "=" + F5_PROTOCOL_VERSION, {
+    const query = new URLSearchParams({
+      [F5_PROTOCOL_QUERY]: String(F5_PROTOCOL_VERSION),
+      [F5_PROTOCOL_MIN_SERVER_QUERY]: String(F5_PROTOCOL_MIN_SERVER),
+    });
+    const ws = new WebSocket("ws://localhost/?" + query, {
       createConnection: () => createConnection(connection.socket),
       headers: { authorization: "Bearer " + connection.descriptor.token },
       maxPayload: 16 * 1024 * 1024,

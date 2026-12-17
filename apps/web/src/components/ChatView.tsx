@@ -7,6 +7,7 @@ import { useFreshSessionStore } from "../freshSessionStore";
 import {
   shouldOfferComposerFocus,
   isDiffSearchEditingKey,
+  isEditableFocused,
   isEventInFindScope,
 } from "../lib/keyboardFocus";
 import { ThreadTokenUsageProvider } from "./chat/MessageTokenUsage";
@@ -173,7 +174,7 @@ import {
 } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useDebouncedValue } from "@tanstack/react-pacer";
-import { useNavigate, useRouter } from "@tanstack/react-router";
+import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
 import {
   gitBranchesQueryOptions,
   gitStatusQueryOptions,
@@ -193,7 +194,11 @@ import {
   buildTurnDiffSearch,
   clearFileViewSearchParams,
   clearTurnDiffSearchParams,
+  parseDiffRouteSearch,
 } from "../diffRouteSearch";
+import { resolveAutoDockDiffTurnId, useAutoDockPanel } from "../hooks/useAutoDockPanel";
+import { useMediaQuery } from "../hooks/useMediaQuery";
+import { RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY } from "../rightPanelLayout";
 import { requestDiffFileReveal } from "../diffFileReveal";
 import { FileNavigationProvider } from "../fileNavigationContext";
 import { TerminalCommandProvider } from "../terminalCommandContext";
@@ -351,6 +356,13 @@ import {
   useRightPanelStore,
 } from "../rightPanelStore";
 import { setSearchParamsForSurface } from "../rightPanelNavigation";
+import { ThreadSplitDropZone, type ThreadSplitDropTarget } from "./chat/ThreadSplitDropZone";
+import {
+  canMakeThreadMain,
+  canOpenThreadBeside,
+  makeThreadMain,
+  openThreadBeside,
+} from "../lib/splitThreads";
 import { useProactivePanels } from "../hooks/useProactivePanels";
 import { canStartImplementation, workflowContainsThread } from "./workflow/workflowUtils";
 import { codeReviewWorkflowContainsThread } from "./workflow/codeReviewWorkflowUtils";
@@ -370,7 +382,7 @@ import { newCommandId, newMessageId, newThreadId } from "~/lib/utils";
 import { wasBootstrapThreadRolledBack } from "~/lib/bootstrapErrors";
 import { ensureNativeApi, readNativeApi } from "~/nativeApi";
 import { normalizeLocalPath } from "~/localPathBridge";
-import { useThreadEnvironmentId } from "~/environmentCapabilities";
+import { environmentAllows, useThreadEnvironmentId } from "~/environmentCapabilities";
 import { useAppSettingsSelector } from "../appSettings";
 import {
   type ComposerImageAttachment,
@@ -412,9 +424,17 @@ import { registerComposerFileMentionInserter } from "./composerFileMentionInsert
 import { PullRequestThreadDialog } from "./PullRequestThreadDialog";
 import {
   type ChatDiffContext,
+  type IssueNavigationRequest,
   MessagesTimeline,
   type MessagesTimelineEmptyState,
+  type TimelineGutters,
 } from "./chat/MessagesTimeline";
+import {
+  GUTTER_CARDS_MIN_GUTTER,
+  nextFollowTailRequest,
+  resolveGutterFeature,
+} from "./chat/MessagesTimeline.logic";
+import { ChatRightGutter } from "./chat/ChatRightGutter";
 import {
   promptLinkRepositoryOf,
   promptLinkScheme,
@@ -606,6 +626,7 @@ const ThreadTerminalDrawer = lazy(() => import("./ThreadTerminalDrawer"));
 // The composer dock floats inside the conversation; the nearest area wins.
 const CONVERSATION_WORKSPACE_AREA = workspaceAreaProps("conversation", 1, "Conversation");
 const COMPOSER_WORKSPACE_AREA = workspaceAreaProps("composer", 2, "Message input");
+const CHAT_PANE_STYLE = { containerType: "inline-size" } as const;
 
 type NativeApiClient = NonNullable<ReturnType<typeof readNativeApi>>;
 type PendingTurnDispatch = PendingTurnDispatchState;
@@ -725,6 +746,29 @@ export default memo(function ChatView({
   const serverConfigQuery = useQuery(serverConfigQueryOptions(environmentId));
   const diskSpaceStatus = useDiskSpaceStatus();
   const timestampFormat = settings.timestampFormat;
+  // Space the timeline measured beside the conversation column. Status cards
+  // move into the right gutter once it is wide enough (with hysteresis).
+  // Only the boolean lives in state: the measured width changes every frame
+  // while a panel animates and reaches the gutter column through CSS instead.
+  const [gutterCardsFit, setGutterCardsFit] = useState(false);
+  const wideScreenGuttersRef = useRef(settings.wideScreenGutters);
+  wideScreenGuttersRef.current = settings.wideScreenGutters;
+  const lastRightGutterRef = useRef(0);
+  const onTimelineGuttersChange = useCallback((gutters: TimelineGutters) => {
+    lastRightGutterRef.current = gutters.right;
+    // A crossing must not re-render the conversation while the feature is off.
+    if (!wideScreenGuttersRef.current) return;
+    setGutterCardsFit((current) =>
+      resolveGutterFeature(gutters.right, current, GUTTER_CARDS_MIN_GUTTER),
+    );
+  }, []);
+  useEffect(() => {
+    setGutterCardsFit(
+      settings.wideScreenGutters &&
+        resolveGutterFeature(lastRightGutterRef.current, false, GUTTER_CARDS_MIN_GUTTER),
+    );
+  }, [settings.wideScreenGutters]);
+  const showGutterCards = settings.wideScreenGutters && gutterCardsFit;
   const tasksPanelAutoOpen = settings.tasksPanelAutoOpen;
   const tasksPanelAutoOpenRef = useRef(tasksPanelAutoOpen);
   useEffect(() => {
@@ -735,6 +779,25 @@ export default memo(function ChatView({
     wsConnectionState.phase !== "connected" || !wsConnectionState.synchronized;
   const navigate = useNavigate();
   const router = useRouter();
+  // Drag-to-split targets the main conversation only, and only where the
+  // right panel docks inline (the sheet layout has no room beside it).
+  const messagesWrapperRef = useRef<HTMLDivElement>(null);
+  const rightPanelUsesSheet = useMediaQuery(RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY);
+  const splitDropEnabled = !embedded && !rightPanelUsesSheet;
+  const splitDropTarget = useMemo<ThreadSplitDropTarget>(
+    () => ({
+      canOpenBeside: (otherId) => canOpenThreadBeside(threadId, otherId as ThreadId),
+      onOpenBeside: (otherId) => {
+        openThreadBeside(threadId, otherId as ThreadId);
+      },
+      canMakeMain: (surfaceId) => canMakeThreadMain(threadId, surfaceId),
+      onMakeMain: (surfaceId) => {
+        const nextMain = makeThreadMain(threadId, surfaceId);
+        if (nextMain) void navigate({ to: "/$threadId", params: { threadId: nextMain } });
+      },
+    }),
+    [navigate, threadId],
+  );
   const threadActionController = useThreadActionController({ activeThreadId: threadId });
   const { resolvedTheme } = useTheme();
   const { revision: themePaletteRevision } = useResolvedThemePalette(resolvedTheme);
@@ -818,6 +881,9 @@ export default memo(function ChatView({
   );
 
   const [expandedImage, setExpandedImage] = useState<ExpandedImagePreview | null>(null);
+  // Issue shortcuts ask the timeline for a jump; each press is a new nonce.
+  const [issueNavigationRequest, setIssueNavigationRequest] =
+    useState<IssueNavigationRequest | null>(null);
   const {
     canCopyImage,
     usesCustomImageContextMenu,
@@ -1015,7 +1081,7 @@ export default memo(function ChatView({
   // and rejected sends leave the reader where they are.
   const followNewTurn = useCallback(() => {
     if (!isMountedRef.current) return;
-    setFollowNextTailNonce((nonce) => nonce + 1);
+    setFollowNextTailNonce(nextFollowTailRequest);
     pinToEnd();
   }, [pinToEnd]);
   // Lazy-init so the Debouncer instance is constructed exactly once — passing
@@ -1130,7 +1196,7 @@ export default memo(function ChatView({
         // Resume following explicitly: a list already at the end emits no
         // scroll event that would resume it.
         if (!controller.signal.aborted && isMountedRef.current) {
-          setFollowNextTailNonce((nonce) => nonce + 1);
+          setFollowNextTailNonce(nextFollowTailRequest);
         }
       } catch (error) {
         if (!controller.signal.aborted && isMountedRef.current) {
@@ -1900,11 +1966,13 @@ export default memo(function ChatView({
         suppressCommandToolLifecycle: showAgentCommandTranscripts && commandExecutions.length > 0,
         mode: workLogMode,
         pendingUserInputRequestIds,
+        keepEarlierTurnWork: settings.keepEarlierTurnWork,
       }),
     [
       activeLatestTurn?.turnId,
       commandExecutions.length,
       pendingUserInputRequestIds,
+      settings.keepEarlierTurnWork,
       settings.runtimeWarningVisibility,
       showAgentCommandTranscripts,
       workLogActivities,
@@ -4324,6 +4392,8 @@ export default memo(function ChatView({
         terminalFocus: isTerminalFocused(),
         terminalOpen: Boolean(terminalState.terminalOpen),
         dialogFocus: isEventInDialogKeybindingContext(event),
+        // Rules like the work log issue keys stay out of text fields, where Alt+arrows move the caret.
+        editableFocus: isEditableFocused(event.target),
         composerFocus,
         newThreadComposer: composerFocus && !isServerThread,
         modelPickerOpen: isModelPickerOpen,
@@ -4364,6 +4434,18 @@ export default memo(function ChatView({
         event.stopPropagation();
         openThreadFind();
         document.querySelector<HTMLInputElement>('input[aria-label="Find in thread"]')?.focus();
+        return;
+      }
+      if (command === "timeline.nextIssue" || command === "timeline.previousIssue") {
+        // A rebinding without the default `when` still never takes a key from the composer.
+        if (composerFocused || dialogFocus || isTerminalFocused()) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const direction = command === "timeline.nextIssue" ? 1 : -1;
+        setIssueNavigationRequest((current) => ({
+          direction,
+          nonce: (current?.nonce ?? 0) + 1,
+        }));
         return;
       }
       if (command === "chat.pageUp" || command === "chat.pageDown") {
@@ -5439,6 +5521,15 @@ export default memo(function ChatView({
     }
     const activePendingProgress = readActivePendingQuestion()?.progress;
     const sideChatCommand = /^\/(?:side|btw)(?:\s+([\s\S]*))?$/i.exec(promptRef.current.trim());
+    if (sideChatCommand && embedded) {
+      // Its tab would open in this thread's own panel, which is not shown.
+      toastManager.add({
+        type: "info",
+        title: "Start side chats from the main thread",
+        description: "Make this thread the main one to open a side chat from it.",
+      });
+      return;
+    }
     if (isLocalClearCommand()) {
       useFreshSessionStore.getState().arm(threadId);
       promptRef.current = "";
@@ -7765,7 +7856,8 @@ export default memo(function ChatView({
   );
   const fileNavigationGeneration = useRef(0);
   useProactivePanels({
-    threadId: isServerThread ? activeThreadId : null,
+    // Not embedded: an offer would navigate the route away from the main thread.
+    threadId: isServerThread && !embedded ? activeThreadId : null,
     enabled: settings.proactivePanelsEnabled,
     ready: activeThread?.detailsLoaded === true,
     runningTurnId: !latestTurnSettled ? (activeLatestTurn?.turnId ?? null) : null,
@@ -7775,6 +7867,45 @@ export default memo(function ChatView({
     isRepo: branchesQuery.data?.isRepo,
     linkedPullRequest: activeThread?.pullRequests?.[0] ?? null,
     openTurnDiff: onProactiveTurnDiff,
+  });
+  // Wide windows dock Plan, or the latest turn's changes, instead of leaving
+  // the space beside the conversation empty. Only the routed thread: an
+  // embedded chat has no panel of its own.
+  const rightPanelInlineLayout = !rightPanelUsesSheet;
+  const routeRequestsPanel = useSearch({
+    strict: false,
+    select: (search) => {
+      const parsed = parseDiffRouteSearch(search);
+      return parsed.diff === "1" || parsed.fileViewPath !== undefined;
+    },
+  });
+  const clearAutoDockDiffSearch = useStableCallback(() => {
+    void navigate({
+      to: "/$threadId",
+      params: { threadId },
+      replace: true,
+      search: (previous) => clearTurnDiffSearchParams(previous),
+    });
+  });
+  useAutoDockPanel({
+    threadId:
+      !embedded && isServerThread && activeThread?.detailsLoaded === true && !activeThread.offlineAt
+        ? activeThreadId
+        : null,
+    enabled: settings.autoDockPanels,
+    inlineLayout: rightPanelInlineLayout,
+    routeRequestsPanel,
+    planAvailable: activePlan !== null || activeProposedPlan !== null,
+    diffTurnId: resolveAutoDockDiffTurnId({
+      completedTurnId:
+        latestTurnSettled && activeLatestTurn?.state === "completed"
+          ? activeLatestTurn.turnId
+          : null,
+      checkpoints: turnDiffSummaries,
+      isRepo: branchesQuery.data?.isRepo,
+    }),
+    openTurnDiff: onProactiveTurnDiff,
+    clearDiffSearch: clearAutoDockDiffSearch,
   });
   useEffect(
     () => () => {
@@ -8235,8 +8366,8 @@ export default memo(function ChatView({
           status={diskSpaceStatus}
           onOpenStorage={() => {
             void navigate({
-              to: "/settings",
-              search: { category: "storage", item: "storage.overview" },
+              to: "/system",
+              search: { tab: "storage" },
             });
           }}
         />
@@ -8279,6 +8410,7 @@ export default memo(function ChatView({
       ) : activeAuthFailure && activeThread.session ? (
         <AuthFailureNotice
           threadId={activeThread.id}
+          environmentId={activeThread.environmentId}
           failure={activeAuthFailure}
           providerLabel={PROVIDER_DISPLAY_NAMES[activeThread.session.provider]}
           driver={activeThread.session.provider}
@@ -8614,6 +8746,10 @@ export default memo(function ChatView({
         <div
           ref={quoteRootRef}
           className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background"
+          // The chat pane is the container the fluid column width (`cqi`) resolves
+          // against, so banners, the timeline and the composer share one width.
+          style={CHAT_PANE_STYLE}
+          data-chat-pane=""
           data-chat-view-thread-id={threadId}
           {...testRenderCountProps}
           onDragEnter={onComposerDragEnter}
@@ -8646,6 +8782,7 @@ export default memo(function ChatView({
               activeProjectIcon={activeProject?.icon}
               activeProjectName={activeProject?.name}
               activeProjectCwd={activeProject?.cwd}
+              activeEnvironmentId={environmentId}
               projectPicker={draftProjectPicker}
               onNewThreadInProject={projectBreadcrumbActions.createThread}
               onOpenProjectSettings={
@@ -8697,7 +8834,7 @@ export default memo(function ChatView({
               terminalOpen={terminalState.terminalOpen}
               workspaceFilesAvailable={workspaceRoot !== undefined}
               previewAvailable={
-                (!environmentId || environmentId === "local") &&
+                environmentAllows(environmentId, "preview") &&
                 Boolean(window.desktopBridge?.preview)
               }
               liveAgentCount={liveAgentCount}
@@ -8767,8 +8904,15 @@ export default memo(function ChatView({
             </div>
           ) : null}
           {/* Keyed so a pending Release or error never lands on another thread's card. */}
-          <AgentComputerLiveCard key={`computer:${activeThread.id}`} threadId={activeThread.id} />
-          <AgentBrowserLiveCard threadId={activeThread.id} />
+          {showGutterCards ? null : (
+            <>
+              <AgentComputerLiveCard
+                key={`computer:${activeThread.id}`}
+                threadId={activeThread.id}
+              />
+              <AgentBrowserLiveCard threadId={activeThread.id} />
+            </>
+          )}
           {/* Main content area with optional plan sidebar */}
           <div className="flex min-h-0 min-w-0 flex-1">
             {/* Chat column */}
@@ -8776,9 +8920,15 @@ export default memo(function ChatView({
               {/* Messages Wrapper */}
               <div
                 {...CONVERSATION_WORKSPACE_AREA}
+                ref={messagesWrapperRef}
                 className="relative flex min-h-0 flex-1 flex-col"
                 data-composer-dock-host
               >
+                <ThreadSplitDropZone
+                  targetRef={messagesWrapperRef}
+                  enabled={splitDropEnabled}
+                  target={splitDropTarget}
+                />
                 <TurnDetailAnnouncer
                   threadId={activeThread.id}
                   turnId={activeLatestTurn?.turnId ?? null}
@@ -8862,6 +9012,7 @@ export default memo(function ChatView({
                         revertPreferenceKey={activeThread.projectId}
                         pendingRevert={pendingRevertDisplay}
                         revertReopenRequest={revertReopenRequest ?? null}
+                        issueNavigationRequest={issueNavigationRequest}
                         onRevertReopenHandled={onRevertReopenHandled}
                         latestMessageId={activeThread.messages.at(-1)?.id ?? null}
                         onImageExpand={onExpandTimelineImage}
@@ -8870,6 +9021,8 @@ export default memo(function ChatView({
                         markdownCwd={workspaceCwd ?? undefined}
                         resolvedTheme={resolvedTheme}
                         timestampFormat={timestampFormat}
+                        wideScreenGutters={settings.wideScreenGutters}
+                        onGuttersChange={onTimelineGuttersChange}
                         workspaceRoot={workspaceRoot}
                         expandedCommandExecutions={expandedCommandExecutions}
                         onToggleCommandExecution={onToggleCommandExecution}
@@ -8894,6 +9047,32 @@ export default memo(function ChatView({
                   ) : null}
                 </>
 
+                {/* The live cards remount when they move here; their pending
+                Release and error live in keyed state, so nothing is lost. */}
+                {showGutterCards ? (
+                  <ChatRightGutter>
+                    <AgentComputerLiveCard
+                      key={`computer:${activeThread.id}`}
+                      threadId={activeThread.id}
+                      placement="gutter"
+                    />
+                    <AgentBrowserLiveCard threadId={activeThread.id} placement="gutter" />
+                    {tasksPanelVisible ? (
+                      <div data-testid="tasks-gutter-card">
+                        <ThreadTasksPanel
+                          threadId={activeThread.id}
+                          tasks={effectiveThreadTasks}
+                          tracking={activeThread.tasksTracking}
+                          open={tasksPanelOpen}
+                          summary={taskPanelSummary}
+                          onToggle={onToggleTasksPanel}
+                        />
+                      </div>
+                    ) : null}
+                  </ChatRightGutter>
+                ) : null}
+                {/* One tree position for both placements, so the pill keeps
+                its latched "new messages" state when the gutter appears. */}
                 {showFollowingControls && (
                   <JumpToLatestButton
                     tail={timelineTail}
@@ -8902,6 +9081,7 @@ export default memo(function ChatView({
                     onJump={jumpToLatest}
                     isAtEnd={!showScrollToBottom}
                     jumping={isJumpingToLatest}
+                    placement={showGutterCards ? "gutter" : "overlay"}
                   />
                 )}
                 <TimelineNavigationStatusBanner
@@ -8939,7 +9119,7 @@ export default memo(function ChatView({
                       {isServerThread ? <NextTurnQueueSync threadId={activeThread.id} /> : null}
                       {compactChatLayout ? (
                         <ComposerStatusStrip>
-                          {tasksPanelVisible ? (
+                          {tasksPanelVisible && !showGutterCards ? (
                             <TasksStatusChip
                               tasks={effectiveThreadTasks}
                               tracking={activeThread.tasksTracking}
@@ -8966,7 +9146,7 @@ export default memo(function ChatView({
                         {/* The task list stays attached to the composer so it is
                         visible in long threads. Tasks come only from the
                         detail payload, so keep this gated on `detailsLoaded`. */}
-                        {tasksPanelVisible && !compactChatLayout ? (
+                        {tasksPanelVisible && !compactChatLayout && !showGutterCards ? (
                           <ThreadTasksPanel
                             attached
                             threadId={activeThread.id}

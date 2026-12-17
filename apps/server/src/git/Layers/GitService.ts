@@ -7,6 +7,7 @@ import { ServerSettingsService } from "../../serverSettings";
 import { ServerSecretStore } from "../../auth/Services/ServerSecretStore";
 import { profileGitEnvironment } from "../profileGitEnvironment";
 import { managedGitProcessEnvironment } from "../gitProcessEnvironment.ts";
+import { appendGitConfigPairs } from "../gitConfigEnvironment.ts";
 import { resolveGitExecutable, runsGitWithoutConsole } from "../../spawn/resolveCommand.ts";
 import { terminateOnRelease } from "../../spawn/terminateOnRelease.ts";
 /**
@@ -154,7 +155,11 @@ const makeGitService = Effect.gen(function* () {
         : { ...process.env, ...input.env };
 
       const protectedEnvironment = yield* Effect.try({
-        try: () => managedGitProcessEnvironment(environment),
+        try: () =>
+          appendGitConfigPairs(managedGitProcessEnvironment(environment), [
+            // F5 invokes this service before the user runs a Git command.
+            ["core.fsmonitor", "false"],
+          ]),
         catch: toGitCommandError(commandInput, "Invalid Git process configuration."),
       });
       Object.assign(environment, protectedEnvironment);

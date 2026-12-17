@@ -136,9 +136,10 @@ Everything lives under the state directory (`~/.f5` by default; see
   screenshots, kept with their thread.
 - **Secrets** (`secrets/`): provider API keys, forge tokens and similar values, stored as files
   readable only by your user (mode 0600). Moving them to the OS keychain is planned.
-- **Backups**: a backup includes credentials (`secrets/` and unredacted settings) only when you
-  choose to, and then encrypts them with the backup password. The database and attachments in it
-  are not encrypted.
+- **Backups**: password-protected backups encrypt the entire archive, including conversations,
+  settings, attachments and file names. Credentials are included only if you select them.
+  Automatic daily backups are unencrypted and exclude credentials. Older backups may contain
+  unencrypted conversations and attachments even when their credentials are password-protected.
 - **Browser cookies**: the preview browser keeps its own cookies, including any you import from
   another browser, in the desktop app's profile.
 

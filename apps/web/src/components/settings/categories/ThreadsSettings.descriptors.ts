@@ -4,6 +4,7 @@ import type { SettingsItemDescriptor } from "../settingsSearch";
 export const THREADS_SETTINGS_DESCRIPTORS = [
   {
     ...SETTINGS_ITEM_ROUTES["threads.keep-awake"],
+    binding: { key: "keepAwakeWhileAgentsWork" },
     label: "Keep the server awake while agents work",
     description: "Prevent server idle sleep while runs are active.",
     keywords: ["sleep", "power", "caffeinate", "inhibit", "awake"],
@@ -11,6 +12,7 @@ export const THREADS_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["threads.default-permissions"],
+    binding: { key: "defaultRuntimeMode" },
     label: "Default permissions",
     description: "Choose what agents in new threads may do without asking first.",
     keywords: ["runtime mode", "approval", "full access", "accept edits", "auto"],
@@ -18,13 +20,31 @@ export const THREADS_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["threads.default-workspace"],
+    binding: { key: "defaultThreadEnvMode" },
     label: "Default workspace",
     description: "Start new threads locally or in a new worktree.",
     keywords: ["thread", "worktree", "local", "environment", "f5.json"],
     targetSelector: '[aria-label="Default workspace"]',
   },
   {
+    ...SETTINGS_ITEM_ROUTES["agents.helper-model"],
+    binding: { key: "textGenerationModelSelection" },
+    label: "Helper model",
+    description: "The model that writes thread titles, commit messages, PR text and review guides.",
+    keywords: [
+      "text generation",
+      "titles",
+      "commit message",
+      "pull request",
+      "review guide",
+      "background",
+      "model",
+    ],
+    targetSelector: '[data-settings-search-target="agents.helper-model"]',
+  },
+  {
     ...SETTINGS_ITEM_ROUTES["threads.follow-up"],
+    binding: { key: "followUpBehavior" },
     label: "Follow-up behavior",
     description: "Queue follow-up messages or steer the running turn.",
     keywords: ["queue", "steer", "interrupt", "running"],
@@ -39,6 +59,7 @@ export const THREADS_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["threads.resume-turns"],
+    binding: { key: "resumeActiveTurnsAfterRestart" },
     label: "Resume active turns after restart",
     description: "Continue turns that were running when the app restarted.",
     keywords: ["restart", "crash", "recovery"],
@@ -46,6 +67,7 @@ export const THREADS_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["threads.auto-continue"],
+    binding: { key: "autoResumeUsageLimitedThreads" },
     label: "Auto-continue after usage limits",
     description: "Send continue automatically after a provider usage limit resets.",
     keywords: ["rate limit", "quota", "resume"],
@@ -53,6 +75,7 @@ export const THREADS_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["threads.usage-sampling"],
+    binding: { key: "usageBackgroundSampling" },
     label: "Sample account limits in the background",
     description: "Keep quota history and forecasts while the Usage page is closed.",
     keywords: ["usage", "quota", "rate limit", "forecast"],
@@ -60,6 +83,7 @@ export const THREADS_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["threads.prompt-suggestions"],
+    binding: { key: "enableClaudePromptSuggestions" },
     label: "Claude prompt suggestions",
     description: "Let Claude fill the composer with a suggested next prompt.",
     keywords: ["suggestion", "composer", "claude"],

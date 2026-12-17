@@ -1,1 +1,0 @@
-- Start new agent processes at lower priority by default and support configurable idle and memory-based session stopping.

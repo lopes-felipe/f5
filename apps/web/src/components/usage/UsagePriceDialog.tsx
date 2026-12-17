@@ -43,7 +43,7 @@ export function useUsageSettingsSave() {
   const save = async (patch: SettingsPatch, failure: string): Promise<string | null> => {
     setSaving(true);
     try {
-      await updateSettings(patch);
+      await updateSettings(patch, { reportErrors: false });
       await refreshUsageSummaries(client);
       return null;
     } catch {

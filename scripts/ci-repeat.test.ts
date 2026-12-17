@@ -62,17 +62,41 @@ describe("ci-repeat", () => {
     expect(result.runs).toHaveLength(2);
   });
 
+  it("stops starting iterations when the slowest one would overrun the budget", async () => {
+    let clock = 0;
+    const lines: string[] = [];
+    const result = await repeat({
+      times: 10,
+      failFast: false,
+      command: exitWith(Array(10).fill(0)),
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, COUNTER: counter() },
+      write: (text) => lines.push(text),
+      // Each iteration reads the clock twice (start, end): 1000 ms per iteration.
+      now: () => (clock += 500),
+      budgetMs: 3500,
+    });
+    expect(result.runs.length).toBeLessThan(10);
+    expect(result.skipped).toBe(10 - result.runs.length);
+    expect(renderSummary(result, ["x"])).toContain(
+      `Skipped ${result.skipped} iteration(s): the time budget ran out.`,
+    );
+  });
+
   it("bounds the repeat count and requires a command", () => {
     expect(parseArgs(["--times", "30", "--fail-fast", "--", "bun", "test"])).toEqual({
       times: 30,
       failFast: true,
       command: ["bun", "test"],
     });
+    expect(parseArgs(["--times", "10", "--budget-minutes", "18", "--", "x"]).budgetMs).toBe(
+      18 * 60_000,
+    );
     for (const argv of [
       ["--times", "0", "--", "x"],
       ["--times", String(MAX_REPEATS + 1), "--", "x"],
       ["--times", "3"],
       ["--", "x"],
+      ["--times", "3", "--budget-minutes", "0", "--", "x"],
     ])
       expect(() => parseArgs(argv)).toThrow("Usage");
   });

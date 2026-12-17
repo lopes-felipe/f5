@@ -1,6 +1,7 @@
 import type {
   OrchestrationProject,
   OrchestrationThread,
+  ShipPolicyMode,
   WorkflowTurnExecutionProfile,
 } from "@t3tools/contracts";
 import { isScratchProject } from "@t3tools/shared/scratchProject";
@@ -28,6 +29,7 @@ export function buildThreadInstructionContext(input: {
   readonly cwd?: string | undefined;
   readonly workflowExecutionProfile?: WorkflowTurnExecutionProfile | undefined;
   readonly branchNamePrefix?: string | undefined;
+  readonly shipPolicyMode?: ShipPolicyMode | undefined;
 }): Partial<SharedInstructionInput> {
   const project = isScratchProject(input.project) ? undefined : input.project;
   const projectMemories = project?.memories.filter((memory) => memory.deletedAt === null);
@@ -36,6 +38,8 @@ export function buildThreadInstructionContext(input: {
     ...(projectMemories?.length ? { projectMemories } : {}),
     threadTitle: input.thread.title,
     ...(input.branchNamePrefix ? { branchNamePrefix: input.branchNamePrefix } : {}),
+    // Scratch projects have no repository to ship to.
+    ...(project && input.shipPolicyMode ? { shipPolicyMode: input.shipPolicyMode } : {}),
     turnCount: deriveThreadTurnCount(input.thread),
     ...(input.cwd ? { cwd: input.cwd } : {}),
     runtimeMode: input.thread.runtimeMode,

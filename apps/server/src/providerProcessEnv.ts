@@ -31,12 +31,23 @@ const BLOCKED_F5_SERVER_ENV = new Set<string>([
   "F5_LOG_WS_EVENTS",
   "F5_LOG_THREAD_OPEN_TIMINGS",
   "F5_LOG_PROJECTION_TIMINGS",
-  BROWSER_OPEN_TOKEN_ENV,
-  ...SERVER_AUTH_TOKEN_ENV_NAMES,
 ]);
 const CODEX_PACKAGE_MANAGER_ENV = new Set<string>(CODEX_PACKAGE_MANAGER_ENV_NAMES);
+const SERVER_CREDENTIAL_ENV = new Set<string>([
+  "F5_MCP_TOKEN",
+  "F5_PI_MCP_BEARER_TOKEN",
+  "F5_GIT_CREDENTIAL_TOKEN",
+  BROWSER_OPEN_TOKEN_ENV,
+  SECRET_STORE_KEY_ENV,
+  ...SERVER_AUTH_TOKEN_ENV_NAMES,
+]);
 
-function isBlockedProviderEnvKey(key: string): boolean {
+export function isServerCredentialEnvKey(key: string): boolean {
+  const name = key.toUpperCase();
+  return SERVER_CREDENTIAL_ENV.has(name) || /^F5_(?:MCP_HUB|[A-Z]+_MCP)_TOKEN_/u.test(name);
+}
+
+export function isBlockedProviderEnvKey(key: string): boolean {
   const normalizedKey = key.toUpperCase();
   return (
     // Only the spawn site that knows the thread may set a browser-open token; an inherited one
@@ -44,7 +55,7 @@ function isBlockedProviderEnvKey(key: string): boolean {
     // The backend's own credential never reaches them either: a child holding it could connect
     // as a client, answer its own approval requests and open terminals.
     BLOCKED_F5_SERVER_ENV.has(normalizedKey) ||
-    normalizedKey === SECRET_STORE_KEY_ENV ||
+    isServerCredentialEnvKey(normalizedKey) ||
     CODEX_PACKAGE_MANAGER_ENV.has(normalizedKey) ||
     BLOCKED_PROVIDER_ENV_PREFIXES.some((prefix) => normalizedKey.startsWith(prefix))
   );

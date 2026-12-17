@@ -8,9 +8,14 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
+import type { Project } from "../../../types";
 import { useSettingsRouteContext } from "../SettingsRouteContext";
 import { projectCheckedInConfigQueryOptions } from "../../../lib/projectConfigReactQuery";
-import { EMPTY_MEMORY_DRAFT, PROJECT_MEMORY_TYPES } from "../useSettingsRouteState";
+import {
+  EMPTY_MEMORY_DRAFT,
+  PROJECT_MEMORY_TYPES,
+  useProjectMemoryEditor,
+} from "../useProjectMemoryEditor";
 import {
   ProjectOverridesResetCard,
   ProjectProviderControls,
@@ -166,15 +171,19 @@ function ProjectRepositoriesSummary({ projectId }: { readonly projectId: Project
   );
 }
 
+const EMPTY_MEMORIES: ReadonlyArray<Project["memories"][number]> = [];
+
 /** The project-scope "Project" page: actions, icon, memory, and checked-in defaults for one project. */
 export function ProjectSettings() {
   const {
     selectedProject,
     selectedProjectUnavailable,
-    selectedProjectMemories,
     projectMetadataPending,
     projectMetadataError,
     updateSelectedProjectMetadata,
+  } = useSettingsRouteContext();
+  const selectedProjectMemories = selectedProject?.memories ?? EMPTY_MEMORIES;
+  const {
     memoryDraft,
     setMemoryDraft,
     createMemoryError,
@@ -189,7 +198,7 @@ export function ProjectSettings() {
     submitMemoryCreate,
     submitMemoryUpdate,
     deleteMemory,
-  } = useSettingsRouteContext();
+  } = useProjectMemoryEditor(selectedProject);
   const [emojiDraft, setEmojiDraft] = useState("");
   const [monogramDraft, setMonogramDraft] = useState("");
   const [imagePathDraft, setImagePathDraft] = useState("");

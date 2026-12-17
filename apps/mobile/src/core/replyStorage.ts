@@ -125,13 +125,14 @@ export function clearReplyDrafts(deviceId: string) {
   return serialize(() => deleteAsync(directory(deviceId), { idempotent: true }));
 }
 
-export function pruneReplyDrafts(deviceId?: string) {
+/** Deletes drafts that belong to none of the paired hosts' devices. */
+export function pruneReplyDrafts(deviceIds: readonly string[]) {
   return serialize(async () => {
     const folder = root();
     if (!(await getInfoAsync(folder)).exists) return;
-    const active = deviceId ? directoryName(deviceId) : undefined;
+    const kept = new Set(deviceIds.map(directoryName));
     for (const entry of await readDirectoryAsync(folder)) {
-      if (entry !== active && /^[a-f0-9-]{36}$/i.test(entry))
+      if (!kept.has(entry) && /^[a-f0-9-]{36}$/i.test(entry))
         await deleteAsync(folder + entry, { idempotent: true });
     }
   });

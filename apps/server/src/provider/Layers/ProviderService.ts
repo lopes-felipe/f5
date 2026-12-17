@@ -384,6 +384,7 @@ function toInstructionContextFromSessionStartInput(
     ...(input.projectTitle !== undefined ? { projectTitle: input.projectTitle } : {}),
     ...(input.threadTitle !== undefined ? { threadTitle: input.threadTitle } : {}),
     ...(input.branchNamePrefix !== undefined ? { branchNamePrefix: input.branchNamePrefix } : {}),
+    ...(input.shipPolicyMode !== undefined ? { shipPolicyMode: input.shipPolicyMode } : {}),
     ...(input.turnCount !== undefined ? { turnCount: input.turnCount } : {}),
     ...(input.priorWorkSummary !== undefined ? { priorWorkSummary: input.priorWorkSummary } : {}),
     ...(input.preservedTranscriptBefore !== undefined
@@ -802,6 +803,12 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
     /**
      * How a read-only workflow stage on this instance is kept read-only, or a validation error
      * when it can't be. Grok and Muse never can; Antigravity can only on a certified runtime.
+     *
+     * Unattended stages resolve exactly like attended ones. F5's command policy fails closed
+     * (a command it can't prove read-only is refused, never escalated to a person), so it
+     * protects a stage nobody watches as well as one somebody does. Requiring an OS sandbox
+     * instead refused every Claude, Cursor, OpenCode and Pi stage, and every stage in the
+     * macOS desktop app, where provider sandboxes can't start inside the backend's.
      */
     const resolveStageReadOnlyEnforcement = (
       operation: string,
@@ -823,13 +830,30 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
           `${PROVIDER_DISPLAY_NAMES[provider]} cannot enforce read-only workflow turns.`,
         );
       });
-    const readOnlyWorkflowRejection = (
+    const isSandboxEnforcement = (enforcement: ReadOnlyEnforcement | undefined) =>
+      enforcement === "sandbox" || enforcement === "f5-sandbox";
+
+    /**
+     * Refuses an unattended read-only session that came up weaker than F5 requested: a sandbox
+     * was resolved but the provider reports policy. An adapter that reports nothing runs the
+     * stage as requested, and one that ends up stricter is fine.
+     */
+    const verifyReadOnlyEnforcement = (
       operation: string,
-      provider: ProviderKind,
-      instanceId: ProviderInstanceId,
       profile: string | undefined,
-    ) =>
-      resolveStageReadOnlyEnforcement(operation, provider, instanceId, profile).pipe(Effect.asVoid);
+      requested: ReadOnlyEnforcement | undefined,
+      session: ProviderSession | undefined,
+    ): Effect.Effect<void, ProviderValidationError> =>
+      profile !== "unattended-readonly" ||
+      !isSandboxEnforcement(requested) ||
+      isSandboxEnforcement(session?.readOnlyEnforcement ?? requested)
+        ? Effect.void
+        : Effect.fail(
+            toValidationError(
+              operation,
+              "The provider did not establish the read-only sandbox F5 requested for this unattended workflow.",
+            ),
+          );
 
     /** Per-instance runtime-mode support from the status snapshot, when it narrows the default. */
     const readAvailableRuntimeModes = (instanceId: ProviderInstanceId) =>
@@ -1489,7 +1513,20 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
         const persistedInstructionContext = readPersistedInstructionContext(
           input.binding.runtimePayload,
         );
-        const recoveredInstructionContext = persistedInstructionContext;
+        const unattendedProfile =
+          persistedInstructionContext?.workflowExecutionProfile === "unattended-readonly"
+            ? persistedInstructionContext.workflowExecutionProfile
+            : undefined;
+        const recoveryEnforcement = yield* resolveStageReadOnlyEnforcement(
+          input.operation,
+          input.binding.provider,
+          bindingInstanceId,
+          unattendedProfile,
+        );
+        const recoveredInstructionContext =
+          recoveryEnforcement === undefined
+            ? persistedInstructionContext
+            : { ...persistedInstructionContext, readOnlyEnforcement: recoveryEnforcement };
         const resolvedProjectMcp =
           input.binding.projectId !== undefined && input.binding.projectId !== null
             ? yield* projectMcpConfigService
@@ -1555,6 +1592,12 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
             (session) => session.threadId === input.binding.threadId,
           );
           if (existing) {
+            yield* verifyReadOnlyEnforcement(
+              input.operation,
+              unattendedProfile,
+              recoveryEnforcement,
+              existing,
+            );
             yield* upsertSessionBinding(
               { ...existing, providerInstanceId: bindingInstanceId },
               input.binding.threadId,
@@ -1668,6 +1711,16 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                 `Adapter/provider mismatch while recovering thread '${input.binding.threadId}'. Expected '${adapter.provider}', received '${resumed.provider}'.`,
               );
             }
+            yield* verifyReadOnlyEnforcement(
+              input.operation,
+              unattendedProfile,
+              recoveryEnforcement,
+              resumed,
+            ).pipe(
+              Effect.tapError(() =>
+                adapter.stopSession(input.binding.threadId).pipe(Effect.ignore),
+              ),
+            );
             yield* upsertSessionBinding(
               { ...resumed, providerInstanceId: bindingInstanceId },
               input.binding.threadId,
@@ -2100,6 +2153,12 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                   `Adapter/provider mismatch: requested '${adapter.provider}', received '${session.provider}'.`,
                 );
               }
+              yield* verifyReadOnlyEnforcement(
+                "ProviderService.startSession",
+                parsed.workflowExecutionProfile,
+                readOnlyEnforcement,
+                session,
+              ).pipe(Effect.tapError(() => adapter.stopSession(threadId).pipe(Effect.ignore)));
               yield* upsertSessionBinding(
                 { ...session, providerInstanceId: requestedInstanceId },
                 threadId,
@@ -2530,6 +2589,16 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
           "provider.attachment_count": input.attachments.length,
         });
         const binding = yield* directory.getBinding(input.threadId);
+        if (
+          input.workflowExecutionProfile === "unattended-readonly" &&
+          (Option.isNone(binding) ||
+            readPersistedInstructionContext(binding.value.runtimePayload)
+              ?.workflowExecutionProfile !== "unattended-readonly")
+        )
+          return yield* toValidationError(
+            "ProviderService.sendTurn",
+            "Start an unattended workflow session before sending this turn.",
+          );
         if (Option.isSome(binding)) yield* requireProjectProvider(binding.value);
         const instanceId = Option.isSome(binding) ? resolveBindingInstanceId(binding.value) : "";
         let metricProvider = "unknown";
@@ -2553,12 +2622,23 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                   ),
                 );
                 metricProvider = routed.adapter.provider;
-                yield* readOnlyWorkflowRejection(
+                const requestedEnforcement = yield* resolveStageReadOnlyEnforcement(
                   "ProviderService.sendTurn",
                   routed.adapter.provider,
                   routed.instanceId,
                   input.workflowExecutionProfile,
                 );
+                if (input.workflowExecutionProfile === "unattended-readonly") {
+                  const live = (yield* routed.adapter.listSessions()).find(
+                    (session) => session.threadId === input.threadId,
+                  );
+                  yield* verifyReadOnlyEnforcement(
+                    "ProviderService.sendTurn",
+                    input.workflowExecutionProfile,
+                    requestedEnforcement,
+                    live,
+                  );
+                }
                 if (
                   input.workflowExecutionProfile?.endsWith("readonly") &&
                   routed.adapter.capabilities.enforcesReadOnlyWorkflow !== true

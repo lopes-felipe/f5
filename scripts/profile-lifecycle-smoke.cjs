@@ -173,7 +173,7 @@ else { console.error("Unexpected fixture command"); process.exitCode = 2; }
     workSettings.providerInstances.codex.config.binaryPath = fixture;
     await fs.writeFile(workSettingsPath, JSON.stringify(workSettings));
     const secondChild = launch(["--profile", "work"]);
-    const second = await connect(work.port, secondChild);
+    let second = await connect(work.port, secondChild);
     check(second.welcome.profile.id === work.id, "Work welcome identity");
     check(cookies.size === 2, "Profile authentication cookies must have distinct names");
     const codexStatus = await rpc(second.ws, "providerAccount.status", { instanceId: "codex" });
@@ -229,6 +229,13 @@ else { console.error("Unexpected fixture command"); process.exitCode = 2; }
       headers: { Cookie: cookieHeader() },
     });
     check(logout.status === 204, "Work logout");
+    if (second.ws.readyState !== WebSocket.CLOSED) {
+      await once(second.ws, "close", { signal: AbortSignal.timeout(10_000) });
+    }
+    const workStatus = await fetch(`http://127.0.0.1:${work.port}/auth/status`, {
+      headers: { Cookie: cookieHeader() },
+    });
+    check(!(await workStatus.json()).authenticated, "Work logout must revoke its session");
     const defaultStatus = await fetch(`http://127.0.0.1:${port}/auth/status`, {
       headers: { Cookie: cookieHeader() },
     });
@@ -236,6 +243,7 @@ else { console.error("Unexpected fixture command"); process.exitCode = 2; }
       (await defaultStatus.json()).authenticated,
       "Work logout must preserve Default authentication",
     );
+    second = await connect(work.port, secondChild);
 
     check(second.welcome.profile.stateDir !== state, "isolated state");
     const repo = path.join(root, "repo");

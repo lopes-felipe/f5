@@ -1,1 +1,0 @@
-- If the Claude CLI exits as a turn starts, F5 reports the failure and clears the working or stopping state.

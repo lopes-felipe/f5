@@ -141,11 +141,11 @@ it.layer(NodeServices.layer)("resolveEditorLaunch", (it) => {
       const command = path.join(dir, "cursor.CMD");
 
       for (const [cwd, args] of [
-        ["/tmp/workspace", ["--classic", "/tmp/workspace"]],
-        ["/tmp/workspace/AGENTS.md:48", ["--classic", "--goto", "/tmp/workspace/AGENTS.md:48"]],
+        ["C:\\workspace", ["--classic", "C:\\workspace"]],
+        ["C:\\workspace\\AGENTS.md:48", ["--classic", "--goto", "C:\\workspace\\AGENTS.md:48"]],
         [
-          "/tmp/workspace/src/open.ts:71:5",
-          ["--classic", "--goto", "/tmp/workspace/src/open.ts:71:5"],
+          "C:\\workspace\\src\\open.ts:71:5",
+          ["--classic", "--goto", "C:\\workspace\\src\\open.ts:71:5"],
         ],
       ] as const) {
         const launch = yield* resolveEditorLaunch({ cwd, editor: "cursor" }, "win32", env);
@@ -710,7 +710,7 @@ vitestIt.skipIf(process.platform === "win32")(
       expect(launches()).toEqual([
         { ...recovered, target: "/workspace" },
         { ...recovered, target: "/workspace" },
-        { ...base, target: "https://example.com" },
+        { ...base, target: "https://example.com/" },
         { ...base, target: "/invalid-response" },
         { ...base, target: "/timed-out-probe" },
         { ...base, target: "/existing-display", display: ":5" },

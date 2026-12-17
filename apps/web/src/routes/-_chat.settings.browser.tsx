@@ -15,6 +15,7 @@ import { render } from "vitest-browser-react";
 
 import { parsePersistedAppSettings } from "../appSettings";
 import { migrateLegacyClientSetting } from "../hooks/useMigrateClientSettings";
+import { resetPendingServerSettingsForTests } from "../hooks/pendingServerSettings";
 import { getRouter } from "../router";
 import { useStore } from "../store";
 import { createTestServerProvider } from "../testServerProvider";
@@ -186,6 +187,17 @@ function createNativeApiMock(options?: { serverConfig?: Partial<ServerConfig> })
   };
 
   nativeApiRef.current = {
+    // The Data page's storage panels only need to mount here: subscriptions are no-ops and
+    // requests stay pending.
+    storage: new Proxy(
+      {},
+      {
+        get: (_target, property) =>
+          typeof property === "string" && property.startsWith("on")
+            ? () => () => undefined
+            : () => new Promise(() => undefined),
+      },
+    ),
     server: {
       getConfig: vi.fn(async () => serverConfig),
       reportClientDiagnostics: vi.fn(async () => undefined),
@@ -374,7 +386,12 @@ function createNativeApiMock(options?: { serverConfig?: Partial<ServerConfig> })
 
 async function renderSettingsRoute(
   initialEntry = "/settings",
-  options?: { serverConfig?: Partial<ServerConfig>; appSettings?: Record<string, unknown> },
+  options?: {
+    serverConfig?: Partial<ServerConfig>;
+    appSettings?: Record<string, unknown>;
+    /** Text that shows the page has rendered; pages outside Settings pass their own. */
+    ready?: RegExp;
+  },
 ) {
   createNativeApiMock(options);
   seedProjects();
@@ -388,15 +405,16 @@ async function renderSettingsRoute(
   const screen = await render(<RouterProvider router={router} />);
 
   await vi.waitFor(() => {
-    expect(document.body.textContent).toMatch(/settings/i);
+    expect(document.body.textContent).toMatch(options?.ready ?? /settings/i);
   });
 
-  return { screen, router, history };
+  return { screen, router, history, queryClient: router.options.context.queryClient };
 }
 
 describe("settings route", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    resetPendingServerSettingsForTests();
     nativeApiRef.current = undefined;
     localStorage.clear();
     document.body.innerHTML = "";
@@ -532,7 +550,7 @@ describe("settings route", () => {
       const pages = Array.from(nav?.querySelectorAll("button") ?? []).map((button) =>
         button.textContent?.trim(),
       );
-      expect(pages).toEqual(["Project", "Threads", "Tools", "Browser & Computer", "Git & GitHub"]);
+      expect(pages).toEqual(["Project", "Agents", "Tools & access", "Git & PRs"]);
 
       await page.getByRole("button", { name: "Global", exact: true }).click();
       await vi.waitFor(() => {
@@ -553,16 +571,16 @@ describe("settings route", () => {
     seedProjects();
     seedAppSettings({ defaultThreadEnvMode: "worktree" });
     const router = getRouter(
-      createMemoryHistory({ initialEntries: ["/settings?category=threads"] }),
+      createMemoryHistory({ initialEntries: ["/settings?category=agents"] }),
     );
     const screen = await render(<RouterProvider router={router} />);
     try {
-      await vi.waitFor(() => expect(getCategoryPanelText("threads")).toContain("New worktree"));
+      await vi.waitFor(() => expect(getCategoryPanelText("agents")).toContain("New worktree"));
       await selectScopeProject("Project One");
       await expect
         .element(page.getByRole("combobox", { name: "Default workspace", exact: true }))
         .toHaveValue("worktree");
-      expect(getCategoryPanelText("threads")).toContain("From global");
+      expect(getCategoryPanelText("agents")).toContain("From global");
     } finally {
       migrate.mockResolvedValue({ applied: true, currentValue: "worktree" });
       await migrateLegacyClientSetting();
@@ -572,7 +590,7 @@ describe("settings route", () => {
 
   it("persists and resets project overrides while hiding global-only controls", async () => {
     const { screen, router } = await renderSettingsRoute(
-      `/settings?category=threads&project=${PROJECT_ONE}`,
+      `/settings?category=agents&project=${PROJECT_ONE}`,
     );
     try {
       await expect
@@ -584,14 +602,14 @@ describe("settings route", () => {
       await expect
         .element(page.getByRole("combobox", { name: "Default permissions", exact: true }))
         .toHaveValue("approval-required");
-      await vi.waitFor(() => expect(getCategoryPanelText("threads")).toContain("Project override"));
+      await vi.waitFor(() => expect(getCategoryPanelText("agents")).toContain("Project override"));
       expect(nativeApiRef.current!.server.updateSettings).toHaveBeenCalledWith({
         projectSettingsOverrides: { [PROJECT_ONE]: { defaultRuntimeMode: "approval-required" } },
       });
 
       await page.getByRole("button", { name: "Project", exact: true }).click();
       await page.getByRole("button", { name: "Reset all project overrides" }).click();
-      await page.getByRole("button", { name: "Threads", exact: true }).click();
+      await page.getByRole("button", { name: "Agents", exact: true }).click();
       await expect
         .element(page.getByRole("combobox", { name: "Default permissions", exact: true }))
         .toHaveValue("full-access");
@@ -608,7 +626,7 @@ describe("settings route", () => {
 
   it("shows which layer wins for the project default workspace", async () => {
     const { screen } = await renderSettingsRoute(
-      `/settings?category=threads&project=${PROJECT_ONE}`,
+      `/settings?category=agents&project=${PROJECT_ONE}`,
       {
         serverConfig: {
           settings: { ...DEFAULT_SERVER_SETTINGS, defaultThreadEnvMode: "worktree" },
@@ -618,14 +636,14 @@ describe("settings route", () => {
     try {
       const workspace = page.getByRole("combobox", { name: "Default workspace", exact: true });
       await expect.element(workspace).toHaveValue("worktree");
-      await vi.waitFor(() => expect(getCategoryPanelText("threads")).toContain("From global"));
+      await vi.waitFor(() => expect(getCategoryPanelText("agents")).toContain("From global"));
 
       await workspace.selectOptions("local");
       await vi.waitFor(() => {
         expect(nativeApiRef.current!.server.updateSettings).toHaveBeenCalledWith({
           projectSettingsOverrides: { [PROJECT_ONE]: { defaultThreadEnvMode: "local" } },
         });
-        expect(getCategoryPanelText("threads")).toContain("Project override");
+        expect(getCategoryPanelText("agents")).toContain("Project override");
       });
     } finally {
       await screen.unmount();
@@ -639,35 +657,35 @@ describe("settings route", () => {
       for (const name of [
         "General",
         "Appearance",
-        "Conversation",
-        "Keyboard",
+        "Chat",
         "Notifications",
-        "Providers",
-        "Threads",
-        "Tools",
-        "Browser & Computer",
+        "Keyboard",
+        "Agents",
+        "Tools & access",
         "Projects",
-        "Git & GitHub",
-        "Profiles & Accounts",
-        "Storage",
-        "Archive",
+        "Git & PRs",
+        "Data & backup",
+        "Account & devices",
         "About",
       ]) {
         await expect.element(page.getByRole("button", { name, exact: true })).toBeVisible();
       }
       expect(router.state.location.search.category).toBe("general");
-      expectCategoryVisible("general");
-      expect(getCategoryPanelText("general")).toContain("Sidebar & panels");
-
-      await page.getByRole("button", { name: "Conversation", exact: true }).click();
-
+      // Pages load on first open, so wait for General's content.
       await vi.waitFor(() => {
-        expect(router.state.location.search.category).toBe("conversation");
-        expectCategoryVisible("conversation");
-        expect(getCategoryPanelText("conversation")).toContain("Activity detail");
+        expectCategoryVisible("general");
+        expect(getCategoryPanelText("general")).toContain("Sidebar & panels");
       });
 
-      await page.getByRole("button", { name: "Git & GitHub", exact: true }).click();
+      await page.getByRole("button", { name: "Chat", exact: true }).click();
+
+      await vi.waitFor(() => {
+        expect(router.state.location.search.category).toBe("chat");
+        expectCategoryVisible("chat");
+        expect(getCategoryPanelText("chat")).toContain("Activity detail");
+      });
+
+      await page.getByRole("button", { name: "Git & PRs", exact: true }).click();
 
       await vi.waitFor(() => {
         expect(router.state.location.search.category).toBe("git");
@@ -678,8 +696,8 @@ describe("settings route", () => {
       history.back();
 
       await vi.waitFor(() => {
-        expect(router.state.location.search.category).toBe("conversation");
-        expectCategoryVisible("conversation");
+        expect(router.state.location.search.category).toBe("chat");
+        expectCategoryVisible("chat");
       });
 
       history.forward();
@@ -687,6 +705,71 @@ describe("settings route", () => {
       await vi.waitFor(() => {
         expect(router.state.location.search.category).toBe("git");
         expectCategoryVisible("git");
+      });
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("mounts only the opened page and keeps visited pages mounted", async () => {
+    const { screen } = await renderSettingsRoute("/settings?category=general");
+    const api = nativeApiRef.current as unknown as {
+      mcp: { getCommonConfig: ReturnType<typeof vi.fn> };
+    };
+
+    try {
+      await vi.waitFor(() => {
+        expect(getCategoryPanelText("general")).toContain("Sidebar & panels");
+      });
+      // Other pages neither render nor start their requests until they are opened.
+      expect(document.querySelector('[data-settings-category-panel="tools"]')).toBeNull();
+      expect(document.querySelector('[data-settings-category-panel="agents"]')).toBeNull();
+      expect(api.mcp.getCommonConfig).not.toHaveBeenCalled();
+
+      await page.getByRole("button", { name: "Tools & access", exact: true }).click();
+      await vi.waitFor(() => {
+        expectCategoryVisible("tools");
+        expect(api.mcp.getCommonConfig).toHaveBeenCalled();
+      });
+
+      await page.getByRole("button", { name: "General", exact: true }).click();
+      await vi.waitFor(() => expectCategoryVisible("general"));
+      // The visited page stays mounted (hidden), so its drafts survive the switch.
+      expect(getCategoryPanel("tools").hasAttribute("hidden")).toBe(true);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("flips a server-backed switch before the server answers and rolls back on failure", async () => {
+    const { screen } = await renderSettingsRoute("/settings?category=agents");
+    const api = nativeApiRef.current as unknown as {
+      server: { updateSettings: ReturnType<typeof vi.fn> };
+    };
+    const toggle = () =>
+      document.querySelector<HTMLElement>('[aria-label="Keep the server awake while agents work"]');
+
+    try {
+      await vi.waitFor(() => expect(toggle()).not.toBeNull());
+      expect(toggle()!.getAttribute("aria-checked")).toBe("false");
+
+      let rejectWrite: (error: Error) => void = () => {};
+      api.server.updateSettings.mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectWrite = reject;
+          }),
+      );
+      toggle()!.click();
+
+      // Shown immediately, while the write is still in flight.
+      await vi.waitFor(() => expect(toggle()!.getAttribute("aria-checked")).toBe("true"));
+      expect(api.server.updateSettings).toHaveBeenCalledWith({ keepAwakeWhileAgentsWork: true });
+
+      rejectWrite(new Error("Disk full"));
+      await vi.waitFor(() => {
+        expect(toggle()!.getAttribute("aria-checked")).toBe("false");
+        expect(document.body.textContent).toContain("Couldn't save setting");
       });
     } finally {
       await screen.unmount();
@@ -729,9 +812,15 @@ describe("settings route", () => {
   });
 
   it.each([
-    ["/settings?category=display", "conversation", undefined],
+    ["/settings?category=display", "chat", undefined],
     ["/settings?category=integrations", "tools", undefined],
     ["/settings?category=profiles", "accounts", undefined],
+    ["/settings?category=conversation", "chat", undefined],
+    ["/settings?category=providers", "agents", undefined],
+    ["/settings?category=threads", "agents", undefined],
+    ["/settings?category=browser", "tools", undefined],
+    ["/settings?category=phone", "accounts", undefined],
+    ["/settings?item=threads.keep-awake", "agents", "threads.keep-awake"],
     ["/settings?item=integrations.keybindings", "keyboard", "keyboard.keybindings"],
     ["/settings?item=notifications.pr-refresh", "git", "git.pr-refresh"],
     ["/settings?item=general.pr-merge-method", "git", "git.merge-method"],
@@ -748,6 +837,56 @@ describe("settings route", () => {
         expect(router.state.location.search.category).toBe(category);
         expect(router.state.location.search.item).toBe(item);
         expectCategoryVisible(category);
+      });
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it.each([
+    ["/settings?category=performance", "/system", { tab: "performance" }, "System status"],
+    [
+      "/settings?item=performance.groups",
+      "/system",
+      { tab: "performance", item: "performance.groups" },
+      "System status",
+    ],
+    ["/settings?category=archive", "/archive", {}, "Archive"],
+    ["/settings?category=storage", "/system", { tab: "storage" }, "System status"],
+    // A legacy item id is forwarded as its canonical id, so the destination finds the card.
+    [
+      "/settings?item=general.server-health",
+      "/system",
+      { tab: "health", item: "performance.server-health" },
+      "System status",
+    ],
+  ])("sends %s out of Settings", async (url, pathname, search, heading) => {
+    const { screen, router } = await renderSettingsRoute(url, { ready: new RegExp(heading) });
+    try {
+      await vi.waitFor(() => {
+        expect(router.state.location.pathname).toBe(pathname);
+        expect(router.state.location.search).toEqual(search);
+      });
+      // The titlebar repeats the page name, so take the page's own heading.
+      await expect
+        .element(page.getByRole("heading", { level: 1, name: heading, exact: true }).last())
+        .toBeVisible();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("forwards an archive item and focuses the archive search", async () => {
+    const { screen, router } = await renderSettingsRoute("/settings?item=archive.search", {
+      ready: /Archive/,
+    });
+    try {
+      await vi.waitFor(() => {
+        expect(router.state.location.pathname).toBe("/archive");
+        expect(router.state.location.search).toEqual({ item: "archive.search" });
+        expect(document.activeElement).toBe(
+          document.querySelector('[placeholder="Search archived threads and workflows"]'),
+        );
       });
     } finally {
       await screen.unmount();
@@ -835,6 +974,326 @@ describe("settings route", () => {
         ).toBe(0),
       );
       expect(trigger.textContent).toContain("Off");
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("marks changed settings, lists them under Changed and resets one to its default", async () => {
+    const { screen } = await renderSettingsRoute("/settings?category=general", {
+      appSettings: { confirmThreadDelete: false, timestampFormat: "24-hour" },
+    });
+
+    try {
+      const generalButton = page.getByRole("button", { name: /^General/ });
+      await vi.waitFor(() => {
+        expect(
+          document
+            .querySelector('[data-settings-category-button="general"]')
+            ?.querySelector("[data-settings-category-changed-count]")?.textContent,
+        ).toBe("2");
+      });
+      await expect.element(generalButton).toBeVisible();
+
+      await page.getByRole("button", { name: /^Changed/ }).click();
+      const results = page.getByRole("listbox", { name: "Settings search results" });
+      await expect
+        .element(results.getByRole("option", { name: /Confirm thread deletion/ }))
+        .toBeVisible();
+      await expect.element(results.getByRole("option", { name: /Timestamp format/ })).toBeVisible();
+      await expect.element(results.getByRole("group", { name: "General" })).toBeVisible();
+      await results.getByRole("option", { name: /Confirm thread deletion/ }).click();
+
+      const reset = page.getByRole("button", { name: "Reset Confirm thread deletion to default" });
+      await reset.click();
+      await vi.waitFor(() =>
+        expect(
+          parsePersistedAppSettings(localStorage.getItem(APP_SETTINGS_STORAGE_KEY))
+            .confirmThreadDelete,
+        ).toBe(true),
+      );
+      await expect.element(reset).not.toBeInTheDocument();
+      await vi.waitFor(() => {
+        expect(
+          document
+            .querySelector('[data-settings-category-button="general"]')
+            ?.querySelector("[data-settings-category-changed-count]")?.textContent,
+        ).toBe("1");
+      });
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("narrows a typed query with Changed, and turns Changed off again", async () => {
+    const { screen } = await renderSettingsRoute("/settings?category=general", {
+      appSettings: { confirmThreadDelete: false, timestampFormat: "24-hour" },
+    });
+
+    try {
+      const search = page.getByRole("combobox", { name: "Search settings" });
+      await search.fill("thread");
+      const results = page.getByRole("listbox", { name: "Settings search results" });
+      await expect.element(results).toBeVisible();
+      const changed = page.getByRole("button", { name: /^Changed/ });
+      await changed.click();
+      await expect.element(changed).toHaveAttribute("aria-pressed", "true");
+      // The query survives, and only changed matches remain.
+      await expect.element(search).toHaveValue("thread");
+      await expect
+        .element(results.getByRole("option", { name: /Confirm thread deletion/ }))
+        .toBeVisible();
+      await expect
+        .element(results.getByRole("option", { name: /Timestamp format/ }))
+        .not.toBeInTheDocument();
+      await changed.click();
+      await expect.element(changed).toHaveAttribute("aria-pressed", "false");
+      await expect.element(search).toHaveValue("thread");
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("counts turning git auto-refresh off as one change, and resets it", async () => {
+    // The item link shows the advanced row.
+    const { screen } = await renderSettingsRoute("/settings?item=git.status-refresh", {
+      appSettings: { gitStatusAutoRefreshIntervalSeconds: 0 },
+    });
+
+    try {
+      await vi.waitFor(() => {
+        expect(
+          document
+            .querySelector('[data-settings-category-button="git"]')
+            ?.querySelector("[data-settings-category-changed-count]")?.textContent,
+        ).toBe("1");
+      });
+      await page.getByRole("button", { name: "Reset Auto-refresh git status to default" }).click();
+      await vi.waitFor(() => {
+        const stored = parsePersistedAppSettings(localStorage.getItem(APP_SETTINGS_STORAGE_KEY));
+        expect(stored.gitStatusAutoRefreshIntervalSeconds).toBeGreaterThan(0);
+      });
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("groups search results under their page", async () => {
+    const { screen } = await renderSettingsRoute("/settings?category=general");
+
+    try {
+      await page.getByRole("combobox", { name: "Search settings" }).fill("diff");
+      const results = page.getByRole("listbox", { name: "Settings search results" });
+      await expect.element(results.getByRole("group", { name: "Appearance" })).toBeVisible();
+      await expect.element(results.getByRole("group", { name: "Chat" })).toBeVisible();
+      // Each page's results stay together, so the headings never repeat.
+      const headings = [
+        ...document.querySelectorAll('#settings-search-results [role="group"]'),
+      ].map((group) => group.getAttribute("aria-label"));
+      expect(new Set(headings).size).toBe(headings.length);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("hides advanced rows until Show advanced is on and shows them for a search pick", async () => {
+    const { screen, router } = await renderSettingsRoute("/settings?category=git");
+
+    try {
+      await vi.waitFor(() => expect(getCategoryPanelText("git")).toContain("Default merge method"));
+      expect(getCategoryPanelText("git")).not.toContain("Excluded repositories");
+      const toggle = page.getByRole("switch", { name: /Show advanced settings/ });
+      await expect.element(toggle).not.toBeChecked();
+
+      await page.getByRole("combobox", { name: "Search settings" }).fill("excluded repositories");
+      const results = page.getByRole("listbox", { name: "Settings search results" });
+      const option = results.getByRole("option", { name: /Excluded repositories/ });
+      await expect.element(option).toHaveTextContent("Advanced");
+      await option.click();
+      await vi.waitFor(() => {
+        expect(router.state.location.search.item).toBe("git.pr-exclude");
+        expect(getCategoryPanelText("git")).toContain("Excluded repositories");
+      });
+      await expect.element(toggle).toBeChecked();
+
+      await toggle.click();
+      await vi.waitFor(() =>
+        expect(getCategoryPanelText("git")).not.toContain("Excluded repositories"),
+      );
+
+      // Picking the same, still-routed result again shows the rows again.
+      await page.getByRole("combobox", { name: "Search settings" }).fill("excluded repositories");
+      await results.getByRole("option", { name: /Excluded repositories/ }).click();
+      await vi.waitFor(() =>
+        expect(getCategoryPanelText("git")).toContain("Excluded repositories"),
+      );
+      await expect.element(toggle).toBeChecked();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("jumps to a display detail row without a nested disclosure", async () => {
+    const { screen } = await renderSettingsRoute("/settings?item=conversation.reasoning");
+    try {
+      await vi.waitFor(() => {
+        expect(getCategoryPanelText("chat")).toContain("Auto-expand reasoning");
+        expect(
+          document.activeElement?.closest('[data-settings-search-target="conversation.reasoning"]'),
+        ).not.toBeNull();
+      });
+      expect(getCategoryPanelText("chat")).not.toContain("Show individual settings");
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("hides the whole Claude sub-agents card with advanced rows", async () => {
+    const { screen } = await renderSettingsRoute("/settings?category=agents");
+    try {
+      await vi.waitFor(() => expect(getCategoryPanelText("agents")).toContain("New thread"));
+      expect(getCategoryPanelText("agents")).not.toContain("Claude sub-agent effort");
+      await page.getByRole("switch", { name: /Show advanced settings/ }).click();
+      await vi.waitFor(() =>
+        expect(getCategoryPanelText("agents")).toContain("Claude sub-agent effort"),
+      );
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("imports a settings file after a preview, leaving unchecked pages alone, and undoes it", async () => {
+    const { screen } = await renderSettingsRoute("/settings?category=data");
+    const api = nativeApiRef.current as unknown as {
+      server: { updateSettings: ReturnType<typeof vi.fn> };
+    };
+    try {
+      await expect.element(page.getByRole("heading", { name: "Transfer settings" })).toBeVisible();
+      const input = document.querySelector<HTMLInputElement>(
+        'input[aria-label="Settings file to import"]',
+      );
+      if (!input) throw new Error("Missing import input");
+      const file = new File(
+        [
+          JSON.stringify({
+            format: "f5-settings",
+            version: 1,
+            exportedAt: "2026-12-01T00:00:00.000Z",
+            appVersion: "0.1.20",
+            client: { composerRichTextEnabled: false, notARealSetting: 1 },
+            server: { keepAwakeWhileAgentsWork: true },
+          }),
+        ],
+        "work.json",
+        { type: "application/json" },
+      );
+      const transfer = new DataTransfer();
+      transfer.items.add(file);
+      input.files = transfer.files;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+
+      const dialog = page.getByRole("dialog");
+      await expect.element(dialog.getByText("Import settings from work.json")).toBeVisible();
+      await expect.element(dialog.getByText("Skipped (1)")).toBeVisible();
+      await dialog.getByRole("checkbox", { name: "Agents" }).click();
+      await dialog.getByRole("button", { name: "Apply 1 change" }).click();
+
+      await vi.waitFor(() =>
+        expect(
+          parsePersistedAppSettings(localStorage.getItem(APP_SETTINGS_STORAGE_KEY))
+            .composerRichTextEnabled,
+        ).toBe(false),
+      );
+      expect(api.server.updateSettings).not.toHaveBeenCalledWith(
+        expect.objectContaining({ keepAwakeWhileAgentsWork: true }),
+      );
+      await page.getByRole("button", { name: "Undo" }).click();
+      await vi.waitFor(() =>
+        expect(
+          parsePersistedAppSettings(localStorage.getItem(APP_SETTINGS_STORAGE_KEY))
+            .composerRichTextEnabled,
+        ).toBe(true),
+      );
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("reports a failed import save once, without a success toast", async () => {
+    const { screen } = await renderSettingsRoute("/settings?category=data");
+    const api = nativeApiRef.current as unknown as {
+      server: { updateSettings: ReturnType<typeof vi.fn> };
+    };
+    api.server.updateSettings.mockRejectedValueOnce(new Error("Server unavailable"));
+    try {
+      await expect.element(page.getByRole("heading", { name: "Transfer settings" })).toBeVisible();
+      const input = document.querySelector<HTMLInputElement>(
+        'input[aria-label="Settings file to import"]',
+      );
+      if (!input) throw new Error("Missing import input");
+      const file = new File(
+        [
+          JSON.stringify({
+            format: "f5-settings",
+            version: 1,
+            exportedAt: "2026-12-01T00:00:00.000Z",
+            appVersion: "0.1.20",
+            client: { composerRichTextEnabled: false },
+            server: { keepAwakeWhileAgentsWork: true },
+          }),
+        ],
+        "work.json",
+        { type: "application/json" },
+      );
+      const transfer = new DataTransfer();
+      transfer.items.add(file);
+      input.files = transfer.files;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+
+      const dialog = page.getByRole("dialog");
+      await dialog.getByRole("button", { name: "Apply 2 changes" }).click();
+      await expect.element(page.getByText("Couldn't import all settings")).toBeVisible();
+      await expect.element(page.getByText(/1 interface setting was changed/)).toBeVisible();
+      expect(document.body.textContent).not.toContain("Changed 2 settings");
+      expect(document.body.textContent).not.toContain("Couldn't save setting");
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("recommends automatic cleanup from a cached storage scan without starting one", async () => {
+    const { screen, queryClient } = await renderSettingsRoute("/settings?category=general", {
+      serverConfig: {
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          scheduledBackupsEnabled: true,
+          storageCleanup: { ...DEFAULT_SERVER_SETTINGS.storageCleanup, enabled: false },
+        },
+      },
+    });
+    try {
+      queryClient.setQueryData(["storage", "usage"], {
+        report: { reclaimableBytes: 6 * 1024 ** 3 },
+      });
+      await expect.element(page.getByText("Turn on automatic cleanup")).toBeVisible();
+      expect(document.body.textContent).not.toContain("Turn on scheduled backups");
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("lists settings that live outside Settings under their page and opens them there", async () => {
+    const { screen, router } = await renderSettingsRoute("/settings?category=general");
+
+    try {
+      await page.getByRole("combobox", { name: "Search settings" }).fill("monthly budget");
+      const results = page.getByRole("listbox", { name: "Settings search results" });
+      await expect.element(results.getByRole("group", { name: "Usage" })).toBeVisible();
+      await results.getByRole("option", { name: /Monthly budget/ }).click();
+      await vi.waitFor(() => {
+        expect(router.state.location.pathname).toBe("/usage");
+        expect(router.state.location.search).toMatchObject({ tab: "pricing" });
+      });
     } finally {
       await screen.unmount();
     }
@@ -1034,12 +1493,12 @@ describe("settings route", () => {
       });
 
       // Override pages must not write overrides for a project that no longer exists.
-      await page.getByRole("button", { name: "Threads", exact: true }).click();
+      await page.getByRole("button", { name: "Agents", exact: true }).click();
       await vi.waitFor(() => {
-        expectCategoryVisible("threads");
-        expect(getCategoryPanelText("threads")).toContain("so its overrides can't be edited");
+        expectCategoryVisible("agents");
+        expect(getCategoryPanelText("agents")).toContain("so its overrides can't be edited");
         expect(
-          getCategoryPanel("threads").querySelector('[aria-label="Default permissions"]'),
+          getCategoryPanel("agents").querySelector('[aria-label="Default permissions"]'),
         ).toBeNull();
       });
     } finally {
@@ -1048,14 +1507,14 @@ describe("settings route", () => {
   });
 
   it("moves a legacy Codex binary into a never-edited default instance", async () => {
-    const { screen } = await renderSettingsRoute("/settings?category=providers", {
+    const { screen } = await renderSettingsRoute("/settings?category=agents", {
       appSettings: { codexBinaryPath: "/opt/homebrew/bin/codex" },
     });
     const updateSettings = vi.mocked(nativeApiRef.current!.server.updateSettings);
 
     try {
       await vi.waitFor(() => {
-        expect(getCategoryPanelText("providers")).toContain("binary /opt/homebrew/bin/codex");
+        expect(getCategoryPanelText("agents")).toContain("binary /opt/homebrew/bin/codex");
       });
       await page.getByRole("button", { name: "Move to default instance" }).click();
 
@@ -1079,7 +1538,7 @@ describe("settings route", () => {
   });
 
   it("keeps legacy overrides when moving them to the instance fails", async () => {
-    const { screen } = await renderSettingsRoute("/settings?category=providers", {
+    const { screen } = await renderSettingsRoute("/settings?item=providers.legacy-overrides", {
       appSettings: { codexBinaryPath: "/opt/homebrew/bin/codex" },
     });
     const updateSettings = vi.mocked(nativeApiRef.current!.server.updateSettings);
@@ -1087,7 +1546,7 @@ describe("settings route", () => {
 
     try {
       await vi.waitFor(() => {
-        expect(getCategoryPanelText("providers")).toContain("binary /opt/homebrew/bin/codex");
+        expect(getCategoryPanelText("agents")).toContain("binary /opt/homebrew/bin/codex");
       });
       await page.getByRole("button", { name: "Move to default instance" }).click();
 
@@ -1100,7 +1559,7 @@ describe("settings route", () => {
       expect(JSON.parse(localStorage.getItem(APP_SETTINGS_STORAGE_KEY)!).codexBinaryPath).toBe(
         "/opt/homebrew/bin/codex",
       );
-      expect(getCategoryPanelText("providers")).toContain("binary /opt/homebrew/bin/codex");
+      expect(getCategoryPanelText("agents")).toContain("binary /opt/homebrew/bin/codex");
     } finally {
       await screen.unmount();
     }
@@ -1126,16 +1585,16 @@ describe("settings route", () => {
     }
   });
 
-  it("preserves display disclosure state, project memory drafts, and keybinding errors across category switches", async () => {
-    const { screen } = await renderSettingsRoute("/settings?category=conversation");
+  it("preserves Show advanced, project memory drafts, and keybinding errors across category switches", async () => {
+    const { screen } = await renderSettingsRoute("/settings?category=chat");
 
     try {
-      await page.getByRole("button", { name: "Show" }).click();
+      await page.getByRole("switch", { name: /Show advanced settings/ }).click();
       await page.getByRole("button", { name: "General", exact: true }).click();
-      await page.getByRole("button", { name: "Conversation", exact: true }).click();
+      await page.getByRole("button", { name: "Chat", exact: true }).click();
 
       await vi.waitFor(() => {
-        expect(getCategoryPanelText("conversation")).toContain("Hide");
+        expect(getCategoryPanelText("chat")).toContain("Auto-expand reasoning");
       });
 
       await page.getByRole("button", { name: "Keyboard", exact: true }).click();
@@ -1163,7 +1622,7 @@ describe("settings route", () => {
         expect(document.querySelector('input[placeholder="Avoid extra comments"]')).not.toBeNull(),
       );
       fillInput('input[placeholder="Avoid extra comments"]', "Drafted memory");
-      await page.getByRole("button", { name: "Threads", exact: true }).click();
+      await page.getByRole("button", { name: "Agents", exact: true }).click();
       await page.getByRole("button", { name: "Project", exact: true }).click();
 
       await vi.waitFor(() => {
@@ -1190,9 +1649,9 @@ describe("settings route", () => {
         // The Add dialog is modal, so category and search changes arrive through the router.
         await router.navigate({
           to: "/settings",
-          search: (prev) => ({ ...prev, category: "threads" }),
+          search: (prev) => ({ ...prev, category: "agents" }),
         });
-        await vi.waitFor(() => expect(router.state.location.search.category).toBe("threads"));
+        await vi.waitFor(() => expect(router.state.location.search.category).toBe("agents"));
         expect(document.querySelector('[role="alertdialog"]')).toBeNull();
         await router.navigate({
           to: "/settings",
@@ -1254,6 +1713,8 @@ describe("settings route", () => {
     });
 
     try {
+      // Agent Bridge is an advanced row.
+      await page.getByRole("switch", { name: /Show advanced settings/ }).click();
       await vi.waitFor(() => {
         expect(getCategoryPanelText("tools")).toContain("Common servers");
       });

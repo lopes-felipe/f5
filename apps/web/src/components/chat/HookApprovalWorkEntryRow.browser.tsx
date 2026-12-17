@@ -54,7 +54,7 @@ it("links to the instance that refused the hooks, scoped to the thread's project
   try {
     await expect.element(page.getByText("Review hooks")).toBeVisible();
     expect(linkSearch()).toEqual({
-      category: "providers",
+      category: "agents",
       item: "providers.instances",
       instance: "codex_work",
       instanceProject: "project-1",

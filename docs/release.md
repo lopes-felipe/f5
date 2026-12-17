@@ -59,7 +59,13 @@ CI queue cleanup supersedes older queued runs before their replacement passes.
 A run qualifies once every test job it has not finished is still waiting for a
 runner, even if its Linux and Windows jobs already ran: such a run cannot be green
 on this attempt. A run waiting only on `CI result` has finished every test and is
-kept. Reruns a person started are never superseded; automatic retries from
+kept. So is a run whose release candidate already built (a successful main push
+`release.yml` run for the same commit), because it needs only its remaining CI jobs to
+publish, but only while it can still publish: none of its jobs has failed, and no newer
+beta source has green CI. At most one such run is kept per sweep, the oldest, whose
+queued jobs are first in line for runners. Without that exception, merges that outpace
+macOS runners cancel every source's CI in turn and no beta ships. If the candidate
+listing cannot be read, the run is superseded as usual. Reruns a person started are never superseded; automatic retries from
 `ci-runner-retry.yml` are treated like first attempts. Superseding can discard
 macOS jobs an older run already finished; that is accepted, because the run's
 remaining macOS jobs would otherwise keep competing with the newest source for the
@@ -140,6 +146,37 @@ CODEOWNERS review and up-to-date `CI result` checks for intent edits.
 Stable releases become **Latest**. Betas are prereleases and never become Latest.
 Global version ordering is enforced across both channels; stable clients retain
 stable preferences, beta clients retain beta preferences, and no path downgrades.
+
+### Is anything stuck?
+
+`bun run release:status` prints a read-only health report from the GitHub API (it needs an
+authenticated `gh`; drafts are only visible with push access, and the report says when they are
+hidden). It covers:
+
+- the latest beta and stable, and the main commits since the newest release;
+- a stall, by the publisher's own rule: the oldest main commit that should ship (acceptance-only
+  commits never do) has waited longer than `RELEASE_STALL_MINUTES` (180 by default);
+- publisher runs in the last 24 hours, judged by the newest finished run;
+- the main CI red streak and jobs waiting over an hour in any unfinished main run (runner
+  saturation);
+- drafts older than 24 hours, odd `v*` releases, and bare `v*` tags that can capture beta update
+  checks, including a draft's tag;
+- open release PRs from the release App, flagging any with auto-merge on.
+
+`--json` prints the same data. The exit code is 0 when healthy, 1 when something needs attention
+(including a fact the report could not read), 2 when stalled, and 3 when the report itself failed.
+A stable request held in beta mode can show as a stall here, while the publisher waits for all
+mode.
+
+For a periodic check, create a scheduled task (**Scheduled → New task**) on this project with
+the schedule `0 */3 * * *` and this report-only prompt:
+
+```text
+Run `bun run release:status`. If it exits 0, settle this thread without comment. Otherwise
+diagnose each problem it lists using docs/release.md and report what you find and what a
+maintainer should do. Do not cancel, rerun or dispatch workflows, change releases or tags, or
+merge or enable auto-merge on any PR.
+```
 
 ## Pipeline and evidence
 
@@ -252,14 +289,35 @@ Repository security and credentials are maintained by a human. These settings
 must be completed before enabling publication:
 
 1. Install a dedicated GitHub App on **this repository only**, with Contents,
-   Pull requests and Actions write permissions. Create a `release-publish`
+   Pull requests, Actions and Workflows write permissions. Create a `release-publish`
    environment restricted to `main`, without per-run approval. Set environment
    variable `F5_RELEASE_APP_ID` and environment secret `F5_RELEASE_APP_PRIVATE_KEY`
    there. Never keep a repository- or organization-scoped copy of the key.
    Both preparation and publication jobs declare this environment.
    Preparation requests Contents/Pull requests write; publication requests
-   Contents/Actions write. App-authored preparation PRs start normal CI without
-   the extra approval needed by token-authored PRs.
+   Contents/Actions write, plus Workflows write only when the leased candidate is
+   stable (`candidate_kind`). Each token lists its permissions explicitly, because a
+   token without `permission-*` inputs receives everything the installation holds.
+   App-authored preparation PRs start normal CI without the extra approval needed
+   by token-authored PRs.
+
+   Why stable runs request Workflows write: a stable source stays pinned to its merge
+   commit while main moves on. Creating the `v0.1.15` draft at its merge commit
+   returned "Resource not accessible by integration" (403) twice after main had
+   changed workflow files; every draft that succeeded was created at main's tip.
+   Creating a `v*` tag at an older commit does not need it (`v0.1.15-beta.60` was
+   tagged behind workflow changes), so this is a working hypothesis, not a documented
+   GitHub rule. A refused draft logs `Draft creation response:` with
+   `X-Accepted-GitHub-Permissions`. If that header does not list workflows, remove the
+   permission from the workflow and the App and follow the header instead.
+
+   Change App permissions in this order: grant the permission in the App settings,
+   accept it on the repository installation, then merge the workflow that requests it.
+   `create-github-app-token` fails when a requested permission is not accepted, and
+   that stops every publisher run with a candidate, betas included. Removing a
+   permission works the other way round: merge first, then revoke it in the App,
+   because reverting the workflow leaves the installation's grant in place.
+
 2. Permit that App to **create** `v*` tags. Keep independent rules forbidding tag
    updates/deletion, and retain release immutability. Do not give the App a blanket
    bypass of update/delete restrictions. Publishing never needs main write access.
@@ -269,12 +327,29 @@ must be completed before enabling publication:
 4. Keep Apple secrets `CSC_LINK`, `CSC_KEY_PASSWORD`, `APPLE_API_KEY` (p8
    contents), `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`. Missing values fail signed
    Mac packaging. The temporary p8 file is removed after packaging.
-5. Optional Windows signing uses `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`,
-   `AZURE_CLIENT_SECRET`, `AZURE_TRUSTED_SIGNING_PUBLISHER_NAME`,
-   `AZURE_TRUSTED_SIGNING_ENDPOINT`, `AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME`
-   and `AZURE_TRUSTED_SIGNING_ACCOUNT_NAME`. Set
-   `F5_WINDOWS_SIGNING_REQUIRED=true` when available. Otherwise the installer is
-   explicitly unsigned, retaining the existing published-client policy.
+5. Windows candidates are signed when all seven release-environment **secrets**
+   exist: `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`,
+   `AZURE_TRUSTED_SIGNING_PUBLISHER_NAME`, `AZURE_TRUSTED_SIGNING_ENDPOINT`,
+   `AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME` and
+   `AZURE_TRUSTED_SIGNING_ACCOUNT_NAME`. Store all seven as secrets; a value saved
+   as a variable is treated as missing. Missing, empty or partial values fail
+   packaging unless the bridge below applies. The packaging job then checks the
+   installer’s Authenticode signature and publisher.
+   `AZURE_TRUSTED_SIGNING_PUBLISHER_NAME` is embedded as the updater's
+   `publisherName`, and a mismatch makes those installs reject every later update.
+   Set it to the certificate's full Subject DN, which also pins the O, L, S and C
+   fields; the exact CN alone is accepted, but electron-updater warns on it. Decide
+   before the first signed release: installs keep the embedded value.
+   Until signing is provisioned, the variable `F5_WINDOWS_ALLOW_UNSIGNED=true`
+   builds the installer unsigned with a warning. It applies only while none of the
+   seven secrets exists; packaging fails if the variable is still set once any of
+   them is added. GitHub resolves the variable from the release environment, then
+   the repository, then the organization, so delete it at every scope in the same
+   sitting, and check every scope when disabling the bridge early. Signed installs
+   reject unsigned updates, so never re-enable it after a signed Windows release.
+   Packaging cannot see past releases; only `windows-published-upgrade` from a
+   signed baseline catches that mistake, so keep the latest signed release in its
+   matrix.
 6. Set `F5_RELEASE_AUTOMATION_MODE` to `shadow` (also the default when unset).
    Keep scheduled workflows enabled; GitHub may disable them after inactivity.
 

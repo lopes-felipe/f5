@@ -1,1 +1,0 @@
-- ZIP and Office previews enforce their XML size limits for uppercase and mixed-case file extensions.

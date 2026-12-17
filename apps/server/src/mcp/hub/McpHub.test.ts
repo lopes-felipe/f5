@@ -1,4 +1,5 @@
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { hashMcpAppJson } from "../../mcpApps/toolDigest.ts";
 import { createServer, type Server as HttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -517,13 +518,19 @@ describe("F5 MCP hub", () => {
       const server = hub.sessionServer!(ThreadId.makeUnsafe("apps-thread"), "fixture")!;
       expect(server).toBeDefined();
       expect(hub.sessionServer!(ThreadId.makeUnsafe("other-thread"), "fixture")).toBeUndefined();
-      const tools = (await server.appListTools()).map((tool) => tool.name);
-      expect(tools).toContain("echo");
-      expect(tools).not.toContain("hidden");
+      const tools = await server.appListTools();
+      expect(tools.map((tool) => tool.name)).toContain("echo");
+      expect(tools.map((tool) => tool.name)).not.toContain("hidden");
       const signal = new AbortController().signal;
-      const called = await server.appCallTool("echo", { text: "app" }, signal);
+      const called = await server.appCallTool(
+        "echo",
+        { text: "app" },
+        signal,
+        hashMcpAppJson(tools.find((tool) => tool.name === "echo")),
+      );
       expect(called.content).toEqual([{ type: "text", text: "echo:app" }]);
-      await expect(server.appCallTool("hidden", {}, signal)).rejects.toThrow(/turned off/);
+      await expect(server.appCallTool("hidden", {}, signal, "")).rejects.toThrow(/turned off/);
+      await expect(server.appCallTool("echo", {}, signal, "")).rejects.toThrow(/fresh approval/);
       const read = await server.appReadResource("fixture://readme", signal);
       expect(read.contents[0]).toMatchObject({ text: "fixture readme" });
     } finally {
@@ -920,7 +927,13 @@ describe("F5 MCP hub", () => {
       const waiting = provider.callTool({ name: "wait", arguments: { ms: 1_500 } });
       await expect.poll(() => hub.status(projectId)[0]?.state).toBe("ready");
       const app = hub.sessionServer!(ThreadId.makeUnsafe("thread-a"), "fixture")!;
-      const answer = await app.appCallTool("ask", {}, new AbortController().signal);
+      const tool = (await app.appListTools()).find((entry) => entry.name === "ask");
+      const answer = await app.appCallTool(
+        "ask",
+        {},
+        new AbortController().signal,
+        hashMcpAppJson(tool),
+      );
       expect(answer.content).toEqual([{ type: "text", text: "decline:" }]);
       expect(asked).toBe(0);
       expect((await waiting).content).toEqual([{ type: "text", text: "waited" }]);
@@ -1016,7 +1029,7 @@ describe("F5 MCP hub", () => {
     }
     // A reference kept past dispose cannot restart the server.
     await expect(
-      server.appCallTool("echo", { text: "late" }, new AbortController().signal),
+      server.appCallTool("echo", { text: "late" }, new AbortController().signal, ""),
     ).rejects.toThrow(/closed/);
     expect(hub.status(projectId)).toEqual([]);
   });

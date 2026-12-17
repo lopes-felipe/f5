@@ -4,15 +4,23 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import WebSocket from "ws";
 import { expect, it } from "vitest";
-import { F5_PROTOCOL_QUERY, F5_PROTOCOL_VERSION, WS_METHODS } from "@t3tools/contracts";
+import {
+  F5_PROTOCOL_MIN_SERVER,
+  F5_PROTOCOL_MIN_SERVER_QUERY,
+  F5_PROTOCOL_QUERY,
+  F5_PROTOCOL_VERSION,
+  WS_METHODS,
+} from "@t3tools/contracts";
 import { sha256File } from "@t3tools/shared/cliRelease";
-import { version } from "../package.json" with { type: "json" };
+import { version as packageVersion } from "../package.json" with { type: "json" };
 import { proxyEnvironmentUpgrade } from "../src/remoteEnvironments/gateway";
 import { RemoteEnvironments } from "../src/remoteEnvironments/RemoteEnvironments";
 import { connectSshRoute } from "../src/remoteEnvironments/sshRoute";
 
 const archive = process.env.F5_TEST_REMOTE_SSH_ARCHIVE;
 const host = process.env.F5_TEST_REMOTE_SSH_HOST;
+// The protocol-window job installs an older release's runtime and names its version here.
+const version = process.env.F5_TEST_REMOTE_SSH_ARCHIVE_VERSION ?? packageVersion;
 
 it.skipIf(!archive || !host)(
   "installs over SSH, proxies authenticated RPC and reuses a detached server",
@@ -64,9 +72,10 @@ it.skipIf(!archive || !host)(
           "/env/" +
           id +
           "/?" +
-          F5_PROTOCOL_QUERY +
-          "=" +
-          F5_PROTOCOL_VERSION,
+          new URLSearchParams({
+            [F5_PROTOCOL_QUERY]: String(F5_PROTOCOL_VERSION),
+            [F5_PROTOCOL_MIN_SERVER_QUERY]: String(F5_PROTOCOL_MIN_SERVER),
+          }),
         { headers: { authorization: "Bearer local-fixture" } },
       );
       sockets.add(client);

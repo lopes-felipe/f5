@@ -69,7 +69,7 @@ export function ThreadSettlementSettings() {
       <ThreadSettlementFields
         settings={settings}
         onChange={(patch) => {
-          void updateSettings(patch).catch(() =>
+          void updateSettings(patch, { reportErrors: false }).catch(() =>
             toastManager.add({ type: "error", title: "Could not save settlement settings" }),
           );
         }}

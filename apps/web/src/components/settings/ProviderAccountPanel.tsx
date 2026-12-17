@@ -1,7 +1,13 @@
 import { accountLoginOutput } from "./accountLoginOutput";
 import { ChevronDownIcon, CopyIcon, ExternalLinkIcon, RotateCwIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { ProfileSummary, ProviderInstanceId } from "@t3tools/contracts";
+import {
+  LOCAL_ENVIRONMENT_ID,
+  type ProfileSummary,
+  type ProviderAccountEvent,
+  type ProviderInstanceId,
+} from "@t3tools/contracts";
+import { holdSignInCallback } from "../../remoteSignInForward";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { cn } from "../../lib/utils";
@@ -16,6 +22,9 @@ import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 
 type AccountStatus = ProfileSummary["providerAccounts"][number]["status"];
+type ProviderAccountEventPayload = typeof ProviderAccountEvent.Type;
+/** Exit data for a remote sign-in that ended because its socket closed; never "0". */
+const CONNECTION_LOST = "connection lost";
 
 export function ProviderAccountPanel({
   instanceId,
@@ -25,9 +34,13 @@ export function ProviderAccountPanel({
   autoStart = false,
   cancelOnUnmount = false,
   onLoginFinished,
+  onAccountChanged,
   authType,
+  environmentId,
 }: {
   readonly instanceId: ProviderInstanceId;
+  /** A remote environment runs the sign-in on that host, under the remote user. */
+  readonly environmentId?: string | undefined;
   readonly driver?: string;
   /** The instance's sign-in method from its provider snapshot, when the caller has it. */
   readonly authType?: string | undefined;
@@ -48,14 +61,30 @@ export function ProviderAccountPanel({
   readonly cancelOnUnmount?: boolean;
   /** Called once per sign-in this panel started, when its CLI process exits. */
   readonly onLoginFinished?: (succeeded: boolean) => void;
+  /**
+   * Called after anything this panel ran may have changed the account: a sign-in or sign-out
+   * exiting, or Recheck finishing. Unlike `onLoginFinished` it also fires for sign-out.
+   */
+  readonly onAccountChanged?: () => void;
 }) {
   const finishedHandles = useRef(new Set<string>());
   // Exit codes for handles that ended, and the sign-ins this panel itself started:
   // another surface may run a login for the same instance at the same time.
   const exitCodes = useRef(new Map<string, string>());
   const ownLoginHandles = useRef(new Set<string>());
+  // Sign-outs this panel started; their exit refreshes the account state but resends nothing.
+  const ownLogoutHandles = useRef(new Set<string>());
   const onLoginFinishedRef = useRef(onLoginFinished);
   onLoginFinishedRef.current = onLoginFinished;
+  const onAccountChangedRef = useRef(onAccountChanged);
+  onAccountChangedRef.current = onAccountChanged;
+  const mountedRef = useRef(true);
+  const remoteId =
+    environmentId && environmentId !== LOCAL_ENVIRONMENT_ID ? environmentId : undefined;
+  const remoteIdRef = useRef(remoteId);
+  remoteIdRef.current = remoteId;
+  const withEnvironment = <T extends object>(input: T) =>
+    remoteId ? { ...input, environmentId: remoteId } : input;
   const [pending, setPending] = useState(false);
   const [handle, setHandle] = useState<string | null>(null);
   const [output, setOutput] = useState("");
@@ -70,29 +99,41 @@ export function ProviderAccountPanel({
   const signInLabel =
     driver === "antigravity" && authType === "gemini-api-key" ? "Connect" : "Sign in";
 
-  useEffect(
-    () =>
-      onProviderAccountEvent((event) => {
-        if (event.instanceId !== instanceId) return;
-        if (event.type === "output") setOutput((value) => (value + event.data).slice(-100000));
-        else {
-          if (event.type === "exited") {
-            finishedHandles.current.add(event.handle);
-            exitCodes.current.set(event.handle, event.data);
-            if (ownLoginHandles.current.delete(event.handle))
-              onLoginFinishedRef.current?.(event.data === "0");
+  useEffect(() => {
+    const handleEvent = (event: ProviderAccountEventPayload) => {
+      if (event.instanceId !== instanceId) return;
+      if (event.type === "output") setOutput((value) => (value + event.data).slice(-100000));
+      else {
+        if (event.type === "exited") {
+          finishedHandles.current.add(event.handle);
+          exitCodes.current.set(event.handle, event.data);
+          if (ownLoginHandles.current.delete(event.handle)) {
+            onLoginFinishedRef.current?.(event.data === "0");
+            onAccountChangedRef.current?.();
           }
-          if (finishedHandles.current.size > 32)
-            finishedHandles.current.delete(finishedHandles.current.values().next().value!);
-          if (exitCodes.current.size > 32)
-            exitCodes.current.delete(exitCodes.current.keys().next().value!);
-          setHandle((current) => (current === event.handle ? null : current));
-          if (event.type === "error") setError(event.data);
-          else setOutput((value) => value + `\nAccount setup exited: ${event.data}`);
+          if (ownLogoutHandles.current.delete(event.handle)) onAccountChangedRef.current?.();
         }
-      }),
-    [instanceId],
-  );
+        if (finishedHandles.current.size > 32)
+          finishedHandles.current.delete(finishedHandles.current.values().next().value!);
+        if (exitCodes.current.size > 32)
+          exitCodes.current.delete(exitCodes.current.keys().next().value!);
+        setHandle((current) => (current === event.handle ? null : current));
+        if (event.type === "error") setError(event.data);
+        else if (event.data !== CONNECTION_LOST)
+          setOutput((value) => value + `\nAccount setup exited: ${event.data}`);
+      }
+    };
+    // The host cancels a sign-in when the socket that started it closes, and the exit goes to
+    // that socket, so end this panel's own sign-ins and sign-outs here as failed.
+    const ownerLost = () => {
+      const running = [...ownLoginHandles.current, ...ownLogoutHandles.current];
+      for (const handle of running)
+        handleEvent({ handle, instanceId, type: "exited", data: CONNECTION_LOST });
+      if (running.length)
+        setError("The connection to this host dropped, which stopped the sign-in. Try again.");
+    };
+    return onProviderAccountEvent(handleEvent, remoteId, remoteId ? ownerLost : undefined);
+  }, [instanceId, remoteId]);
 
   // The setup log is the main event while a login is running, and irrelevant
   // once it finishes — but never force it closed if the user opened it.
@@ -102,12 +143,23 @@ export function ProviderAccountPanel({
 
   const cancelOnUnmountRef = useRef(cancelOnUnmount);
   cancelOnUnmountRef.current = cancelOnUnmount;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  // A remote sign-in's callback forward belongs to the login (see holdSignInCallback), so it
+  // closes when the login ends whether or not this panel is still mounted.
   useEffect(
     () => () => {
       if (!cancelOnUnmountRef.current) return;
       const profiles = readNativeApi()?.profiles;
+      const id = remoteIdRef.current;
       for (const running of ownLoginHandles.current)
-        void profiles?.cancel({ handle: running }).catch(() => undefined);
+        void profiles
+          ?.cancel(id ? { handle: running, environmentId: id } : { handle: running })
+          .catch(() => undefined);
       ownLoginHandles.current.clear();
     },
     [],
@@ -146,27 +198,72 @@ export function ProviderAccountPanel({
 
   const startLogin = (method?: "device-code") =>
     run(async () => {
-      if (method && handle) await api.cancel({ handle });
+      if (remoteId && driver === "antigravity" && authType !== "gemini-api-key")
+        // Its Google sign-in redirects to a random localhost port, which F5 cannot forward,
+        // and Antigravity offers no device code. Refuse instead of leaving the login hanging.
+        throw new Error(
+          "Antigravity's Google sign-in returns to a random port on this computer, which F5 cannot forward to this host. Use a Gemini API key for Antigravity on this host instead.",
+        );
+      if (method && handle) await api.cancel(withEnvironment({ handle }));
       if (method) setHandle(null);
       setOutput("");
       setDetails("");
-      const result = await api.loginStart({ instanceId, ...(method ? { method } : {}) });
-      const exitCode = exitCodes.current.get(result.handle);
+      const result = await api.loginStart(
+        withEnvironment({ instanceId, ...(method ? { method } : {}) }),
+      );
+      const cancelStarted = () =>
+        api.cancel(withEnvironment({ handle: result.handle })).catch(() => undefined);
       if (finishedHandles.current.has(result.handle)) {
         // The CLI finished before the start call returned.
+        const exitCode = exitCodes.current.get(result.handle);
         setHandle(null);
-        if (exitCode !== undefined) onLoginFinishedRef.current?.(exitCode === "0");
-      } else {
-        ownLoginHandles.current.add(result.handle);
-        setHandle(result.handle);
+        if (exitCode !== undefined) {
+          onLoginFinishedRef.current?.(exitCode === "0");
+          onAccountChangedRef.current?.();
+        }
+        return;
       }
+      // Registered at once, so an exit while the forward opens is reported exactly once and an
+      // unmount from here on cancels it (with cancelOnUnmount).
+      ownLoginHandles.current.add(result.handle);
+      if (!mountedRef.current && (cancelOnUnmountRef.current || remoteId)) {
+        // Closed before the login started: nobody can see its prompts, so stop it now.
+        ownLoginHandles.current.delete(result.handle);
+        await cancelStarted();
+        return;
+      }
+      if (remoteId && !method && driver === "codex" && result.callbackPort === undefined) {
+        // A runtime before protocol 57 does not report the callback port, and its redirect to
+        // localhost on this computer would never reach the host.
+        ownLoginHandles.current.delete(result.handle);
+        await cancelStarted();
+        throw new Error(
+          "Browser sign-in on this host needs a newer F5 runtime there. Update the runtime from Settings → Environments, or use device code sign-in.",
+        );
+      }
+      if (remoteId && result.callbackPort) {
+        // The browser redirects to localhost:<port> on this computer; carry it to the host.
+        try {
+          await holdSignInCallback(remoteId, result.handle, result.callbackPort);
+        } catch (cause) {
+          ownLoginHandles.current.delete(result.handle);
+          await cancelStarted();
+          throw new Error(
+            `${cause instanceof Error ? cause.message : "The sign-in callback could not be forwarded."} Free port ${result.callbackPort} on this computer${driver === "codex" ? " or use device code sign-in" : ""}, then try again.`,
+          );
+        }
+      }
+      // An exit that arrived meanwhile was already reported through ownLoginHandles.
+      if (!mountedRef.current) return;
+      setHandle(finishedHandles.current.has(result.handle) ? null : result.handle);
     });
   startLoginRef.current = () => void startLogin();
 
   return (
     <div className={cn("space-y-2.5", className)}>
       <div className="flex flex-wrap items-center gap-1.5">
-        {driver === "antigravity" ? (
+        {/* Installing a CLI on a remote host stays with the remote user. */}
+        {driver === "antigravity" && !remoteId ? (
           <Button
             size="xs"
             variant="outline"
@@ -175,7 +272,9 @@ export function ProviderAccountPanel({
               void run(async () => {
                 setOutput("");
                 setDetails("");
-                const result = await api.loginStart({ instanceId, method: "install" });
+                const result = await api.loginStart(
+                  withEnvironment({ instanceId, method: "install" as const }),
+                );
                 setHandle(finishedHandles.current.has(result.handle) ? null : result.handle);
               })
             }
@@ -207,8 +306,14 @@ export function ProviderAccountPanel({
               void run(async () => {
                 setOutput("");
                 setDetails("");
-                const result = await api.logout({ instanceId });
-                setHandle(finishedHandles.current.has(result.handle) ? null : result.handle);
+                const result = await api.logout(withEnvironment({ instanceId }));
+                if (finishedHandles.current.has(result.handle)) {
+                  setHandle(null);
+                  onAccountChangedRef.current?.();
+                } else {
+                  ownLogoutHandles.current.add(result.handle);
+                  setHandle(result.handle);
+                }
               })
             }
           >
@@ -221,11 +326,13 @@ export function ProviderAccountPanel({
           disabled={pending || isRunning}
           onClick={() =>
             void run(async () => {
-              const result = await api.accountStatus({ instanceId });
+              const result = await api.accountStatus(withEnvironment({ instanceId }));
               setDetails(JSON.stringify(result, null, 2));
               // Refresh so the *structured* status badge updates; the raw
-              // payload stays behind "Technical details".
-              await refreshProfiles().catch(() => {});
+              // payload stays behind "Technical details". Local profiles say
+              // nothing about a remote host's account.
+              if (!remoteId) await refreshProfiles().catch(() => {});
+              onAccountChangedRef.current?.();
               toastManager.add({ type: "success", title: "Account status refreshed" });
             })
           }
@@ -237,7 +344,7 @@ export function ProviderAccountPanel({
           <Button
             size="xs"
             variant="destructive-outline"
-            onClick={() => void run(() => api.cancel({ handle }))}
+            onClick={() => void run(() => api.cancel(withEnvironment({ handle })))}
           >
             Cancel
           </Button>
@@ -321,7 +428,7 @@ export function ProviderAccountPanel({
           onSubmit={(event) => {
             event.preventDefault();
             void run(async () => {
-              await api.input({ handle, data: input + "\r" });
+              await api.input(withEnvironment({ handle, data: input + "\r" }));
               setInput("");
             });
           }}

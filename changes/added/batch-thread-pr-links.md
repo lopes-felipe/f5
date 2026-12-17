@@ -1,1 +1,0 @@
-- Agents can link up to 100 pull request URLs to a thread or unlink all thread links in selected states in one call. Batch results identify any updates that failed, and the work log shows the successful count.

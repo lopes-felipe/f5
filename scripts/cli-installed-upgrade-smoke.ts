@@ -171,7 +171,20 @@ export async function installedCliSmoke(
     });
     const owned = child;
     const stopped = () => owned.exitCode !== null || owned.signalCode !== null;
-    await waitForCliBootstrap("http://127.0.0.1:" + port, stopped, () => logs);
+    const readToken = () =>
+      readFile(join(env.F5_STATE_DIR, "web-auth-token"), "utf8").catch(
+        (error: NodeJS.ErrnoException) => {
+          if (error.code !== "ENOENT") throw error;
+          return undefined;
+        },
+      );
+    await waitForCliBootstrap(
+      "http://127.0.0.1:" + port,
+      stopped,
+      () => logs,
+      undefined,
+      readToken,
+    );
     await readFile(join(root, "launcher.json"));
     manifest = { ...release, artifacts: [{ ...artifact, url: url + "/archive.tar.gz" }] };
     const update = await invoke(previous, [
@@ -196,6 +209,8 @@ export async function installedCliSmoke(
           "http://127.0.0.1:" + port,
           stopped,
           () => logs,
+          undefined,
+          readToken,
         )) as { update?: { version: string; outcome: string } };
         if (
           bootstrap.update?.version !== release.version ||

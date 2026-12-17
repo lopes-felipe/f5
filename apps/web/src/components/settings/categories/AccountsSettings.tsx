@@ -1,3 +1,4 @@
+import { PhoneAccessSettings } from "../PhoneAccessSettings";
 import type { ProfileSummary } from "@t3tools/contracts";
 import { InfoIcon, PlusIcon, RotateCwIcon, TriangleAlertIcon, UsersIcon } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -30,6 +31,7 @@ import { toastManager } from "../../ui/toast";
 
 import { ForgeAccountsPanel } from "../ForgeAccountsPanel";
 import { GithubAccountPanel } from "../GithubAccountPanel";
+import { SettingsAdvancedGate } from "../SettingsCard";
 
 export { ACCOUNTS_SETTINGS_DESCRIPTORS } from "./AccountsSettings.descriptors";
 
@@ -206,53 +208,56 @@ export function AccountsSettings() {
       {active ? <ProfileAccountsSection profile={active} /> : null}
       <GithubAccountPanel />
       <ForgeAccountsPanel />
+      <PhoneAccessSettings />
 
       {metadataRoot || active ? (
-        <section
-          className="rounded-xl border border-border bg-card p-5"
-          data-settings-search-target="accounts.storage"
-        >
-          <div className="mb-4">
-            <h2 className="text-sm font-medium text-foreground">Profile storage</h2>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Where this device keeps profile data on disk.
-            </p>
-          </div>
-          <div className="space-y-3">
-            {metadataRoot ? (
-              <div className="flex items-center justify-between gap-3 border-b border-border py-2 last:border-b-0">
-                <div className="min-w-0">
-                  <p className="text-sm font-medium text-foreground">Removed profiles</p>
-                  <p className="break-all font-mono text-2xs text-muted-foreground">
-                    {metadataRoot}/.trash
-                  </p>
+        <SettingsAdvancedGate settingId="accounts.storage">
+          <section
+            className="rounded-xl border border-border bg-card p-5"
+            data-settings-search-target="accounts.storage"
+          >
+            <div className="mb-4">
+              <h2 className="text-sm font-medium text-foreground">Profile storage</h2>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Where this device keeps profile data on disk.
+              </p>
+            </div>
+            <div className="space-y-3">
+              {metadataRoot ? (
+                <div className="flex items-center justify-between gap-3 border-b border-border py-2 last:border-b-0">
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-foreground">Removed profiles</p>
+                    <p className="break-all font-mono text-2xs text-muted-foreground">
+                      {metadataRoot}/.trash
+                    </p>
+                  </div>
                 </div>
-              </div>
-            ) : null}
-            {active ? (
-              <div className="flex items-center justify-between gap-3 border-b border-border py-2 last:border-b-0">
-                <div className="min-w-0">
-                  <p className="text-sm font-medium text-foreground">
-                    {guestWindow
-                      ? "This profile's data, inside the Linux VM"
-                      : "This profile's data"}
-                  </p>
-                  <p className="break-all font-mono text-2xs text-muted-foreground">
-                    {active.stateDir}
-                  </p>
+              ) : null}
+              {active ? (
+                <div className="flex items-center justify-between gap-3 border-b border-border py-2 last:border-b-0">
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-foreground">
+                      {guestWindow
+                        ? "This profile's data, inside the Linux VM"
+                        : "This profile's data"}
+                    </p>
+                    <p className="break-all font-mono text-2xs text-muted-foreground">
+                      {active.stateDir}
+                    </p>
+                  </div>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    className="shrink-0"
+                    onClick={() => copyToClipboard(active.stateDir, undefined)}
+                  >
+                    {isCopied ? "Copied" : "Copy path"}
+                  </Button>
                 </div>
-                <Button
-                  size="xs"
-                  variant="outline"
-                  className="shrink-0"
-                  onClick={() => copyToClipboard(active.stateDir, undefined)}
-                >
-                  {isCopied ? "Copied" : "Copy path"}
-                </Button>
-              </div>
-            ) : null}
-          </div>
-        </section>
+              ) : null}
+            </div>
+          </section>
+        </SettingsAdvancedGate>
       ) : null}
 
       <ProfileCreateDialog open={createOpen} onOpenChange={setCreateOpen} profiles={profiles} />

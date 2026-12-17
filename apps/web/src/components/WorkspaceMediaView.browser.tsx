@@ -21,6 +21,31 @@ vi.mock("../nativeApi", async (importOriginal) => ({
   }),
 }));
 vi.mock("../lib/serverHttpOrigin", () => ({ getServerHttpOrigin: () => window.location.origin }));
+vi.mock("../env", () => ({ isElectron: true }));
+
+it("clears folder consent when selecting a different HTML file", async () => {
+  vi.stubGlobal("desktopBridge", { openActiveHtmlFilePreview: vi.fn() });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const media = (file: string) => (
+    <QueryClientProvider client={client}>
+      <WorkspaceMediaView name={file} relativePath={file} projectId={"project" as never} />
+    </QueryClientProvider>
+  );
+  const view = await render(media("first/index.html"));
+  try {
+    const first = view.getByRole("checkbox", { name: /first/ });
+    await first.click();
+    await expect.element(first).toBeChecked();
+    await view.rerender(media("second/index.html"));
+    await expect.element(view.getByRole("checkbox", { name: /second/ })).not.toBeChecked();
+    await view.rerender(media("first/index.html"));
+    await expect.element(first).not.toBeChecked();
+  } finally {
+    await view.unmount();
+    vi.unstubAllGlobals();
+    client.clear();
+  }
+});
 
 it("renders HTML in a sandbox and the production CSP blocks active content and exfiltration", async () => {
   const messages: string[] = [];

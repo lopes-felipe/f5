@@ -1,15 +1,20 @@
 import { DatabaseSync } from "node:sqlite";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { makeRuntimeSqliteLayer } from "./persistence/Layers/Sqlite.ts";
+import { runMigrations } from "./persistence/Migrations.ts";
 import { mkdtemp, mkdir, writeFile, rm, readdir, readFile, stat, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createReadStream } from "node:fs";
+import { createReadStream, createWriteStream } from "node:fs";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ServerConfig } from "./config.ts";
-import { parseBackupArchive, resolveBackupRestoreLimits } from "./backupArchive.ts";
+import {
+  parseBackupArchive,
+  resolveBackupRestoreLimits,
+  writeBackupArchive,
+} from "./backupArchive.ts";
 import { applyPendingRestore, makeBackupService } from "./backupService.ts";
 import { backupMaintenanceEffect, runBackupMaintenance } from "./backupMaintenance.ts";
 import { withAttachmentRetentionLease } from "./storage/attachmentRetention.ts";
@@ -39,32 +44,60 @@ async function fixture() {
   await writeFile(join(config.attachmentsDir, "owned.txt"), "owned evidence");
   await writeFile(join(config.attachmentsDir, "unowned.txt"), "unowned");
   await writeFile(join(config.secretsDir!, "token"), "private-token");
+  await Effect.runPromise(
+    runMigrations.pipe(Effect.provide(makeRuntimeSqliteLayer({ filename: config.dbPath }))),
+  );
   const db = new DatabaseSync(config.dbPath);
-  db.exec(`PRAGMA journal_mode=WAL;
-    CREATE TABLE effect_sql_migrations (migration_id INTEGER); INSERT INTO effect_sql_migrations VALUES(55);
-    CREATE TABLE marker(value TEXT); INSERT INTO marker VALUES ('original');
-    CREATE TABLE attachments(attachment_id TEXT PRIMARY KEY, final_path TEXT, lifecycle TEXT);
-    CREATE TABLE attachment_owners(attachment_id TEXT);
-    CREATE TABLE attachment_cleanup_jobs(attachment_id TEXT PRIMARY KEY, path TEXT);
-  `);
-  db.prepare("INSERT INTO attachments VALUES ('owned', ?, 'ready')").run(
-    join(config.attachmentsDir, "owned.txt"),
+  db.exec("PRAGMA foreign_keys=OFF; PRAGMA journal_mode=WAL");
+  const insertAttachment = db.prepare(
+    "INSERT INTO attachments(attachment_id,final_path,lifecycle,thread_id,type,name,mime_type,size_bytes,content_hash,created_at,updated_at) VALUES (?,?,?,'fixture','file','fixture','text/plain',0,'','','')",
   );
-  db.exec("INSERT INTO attachment_owners VALUES ('owned')");
+  insertAttachment.run("owned", join(config.attachmentsDir, "owned.txt"), "ready");
+  db.exec("INSERT INTO attachment_owners VALUES ('owned','message','fixture','')");
   // The same basename in an unarchived path must never target owned bytes after restore.
-  db.prepare("INSERT INTO attachments VALUES ('unowned', ?, 'deleting')").run(
-    join(config.attachmentsDir, "other", "owned.txt"),
-  );
-  db.prepare("INSERT INTO attachment_cleanup_jobs VALUES ('unowned', ?)").run(
-    join(config.attachmentsDir, "other", "owned.txt"),
-  );
-  db.prepare("INSERT INTO attachments VALUES ('unowned-file', ?, 'deleting')").run(
-    join(config.attachmentsDir, "unowned.txt"),
-  );
+  insertAttachment.run("unowned", join(config.attachmentsDir, "other", "owned.txt"), "deleting");
+  db.prepare(
+    "INSERT INTO attachment_cleanup_jobs(attachment_id,path,created_at,updated_at) VALUES ('unowned',?,'','')",
+  ).run(join(config.attachmentsDir, "other", "owned.txt"));
+  insertAttachment.run("unowned-file", join(config.attachmentsDir, "unowned.txt"), "deleting");
   return { directory, config, db };
 }
 
 describe("backup maintenance process", () => {
+  it("rejects unexpected schema objects before publishing a restore marker", async () => {
+    const { directory, config, db } = await fixture();
+    db.close();
+    const staged = join(directory, "incoming.sqlite");
+    const fixtureDb = new DatabaseSync(staged);
+    fixtureDb.exec("PRAGMA journal_mode=DELETE");
+    fixtureDb.close();
+    await Effect.runPromise(
+      runMigrations.pipe(Effect.provide(makeRuntimeSqliteLayer({ filename: staged }))),
+    );
+    const archived = new DatabaseSync(staged);
+    archived.exec(
+      "CREATE TRIGGER unexpected_trigger AFTER DELETE ON mcp_repository_trust BEGIN SELECT 1; END",
+    );
+    archived.close();
+    const archive = join(directory, "unexpected.f5backup");
+    await writeBackupArchive({
+      output: createWriteStream(archive),
+      appVersion: "test",
+      entries: [{ archivePath: "database.sqlite", sourcePath: staged, encrypt: false }],
+    });
+    const liveBefore = await readFile(config.dbPath);
+    const service = await Effect.runPromise(
+      makeBackupService.pipe(Effect.provideService(ServerConfig, config)),
+    );
+    await expect(
+      Effect.runPromise(service.stageRestore({ source: createReadStream(archive) })),
+    ).rejects.toThrow("schema does not match");
+    expect(await readFile(config.dbPath)).toEqual(liveBefore);
+    await expect(stat(join(config.stateDir, "restore-pending.json"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    expect(await readdir(join(config.stateDir, "restore-staging"))).toEqual([]);
+  });
   it("exports a consistent snapshot with live writes and two open snapshot readers, retaining only owned attachments", async () => {
     const { directory, config, db } = await fixture();
     const stagingDir = join(directory, "export");
@@ -77,12 +110,14 @@ describe("backup maintenance process", () => {
         Effect.gen(function* () {
           const sql = yield* SqlClient.SqlClient;
           yield* sql`PRAGMA query_only = ON`;
-          yield* sql`SELECT * FROM marker`;
+          yield* sql`SELECT * FROM checkpoint_diff_blobs`;
         }),
       );
     let writes = 0;
     const timer = setInterval(() => {
-      db.prepare("INSERT INTO marker VALUES (?)").run(`write-${writes++}`);
+      db.prepare("INSERT INTO checkpoint_diff_blobs VALUES ('fixture', ?, 1, 'data', '')").run(
+        writes++,
+      );
     }, 5);
     try {
       const manifest = await runBackupMaintenance({ config, stagingDir, includeSecrets: false });
@@ -99,7 +134,9 @@ describe("backup maintenance process", () => {
         readOnly: true,
       });
       expect(snapshot.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
-      expect(snapshot.prepare("SELECT count(*) AS count FROM marker").get()).toMatchObject({
+      expect(
+        snapshot.prepare("SELECT count(*) AS count FROM checkpoint_diff_blobs").get(),
+      ).toMatchObject({
         count: expect.any(Number),
       });
       snapshot.close();
@@ -143,7 +180,7 @@ describe("backup maintenance process", () => {
       expect(
         registry.prepare("SELECT final_path FROM attachments WHERE attachment_id='owned'").get(),
       ).toEqual({ final_path: join(restored.attachmentsDir, "owned.txt") });
-      expect(registry.prepare("SELECT * FROM attachment_owners").all()).toEqual([
+      expect(registry.prepare("SELECT attachment_id FROM attachment_owners").all()).toEqual([
         { attachment_id: "owned" },
       ]);
       const cleanup = registry
@@ -253,10 +290,9 @@ describe("backup maintenance process", () => {
 it("preserves pre-registry attachment files referenced by an upgraded snapshot", async () => {
   const { directory, config, db } = await fixture();
   await writeFile(join(config.attachmentsDir, "legacy.txt"), "legacy evidence");
-  db.exec("CREATE TABLE projection_thread_messages(attachments_json TEXT)");
-  db.prepare("INSERT INTO projection_thread_messages VALUES (?)").run(
-    JSON.stringify([{ id: "legacy", name: "legacy.txt" }]),
-  );
+  db.prepare(
+    "INSERT INTO projection_thread_messages(message_id,thread_id,role,text,is_streaming,created_at,updated_at,attachments_json) VALUES ('fixture','fixture','user','',0,'','',?)",
+  ).run(JSON.stringify([{ id: "legacy", name: "legacy.txt" }]));
   db.close();
   const stagingDir = join(directory, "legacy-export");
   await mkdir(stagingDir);
@@ -300,13 +336,18 @@ it.each([false, true])(
   "redacts settings credentials or encrypts the settings entry (includeSecrets=%s)",
   async (includeSecrets) => {
     const { directory, config, db } = await fixture();
-    db.exec("CREATE TABLE mobile_devices(token_hash TEXT UNIQUE)");
-    db.prepare("INSERT INTO mobile_devices VALUES (?)").run("fixture-mobile-token-hash");
+    db.exec(
+      "INSERT INTO mobile_devices(device_id,name,platform,app_version,bundle_id,token_hash,created_at,last_seen_at) VALUES ('fixture','fixture','ios','1','fixture','fixture-mobile-token-hash','','')",
+    );
     db.close();
     for (const name of ["mobile-server-id.bin", "mobile-apns-p8.bin"]) {
       await writeFile(join(config.secretsDir!, name), "fixture credentials");
     }
     const credentials = {
+      observability: {
+        otlpHeaders: [{ name: "Authorization", value: "private-otlp-header" }],
+        otlpLogsUrl: "https://example.test/",
+      },
       providers: { opencode: { serverPassword: "global-private-password" } },
       providerInstances: {
         instance: {
@@ -329,9 +370,8 @@ it.each([false, true])(
       includeSecrets,
       ...(includeSecrets ? { password } : {}),
     });
-    expect(manifest.files.find((entry) => entry.path === "settings.json")?.encrypted).toBe(
-      includeSecrets,
-    );
+    expect(manifest.version === 3).toBe(includeSecrets);
+    expect(manifest.files.find((entry) => entry.path === "settings.json")).toBeDefined();
     expect(manifest.files.map(({ path }) => path)).not.toContain("secrets/mobile-server-id.bin");
     expect(manifest.files.map(({ path }) => path)).not.toContain("secrets/mobile-apns-p8.bin");
     const parsed = await parseBackupArchive({
@@ -345,9 +385,11 @@ it.each([false, true])(
       "global-private-password",
       "instance-private-password",
       "environment-private-key",
+      "private-otlp-header",
     ])
       expect(text.includes(secret)).toBe(includeSecrets);
     expect(text).toContain('"eu"');
+    expect(text).toContain("https://example.test/");
     const snapshot = await readFile(join(parsed.payloadDir, "database.sqlite"));
     expect(snapshot.includes("fixture-mobile-token-hash")).toBe(false);
   },

@@ -1402,7 +1402,7 @@ export class ComputerHostChannel {
   /**
    * Whether other profiles' banners count this Chrome lease as control. Only a holder whose
    * backend reported no running call is idle; no report (a legacy backend, or a runtime that
-   * never reports) stays busy, as the owner's own banner says "may be using Chrome".
+   * never reports) stays busy, as the owner's own banner says its activity is not reported.
    */
   private chromeBusyForOthers(holder: ChromeLeaseHolder): boolean {
     return !this.chromeCallsIdle(holder);

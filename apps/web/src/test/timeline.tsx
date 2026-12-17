@@ -12,6 +12,7 @@ import type { deriveTimelineEntries, LiveWorkActivity } from "../session-logic";
 import type { ChatAttachment, TurnDiffSummary } from "../types";
 import { setNowTickerClockForTests } from "../lib/nowTicker";
 import { MessagesTimeline } from "../components/chat/MessagesTimeline";
+import { nextFollowTailRequest } from "../components/chat/MessagesTimeline.logic";
 import { ComposerDock } from "../components/chat/composer/ComposerDock";
 import type { ImageAttachmentActionItem } from "../components/chat/imageAttachmentActions";
 import { WORK_LOG_PAGE_SIZE } from "../components/chat/workLogConstants";
@@ -193,6 +194,8 @@ export interface TimelineHarnessApi {
   cancelNavigationRequest: (id: number) => void;
   /** Mirrors ChatView's Jump to latest. */
   jumpToLatest: () => void;
+  /** Mirrors ChatView's work log issue shortcuts (Alt+Down / Alt+Up). */
+  requestIssueNavigation: (direction: 1 | -1) => void;
 }
 
 export function TimelineHarness(
@@ -237,6 +240,10 @@ export function TimelineHarness(
     {},
   );
   const [followNextTailNonce, setFollowNextTailNonce] = useState(0);
+  const [issueNavigationRequest, setIssueNavigationRequest] = useState<{
+    direction: 1 | -1;
+    nonce: number;
+  } | null>(null);
   // Mirrors ChatView: Jump to latest glides unless motion is reduced or set to instant.
   const reducedMotion = useReducedMotion();
   const followMotion = useAppSettingsSelector((settings) => settings.timelineFollowMotion);
@@ -298,7 +305,7 @@ export function TimelineHarness(
       },
       followNewTurn: (nextEntries) => {
         setEntries(nextEntries);
-        setFollowNextTailNonce((nonce) => nonce + 1);
+        setFollowNextTailNonce(nextFollowTailRequest);
       },
       setFind,
       navigate: (entryId, options) => navigation.navigate(entryId, options),
@@ -333,14 +340,19 @@ export function TimelineHarness(
             });
           }
           void jumpNearTimelineEnd(list, () => controller.signal.aborted).then(() => {
-            if (!controller.signal.aborted) setFollowNextTailNonce((nonce) => nonce + 1);
+            if (!controller.signal.aborted) setFollowNextTailNonce(nextFollowTailRequest);
             controller.abort();
           });
           return;
         }
         void list?.scrollToEnd?.({ animated: false });
-        setFollowNextTailNonce((nonce) => nonce + 1);
+        setFollowNextTailNonce(nextFollowTailRequest);
       },
+      requestIssueNavigation: (direction) =>
+        setIssueNavigationRequest((current) => ({
+          direction,
+          nonce: (current?.nonce ?? 0) + 1,
+        })),
     });
   }
 
@@ -393,6 +405,7 @@ export function TimelineHarness(
                 };
               });
             }}
+            issueNavigationRequest={issueNavigationRequest}
             onShowAllWorkGroup={(groupId) => {
               setExpandedWorkGroups((current) => ({ ...current, [groupId]: Infinity }));
             }}

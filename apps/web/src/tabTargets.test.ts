@@ -1,25 +1,34 @@
 import { describe, expect, it } from "vitest";
 
-import { parseTabTargetKey, resolveTabTargetFromRoute } from "./tabTargets";
+import { APP_PAGES, availableAppPages } from "./appPages";
+import { parseTabTargetKey, resolveTabTargetFromRoute, type TabRouteSnapshot } from "./tabTargets";
+
+function route(pathname: string): TabRouteSnapshot {
+  return { pathname, routeId: null, params: {}, search: {} };
+}
 
 describe("tabTargets", () => {
-  it("resolves Pull Requests routes to a switchable tab target", () => {
-    expect(
-      resolveTabTargetFromRoute({
-        pathname: "/pull-requests",
-        routeId: "/_chat/pull-requests",
-        params: {},
-        search: {},
-      }),
-    ).toMatchObject({
-      key: "pullRequests",
-      kind: "pullRequests",
-    });
+  it("resolves every registered app page to a page target keyed by its id", () => {
+    for (const appPage of APP_PAGES) {
+      const target = resolveTabTargetFromRoute(route(appPage.path));
+      expect(target).toEqual({ key: `page:${appPage.id}`, kind: "page", page: appPage.id });
+      expect(parseTabTargetKey(`page:${appPage.id}`)).toEqual(target);
+    }
+  });
 
-    expect(parseTabTargetKey("pullRequests")).toMatchObject({
-      key: "pullRequests",
-      kind: "pullRequests",
-    });
+  it("never resolves /bots, /new or an unknown page key", () => {
+    expect(resolveTabTargetFromRoute(route("/bots"))).toBeNull();
+    expect(resolveTabTargetFromRoute(route("/new"))).toBeNull();
+    expect(parseTabTargetKey("page:bots")).toBeNull();
+    expect(parseTabTargetKey("pullRequests")).toBeNull();
+  });
+
+  it("offers Upstream only while the sidebar shows it", () => {
+    const ids = (upstreamVisible: boolean) =>
+      availableAppPages({ upstreamVisible }).map((appPage) => appPage.id);
+    expect(ids(false)).not.toContain("upstream");
+    expect(ids(true)).toContain("upstream");
+    expect(ids(false)).toEqual(["home", "pullRequests", "usage", "scheduled", "worktrees"]);
   });
 
   it("resolves investigation workflow routes and legacy debug aliases to investigation targets", () => {

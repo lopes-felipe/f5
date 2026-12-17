@@ -73,7 +73,16 @@ describe("computer app catalog", () => {
     );
   });
   it("restricts password managers and command capable apps", () => {
-    expect(appTier("com.1password.1password", "darwin")).toBe("view");
+    for (const id of [
+      "com.agilebits.onepassword7",
+      "com.1password.1password",
+      "com.bitwarden.desktop",
+      "org.keepassxc.keepassxc",
+      "com.apple.keychainaccess",
+    ])
+      expect(appTier(id, "darwin"), id).toBe("blocked");
+    for (const id of ["1password.exe", "bitwarden.exe", "keepassxc.exe", "keepass.exe"])
+      expect(appTier(id, "win32"), id).toBe("blocked");
     expect(appTier("com.jetbrains.intellij", "darwin")).toBe("click");
     expect(appTier("C:\\Windows\\explorer.exe", "win32")).toBe("click");
   });

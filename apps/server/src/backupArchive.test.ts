@@ -1,6 +1,7 @@
 import { gunzipSync } from "node:zlib";
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { Readable } from "node:stream";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -58,10 +59,17 @@ describe("F5 backup archive", () => {
       ],
     });
 
-    expect(manifest.version).toBe(2);
+    expect(manifest.version).toBe(3);
     expect(manifest.source?.profileId).toBe("a".repeat(32));
-    expect(manifest.encryption?.algorithm).toBe("aes-256-gcm");
-    expect(gunzipSync(await readFile(archive)).includes("super-secret-credential")).toBe(false);
+    const stored = await readFile(archive);
+    expect(stored.subarray(0, 10).toString()).toBe("F5BACKUP3\n");
+    for (const secret of [
+      "database-state",
+      "attachment-state",
+      "super-secret-credential",
+      "database.sqlite",
+    ])
+      expect(stored.includes(secret)).toBe(false);
 
     const restored = await parseBackupArchive({
       source: createReadStream(archive),
@@ -104,7 +112,28 @@ describe("F5 backup archive", () => {
         stagingDir: join(root, "wrong-password"),
         password: "this password is wrong",
       }),
-    ).rejects.toThrow("Unable to decrypt backup secrets");
+    ).rejects.toThrow("Incorrect backup password or invalid backup header");
+    expect(await readdir(join(root, "wrong-password"))).toEqual([]);
+    const bytes = await readFile(archive);
+    const tampered = Buffer.from(bytes);
+    tampered[tampered.length - 1] = tampered[tampered.length - 1]! ^ 1;
+    await expect(
+      parseBackupArchive({
+        source: Readable.from([tampered]),
+        stagingDir: join(root, "tampered"),
+        password: "correct horse battery staple",
+      }),
+    ).rejects.toThrow();
+    expect(await readdir(join(root, "tampered"))).toEqual([]);
+    bytes.write("scrypt-hkdf-v9", bytes.indexOf("scrypt-hkdf-v3"));
+    await expect(
+      parseBackupArchive({
+        source: Readable.from([bytes]),
+        stagingDir: join(root, "unknown-profile"),
+        password: "correct horse battery staple",
+      }),
+    ).rejects.toThrow("Unsupported backup encryption profile.");
+    expect(await readdir(join(root, "unknown-profile"))).toEqual([]);
   });
 
   it("enforces compressed upload and combined temporary-storage limits", async () => {

@@ -66,6 +66,7 @@ import {
   ThreadId,
   type ProviderSession,
   type RuntimeMode,
+  type ShipPolicyMode,
   type TurnId,
   type WorkflowTurnExecutionProfile,
 } from "@t3tools/contracts";
@@ -560,6 +561,8 @@ const make = Effect.gen(function* () {
       return project ? (yield* readProjectSettings(global, project)).settings : global;
     });
   const threadModelOptions = new Map<string, ProviderModelOptions>();
+  /** The delivery policy mode each live session was started with. */
+  const sessionShipPolicyModes = new Map<ThreadId, ShipPolicyMode>();
   // Keep failed shutdowns until the adapter confirms success. Tombstones seed
   // this work again at startup, so a restart cannot forget a surviving runtime.
   const deletedSessionStops = new Map<ThreadId, { attempts: number; retryAt: number }>();
@@ -589,6 +592,7 @@ const make = Effect.gen(function* () {
           Effect.sync(() => {
             threadProviderOptions.delete(threadId);
             threadModelOptions.delete(threadId);
+            sessionShipPolicyModes.delete(threadId);
           }),
         ),
       ),
@@ -1077,9 +1081,12 @@ const make = Effect.gen(function* () {
       projectWorkspaceRoot: project?.workspaceRoot ?? null,
       effectiveCwd: effectiveCwd ?? null,
     });
-    const branchNamePrefix = yield* settingsForThread(thread).pipe(
-      Effect.map((settings) => settings.sourceControlWriting.branchNamePrefix),
-      Effect.orElseSucceed(() => ""),
+    const { branchNamePrefix, shipPolicyMode } = yield* settingsForThread(thread).pipe(
+      Effect.map((settings) => ({
+        branchNamePrefix: settings.sourceControlWriting.branchNamePrefix,
+        shipPolicyMode: settings.shipPolicy.mode,
+      })),
+      Effect.orElseSucceed(() => ({ branchNamePrefix: "", shipPolicyMode: undefined })),
     );
     const instructionContext = buildThreadInstructionContext({
       thread,
@@ -1087,6 +1094,7 @@ const make = Effect.gen(function* () {
       cwd: effectiveCwd,
       workflowExecutionProfile,
       branchNamePrefix,
+      shipPolicyMode,
     });
     return {
       thread,
@@ -1569,6 +1577,7 @@ const make = Effect.gen(function* () {
           };
           yield* requireDeliverableThread(threadId);
           const started = yield* providerService.startSession(threadId, startInput);
+          sessionShipPolicyModes.set(threadId, instructionContext.shipPolicyMode ?? "off");
           const expectedIdentity = nativeSessionIdentity(started.provider, input?.resumeCursor);
           if (
             needsNativeRecovery &&
@@ -2059,6 +2068,12 @@ const make = Effect.gen(function* () {
           currentSessionCwd !== desiredSessionCwd;
         const shouldRestartForWorkflowExecutionProfileChange =
           activeWorkflowExecutionProfile !== desiredWorkflowExecutionProfile;
+        // The delivery policy lives in the session's instructions: turning it on or off must reach
+        // a running session, so restart it (keeping the conversation) when the mode changed.
+        const startedShipPolicyMode = sessionShipPolicyModes.get(threadId);
+        const shouldRestartForShipPolicyChange =
+          startedShipPolicyMode !== undefined &&
+          startedShipPolicyMode !== (instructionContext.shipPolicyMode ?? "off");
 
         if (
           !runtimeModeChanged &&
@@ -2071,7 +2086,8 @@ const make = Effect.gen(function* () {
           !shouldRestartForComputerUseChange &&
           !shouldRestartForChromeLaunchChange &&
           !shouldRestartForCwdChange &&
-          !shouldRestartForWorkflowExecutionProfileChange
+          !shouldRestartForWorkflowExecutionProfileChange &&
+          !shouldRestartForShipPolicyChange
         ) {
           if (activeSession) {
             yield* bindSessionToThread(activeSession, "rebind");
@@ -2108,6 +2124,7 @@ const make = Effect.gen(function* () {
           ...(shouldRestartForWorkflowExecutionProfileChange
             ? ["workflow-execution-profile-changed"]
             : []),
+          ...(shouldRestartForShipPolicyChange ? ["ship-policy-changed"] : []),
         ];
         yield* Effect.annotateCurrentSpan({
           "provider.session_decision": "restart",
@@ -2320,7 +2337,9 @@ const make = Effect.gen(function* () {
     const { request, handoff, consumedWithReceipt, workspace, appContextCommit } =
       yield* prepareTurnForThread(input, thread).pipe(Effect.mapError(toPreSendDeliveryError));
     let expectedCheckout = input.expectedLocalCheckout;
-    // Deliveries persisted before checkout guards carried only the workflow command ID.
+    let expectedWorktreePath: string | null = null;
+    // Worktree deliveries and older local deliveries carry checkout identity through
+    // the workflow record associated with their durable command ID.
     if (!expectedCheckout && input.deliveryId?.startsWith("workflow:apply-reviews:")) {
       const model = yield* orchestrationEngine.getReadModel();
       const workflow = model.planningWorkflows.find(
@@ -2333,7 +2352,13 @@ const make = Effect.gen(function* () {
         return yield* providerSwitchRefused(
           "The pending Apply Reviews checkout could not be verified. Inspect the saved reviews before retrying.",
         );
-      if (!thread.worktreePath) {
+      if (thread.worktreePath) {
+        expectedWorktreePath = thread.worktreePath;
+        expectedCheckout = {
+          cwd: thread.worktreePath,
+          ...(implementation.branch != null ? { branch: implementation.branch } : {}),
+        };
+      } else {
         const cwd = yield* implementationWorkspaceRoot(workflow, model, orchestrationEngine).pipe(
           Effect.mapError((error) => providerSwitchRefused(error.message)),
         );
@@ -2347,10 +2372,10 @@ const make = Effect.gen(function* () {
         workspace !== expectedCheckout.cwd ||
         !current.project ||
         current.effectiveCwd !== workspace ||
-        current.thread.worktreePath !== null
+        current.thread.worktreePath !== expectedWorktreePath
       )
         return yield* providerSwitchRefused(
-          "The Local implementation folder changed. Restore it before retrying this workflow step.",
+          "The implementation folder changed. Restore it before retrying this workflow step.",
         );
       if (expectedCheckout.branch !== undefined)
         yield* verifyLocalWorkflowCheckout(git, workspace, expectedCheckout.branch).pipe(
@@ -3563,6 +3588,7 @@ const make = Effect.gen(function* () {
     }
     threadProviderOptions.delete(thread.id);
     threadModelOptions.delete(thread.id);
+    sessionShipPolicyModes.delete(thread.id);
 
     yield* setThreadSession({
       threadId: thread.id,

@@ -42,9 +42,11 @@ packaged release may lag behind them.
 | [Project configuration](project-configuration.md)   | The checked-in `f5.json` file                                           |
 | [Profiles](profiles.md)                             | Separate F5 profiles with their own state and accounts                  |
 | [Remote environments](remote-environments.md)       | SSH hosts and the profile gateway                                       |
+| [Protocol compatibility](protocol-compatibility.md) | The client and server protocol window for remote environments           |
 | [Remote access](../REMOTE.md)                       | Run F5 on another machine                                               |
 | [Environment variables](environment.md)             | Every supported variable                                                |
 | [Privacy](privacy.md)                               | Outbound requests, `DO_NOT_TRACK` and local data                        |
+| [Security model](security-model.md)                 | Runtime boundaries and current limitations                              |
 
 F5 stores state under `~/.f5` (`%USERPROFILE%\.f5` on Windows). Use `F5_HOME` and `F5_STATE_DIR`
 to override it. The inherited `T3CODE_*` variables still work; see [`NOTICE.md`](../NOTICE.md).
@@ -65,6 +67,7 @@ to override it. The inherited `T3CODE_*` variables still work; see [`NOTICE.md`]
 | [Linux VM profiles](vm-profiles.md)               | VM execution design status and its feasibility gate     |
 | [Scripts](scripts.md)                             | Repository scripts, including screenshot capture        |
 | [CI quality gates](ci.md)                         | What CI checks                                          |
+| [Agent playbooks](agents/README.md)               | Runbooks agents follow for pushes, CI, stacks, releases |
 | [Flake burn-down](flake-burndown.md)              | Runbook for fixing one flaky test per scheduled run     |
 | [Prerelease dependency pins](dependency-pins.md)  | What is pinned to a prerelease and the plan to move     |
 | [Releasing F5](release.md)                        | Release process and CLI archives                        |

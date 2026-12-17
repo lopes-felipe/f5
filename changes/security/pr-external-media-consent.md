@@ -1,0 +1,1 @@
+- Ask before loading pull request images and videos from third-party hosts.

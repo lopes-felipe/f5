@@ -36,8 +36,10 @@ import {
   UI_FONT_SIZE_MIN,
   CHAT_CONTENT_WIDTH_DEFAULT,
   CHAT_CONTENT_WIDTH_OPTIONS,
+  type ChatContentWidth,
   clampFontSize,
   normalizeAppearanceSettings,
+  normalizeChatContentWidth,
   normalizeFontFamilyPreference,
 } from "./appearanceSettings";
 import { DEFAULT_THEME_ID } from "./themePalette";
@@ -173,6 +175,8 @@ type PersistedAppSettingsValue = Record<string, unknown> & {
   readonly terminalFontSize?: unknown;
   readonly themeId?: unknown;
   readonly themePaletteVersion?: unknown;
+  readonly chatContentWidth?: unknown;
+  readonly chatContentWidthAutoMigrated?: unknown;
   readonly customThemes?: unknown;
   collapseCompletedWorkLogs?: unknown;
 };
@@ -406,9 +410,10 @@ export const AppSettingsSchema = Schema.Struct({
     Schema.withConstructorDefault(() => Option.some([])),
     Schema.withDecodingDefault(() => []),
   ),
-  composerCollapseOnScroll: Schema.Boolean.pipe(
-    Schema.withConstructorDefault(() => Option.some(true)),
-    Schema.withDecodingDefault(() => true),
+  /** Settings recommendation ids the user dismissed from the General page. */
+  dismissedSettingsRecommendations: Schema.Array(Schema.String).pipe(
+    Schema.withConstructorDefault(() => Option.some([])),
+    Schema.withDecodingDefault(() => []),
   ),
   composerRichTextEnabled: Schema.Boolean.pipe(
     Schema.withConstructorDefault(() => Option.some(true)),
@@ -441,6 +446,22 @@ export const AppSettingsSchema = Schema.Struct({
     Schema.withConstructorDefault(() => Option.some(CHAT_CONTENT_WIDTH_DEFAULT)),
     Schema.withDecodingDefault(() => CHAT_CONTENT_WIDTH_DEFAULT),
   ),
+  // Wide panes put the turn outline and status cards in the space beside the column.
+  wideScreenGutters: Schema.Boolean.pipe(
+    Schema.withConstructorDefault(() => Option.some(true)),
+    Schema.withDecodingDefault(() => true),
+  ),
+  // Windows at least 2400px wide dock Plan or the latest changes when no panel is open.
+  autoDockPanels: Schema.Boolean.pipe(
+    Schema.withConstructorDefault(() => Option.some(true)),
+    Schema.withDecodingDefault(() => true),
+  ),
+  // Set once the old implicit default (Comfortable) has moved to Auto, so a
+  // later explicit Comfortable choice is kept. parsePersistedAppSettings owns it.
+  chatContentWidthAutoMigrated: Schema.Boolean.pipe(
+    Schema.withConstructorDefault(() => Option.some(true)),
+    Schema.withDecodingDefault(() => true),
+  ),
   // Browsers only: the desktop app keeps one choice for every profile (see `appIcon.ts`).
   appIcon: AppIconId.pipe(
     Schema.withConstructorDefault(() => Option.some(DEFAULT_APP_ICON_ID)),
@@ -472,13 +493,9 @@ export const AppSettingsSchema = Schema.Struct({
       Schema.withConstructorDefault(() => Option.some(DEFAULT_SNOOZE_PRESETS)),
       Schema.withDecodingDefault(() => DEFAULT_SNOOZE_PRESETS),
     ),
-  // Legacy persisted flag. The interval is the source of truth; normalizeAppSettings derives this.
   loadRemoteImagesInChat: Schema.Boolean.pipe(
     Schema.withConstructorDefault(() => Option.some(false)),
     Schema.withDecodingDefault(() => false),
-  ),
-  enableGitStatusAutoRefresh: Schema.Boolean.pipe(
-    Schema.withConstructorDefault(() => Option.some(true)),
   ),
   gitStatusAutoRefreshIntervalSeconds: GitStatusAutoRefreshIntervalSecondsSchema,
   prHubLastMergeMethods: Schema.Record(
@@ -643,9 +660,11 @@ export const AppSettingsSchema = Schema.Struct({
     Schema.withConstructorDefault(() => Option.some("essential" as const)),
     Schema.withDecodingDefault(() => "essential" as const),
   ),
-  workLogFilter: Schema.Literals(WORK_LOG_FILTER_OPTIONS).pipe(
-    Schema.withConstructorDefault(() => Option.some("all" as const)),
-    Schema.withDecodingDefault(() => "all" as const),
+  // Keep reads, searches and other tool calls of finished turns in the work log instead of
+  // only their edits, MCP calls, automation runs and answered questions.
+  keepEarlierTurnWork: Schema.Boolean.pipe(
+    Schema.withConstructorDefault(() => Option.some(false)),
+    Schema.withDecodingDefault(() => false),
   ),
   showProviderRuntimeMetadata: Schema.Boolean.pipe(
     Schema.withConstructorDefault(() => Option.some(false)),
@@ -923,7 +942,6 @@ function normalizeAppSettings(settings: AppSettings): AppSettings {
     ...settings,
     ...appearance,
     gitStatusAutoRefreshIntervalSeconds,
-    enableGitStatusAutoRefresh: gitStatusAutoRefreshIntervalSeconds > 0,
     favoriteModels: normalizeFavoriteModels(settings.favoriteModels),
     customCodexModels: normalizeCustomModelSlugs(settings.customCodexModels, "codex"),
     customClaudeModels: normalizeCustomModelSlugs(settings.customClaudeModels, "claudeAgent"),
@@ -933,6 +951,21 @@ function normalizeAppSettings(settings: AppSettings): AppSettings {
       settings.workspaceFileTreeEntryLimit,
     ),
   };
+}
+
+/**
+ * Comfortable used to be the default, so a stored Comfortable (or no value)
+ * moves to Auto exactly once. Unknown values fall back on their own instead
+ * of failing the whole decode.
+ */
+function migrateChatContentWidth(parsed: PersistedAppSettingsValue): ChatContentWidth {
+  if (
+    parsed.chatContentWidthAutoMigrated !== true &&
+    (parsed.chatContentWidth === undefined || parsed.chatContentWidth === "comfortable")
+  ) {
+    return "auto";
+  }
+  return normalizeChatContentWidth(parsed.chatContentWidth);
 }
 
 export function parsePersistedAppSettings(value: string | null): AppSettings {
@@ -979,6 +1012,8 @@ export function parsePersistedAppSettings(value: string | null): AppSettings {
           ? DEFAULT_THEME_ID
           : runtimeMetadataMigrated.themeId,
       themePaletteVersion: CURRENT_THEME_PALETTE_VERSION,
+      chatContentWidth: migrateChatContentWidth(parsed),
+      chatContentWidthAutoMigrated: true,
     };
     const collapseCompletedWorkLogs = migrateCollapseCompletedWorkLogs(runtimeMetadataMigrated);
     if (collapseCompletedWorkLogs !== undefined) {

@@ -1,0 +1,2 @@
+- Top-level pages (Home, Pull requests, Usage, Upstream, Scheduled, Worktrees, Settings) start loading when you hover or focus their entry, and the rest load quietly in the background. A slow page shows a loading skeleton instead of a frozen view.
+- Fewer pages re-render when providers report status, and Storage automation switches flip immediately.

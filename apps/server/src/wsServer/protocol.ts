@@ -1,4 +1,5 @@
 import { updateBootstrapOutcome } from "../distribution/activation";
+import { remoteEnvironmentsEnabled } from "../remoteEnvironments/enabled";
 import {
   ATTACHMENT_MAX_COUNT,
   ATTACHMENT_MAX_IMAGE_BYTES,
@@ -13,7 +14,9 @@ import {
 import { providerMaxImages, providerMaxAttachmentBytes } from "@t3tools/shared/attachmentLimits";
 import { KNOWN_PROVIDER_KINDS } from "@t3tools/contracts";
 import {
+  F5_PROTOCOL_MIN_CLIENT,
   F5_PROTOCOL_VERSION,
+  protocolsCompatible,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_DATA_URL_CHARS,
@@ -30,14 +33,27 @@ const sendLimits = {
   maxImageDataUrlChars: PROVIDER_SEND_TURN_MAX_IMAGE_DATA_URL_CHARS,
 };
 
+/**
+ * The bootstrap a server instance advertises. `remoteEnvironments` says whether that instance
+ * actually runs the service, so clients never see the capability without its routes.
+ */
+export const serverBootstrap = (options: {
+  readonly remoteEnvironments: boolean;
+}): ServerBootstrap => ({
+  ...SERVER_BOOTSTRAP,
+  capabilities: [
+    ...(options.remoteEnvironments ? ["remote-environments"] : []),
+    ...SERVER_BOOTSTRAP.capabilities.filter((capability) => capability !== "remote-environments"),
+  ],
+});
+
+/** The bootstrap of a server whose remote environments follow the flag and loaded cleanly. */
 export const SERVER_BOOTSTRAP: ServerBootstrap = {
   protocolVersion: F5_PROTOCOL_VERSION,
+  minClientProtocolVersion: F5_PROTOCOL_MIN_CLIENT,
   ...(updateBootstrapOutcome() ? { update: updateBootstrapOutcome() } : {}),
   capabilities: [
-    ...(process.env.F5_EXPERIMENTAL_REMOTE_ENVIRONMENTS === "1" &&
-    (process.platform === "darwin" || process.platform === "linux")
-      ? ["remote-environments"]
-      : []),
+    ...(remoteEnvironmentsEnabled() ? ["remote-environments"] : []),
     "image-attachments",
     "custom-model-metadata",
     "assistant-quotes",
@@ -82,4 +98,30 @@ export const UPGRADE_REQUIRED = {
   error: "upgrade-required",
   protocolVersion: F5_PROTOCOL_VERSION,
 } as const;
-export const protocolMatches = (value: unknown): boolean => value === String(F5_PROTOCOL_VERSION);
+const parseProtocol = (value: unknown): number | undefined =>
+  typeof value === "string" && /^\d{1,6}$/u.test(value) ? Number(value) : undefined;
+
+/**
+ * Admits a client. Only a managed remote runtime (`window`) accepts other protocols inside the
+ * compatibility window: the local client always runs the same build, so a mismatch there means a
+ * stale renderer that must reload. A client that sends no minimum server protocol predates the
+ * window and only works with an exactly matching server.
+ */
+export const protocolAccepted = (
+  protocol: unknown,
+  minServer: unknown,
+  options: { readonly window: boolean },
+): boolean => {
+  const client = parseProtocol(protocol);
+  if (client === undefined) return false;
+  if (minServer === undefined) return client === F5_PROTOCOL_VERSION;
+  const clientMinServer = parseProtocol(minServer);
+  if (clientMinServer === undefined) return false;
+  if (!options.window) return client === F5_PROTOCOL_VERSION;
+  return protocolsCompatible({
+    client,
+    clientMinServer,
+    server: F5_PROTOCOL_VERSION,
+    serverMinClient: F5_PROTOCOL_MIN_CLIENT,
+  });
+};

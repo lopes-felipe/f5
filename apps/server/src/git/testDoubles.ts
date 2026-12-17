@@ -44,6 +44,7 @@ export function makeFakeGitCore(overrides: Partial<GitCoreShape> = {}): {
       "commit",
       "commitPrepared",
       "pushCurrentBranch",
+      "resolvePushTarget",
       "branchExists",
       "ensureWorktree",
       "allocateWorktreePath",
@@ -170,6 +171,8 @@ export function makeFakeGitCore(overrides: Partial<GitCoreShape> = {}): {
         upstreamBranch: `origin/${fallbackBranch ?? "feature/test"}`,
         setUpstream: false,
       }),
+    resolvePushTarget: (_cwd, current) =>
+      Effect.succeed({ remoteName: "origin", branchName: current.branch }),
     readRangeContext: () =>
       Effect.succeed({ commitSummary: "abc change", diffSummary: "1 file", diffPatch: "+change" }),
     readDefaultBranch: () => Effect.succeed(null),
@@ -349,6 +352,10 @@ export function makeFakeGitCore(overrides: Partial<GitCoreShape> = {}): {
     pushCurrentBranch: (cwd, fallbackBranch) => {
       record("pushCurrentBranch", [cwd, fallbackBranch]);
       return implementations.pushCurrentBranch(cwd, fallbackBranch);
+    },
+    resolvePushTarget: (cwd, current) => {
+      record("resolvePushTarget", [cwd, current]);
+      return implementations.resolvePushTarget(cwd, current);
     },
     readRangeContext: (cwd, baseBranch) => {
       record("readRangeContext", [cwd, baseBranch]);

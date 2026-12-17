@@ -1,26 +1,28 @@
 import {
-  CLAUDE_SUBAGENT_EFFORT_OPTIONS,
-  type ClaudeSubagentEffort,
   DEFAULT_THREAD_TITLE_MODEL_BY_PROVIDER,
+  type ServerConfig,
   THREAD_TITLE_INSTRUCTIONS_MAX_CHARS,
 } from "@t3tools/contracts";
 import { useQuery } from "@tanstack/react-query";
 
 import {
-  CLAUDE_SUBAGENT_MODEL_INHERIT,
-  type ClaudeSubagentSettingsPatch,
   DEFAULT_CLAUDE_PROJECT_SETTINGS,
   getAppModelOptions,
   resolveAuxiliaryAppModelSelection,
 } from "../../../appSettings";
 import { useSettings, useUpdateSettings } from "../../../hooks/useSettings";
+import { DEFAULT_UNIFIED_WEB_SETTINGS, pickSettings } from "../../../hooks/settingsSelection";
 import { serverConfigQueryOptions } from "../../../lib/serverReactQuery";
-import { resolveClaudeSubagentModel } from "../../ChatView.logic";
-import { RUNTIME_MODE_PRESENTATION } from "../../chat/runtimeModePresentation";
-import { useSettingsRouteContext } from "../SettingsRouteContext";
-import { SettingsCard, SettingsRow } from "../SettingsCard";
+import { ClaudeSubagentControls } from "../ClaudeSubagentControls";
+import {
+  RUNTIME_MODE_LABELS,
+  THREAD_TITLE_INSTRUCTIONS_HINT,
+  THREAD_TITLE_INSTRUCTIONS_PLACEHOLDER,
+} from "../threadsSettingsShared";
+import { useClaudeSubagentSettings } from "../useClaudeSubagentSettings";
+import { SettingsAdvancedGate, SettingsCard, SettingsRow } from "../SettingsCard";
 import { SessionNotesSettings } from "../SessionNotesSettings";
-import { SnoozePresetsSettings } from "../SnoozePresetsSettings";
+import { KeepAwakeSettings } from "../KeepAwakeSettings";
 import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
@@ -31,12 +33,6 @@ import { useCommitOnBlur } from "../../../hooks/useCommitOnBlur";
 
 export { THREADS_SETTINGS_DESCRIPTORS } from "./ThreadsSettings.descriptors";
 
-export const RUNTIME_MODE_LABELS = {
-  "full-access": RUNTIME_MODE_PRESENTATION["full-access"].label,
-  "approval-required": RUNTIME_MODE_PRESENTATION["approval-required"].label,
-  "auto-accept-edits": RUNTIME_MODE_PRESENTATION["auto-accept-edits"].label,
-  auto: RUNTIME_MODE_PRESENTATION.auto.label,
-} as const;
 type RuntimeModeOption = keyof typeof RUNTIME_MODE_LABELS;
 const RUNTIME_MODE_OPTIONS = Object.keys(RUNTIME_MODE_LABELS) as RuntimeModeOption[];
 const isRuntimeModeOption = (value: unknown): value is RuntimeModeOption =>
@@ -47,28 +43,40 @@ export const THREAD_ENV_MODE_LABELS = {
   worktree: "New worktree",
 } as const;
 
-const FOLLOW_UP_BEHAVIOR_LABELS = {
-  queue: "Queue",
-  steer: "Steer the active turn",
-} as const;
-
 export function ThreadsSettings() {
   return (
     <>
       <NewThreadDefaults />
-      <SnoozePresetsSettings />
+      <KeepAwakeCard />
       <RuntimeSettings />
       <HelperSettings />
     </>
   );
 }
 
+const selectThreadsPageSettings = pickSettings([
+  "autoResumeUsageLimitedThreads",
+  "codexThreadTitleModel",
+  "customCodexModels",
+  "defaultRuntimeMode",
+  "defaultThreadEnvMode",
+  "endpointSafeCommands",
+  "keepAwakeWhileAgentsWork",
+  "resumeActiveTurnsAfterRestart",
+  "threadTitleInstructions",
+  "usageBackgroundSampling",
+]);
+
+const EMPTY_PROVIDERS: ServerConfig["providers"] = [];
+const selectProviders = (config: ServerConfig) => config.providers;
+
 function NewThreadDefaults() {
-  const { settings, defaults, updateSettings } = useSettingsRouteContext();
+  const settings = useSettings(selectThreadsPageSettings);
+  const { updateSettings } = useUpdateSettings();
+  const defaults = DEFAULT_UNIFIED_WEB_SETTINGS;
   const changed =
     settings.defaultRuntimeMode !== defaults.defaultRuntimeMode ||
-    settings.defaultThreadEnvMode !== defaults.defaultThreadEnvMode ||
-    settings.followUpBehavior !== defaults.followUpBehavior;
+    settings.defaultThreadEnvMode !== defaults.defaultThreadEnvMode;
 
   return (
     <SettingsCard
@@ -83,7 +91,6 @@ function NewThreadDefaults() {
               updateSettings({
                 defaultRuntimeMode: defaults.defaultRuntimeMode,
                 defaultThreadEnvMode: defaults.defaultThreadEnvMode,
-                followUpBehavior: defaults.followUpBehavior,
               })
             }
           >
@@ -93,6 +100,7 @@ function NewThreadDefaults() {
       }
     >
       <SettingsRow
+        settingId="threads.default-permissions"
         title="Default permissions"
         description="What agents may do without asking first."
         control={
@@ -116,6 +124,7 @@ function NewThreadDefaults() {
         }
       />
       <SettingsRow
+        settingId="threads.default-workspace"
         title="Default workspace"
         description="Whether new threads run in the project folder or in a new git worktree."
         control={
@@ -136,25 +145,35 @@ function NewThreadDefaults() {
           </Select>
         }
       />
+    </SettingsCard>
+  );
+}
+
+/**
+ * Both ways to keep the machine awake: the desktop app's mode (desktop only) and the
+ * server flag standalone servers use while agents work.
+ */
+function KeepAwakeCard() {
+  const keepAwakeWhileAgentsWork = useSettings((settings) => settings.keepAwakeWhileAgentsWork);
+  const { updateSettings: updateServerSettings } = useUpdateSettings();
+  return (
+    <SettingsCard
+      title="Keep awake"
+      description="Stop the computer from sleeping while agents work."
+    >
+      {typeof window !== "undefined" && window.desktopBridge ? <KeepAwakeSettings /> : null}
       <SettingsRow
-        title="Follow-up behavior"
-        description="What sending a message does while a turn is running."
+        settingId="threads.keep-awake"
+        title="Keep the server awake while agents work"
+        description="Keep standalone servers awake during active runs, releasing one minute after the last run ends. Desktop servers use the desktop Keep Awake controls. On Linux, this also blocks manual suspend while active."
         control={
-          <Select
-            value={settings.followUpBehavior}
-            onValueChange={(value) => {
-              if (value === "queue" || value === "steer")
-                updateSettings({ followUpBehavior: value });
-            }}
-          >
-            <SelectTrigger className="w-56" aria-label="Follow-up behavior">
-              <SelectValue>{FOLLOW_UP_BEHAVIOR_LABELS[settings.followUpBehavior]}</SelectValue>
-            </SelectTrigger>
-            <SelectPopup align="end">
-              <SelectItem value="queue">{FOLLOW_UP_BEHAVIOR_LABELS.queue}</SelectItem>
-              <SelectItem value="steer">{FOLLOW_UP_BEHAVIOR_LABELS.steer}</SelectItem>
-            </SelectPopup>
-          </Select>
+          <Switch
+            aria-label="Keep the server awake while agents work"
+            checked={keepAwakeWhileAgentsWork}
+            onCheckedChange={(value) =>
+              void updateServerSettings({ keepAwakeWhileAgentsWork: value })
+            }
+          />
         }
       />
     </SettingsCard>
@@ -162,7 +181,6 @@ function NewThreadDefaults() {
 }
 
 function RuntimeSettings() {
-  const keepAwakeWhileAgentsWork = useSettings((settings) => settings.keepAwakeWhileAgentsWork);
   const resumeActiveTurnsAfterRestart = useSettings(
     (settings) => settings.resumeActiveTurnsAfterRestart,
   );
@@ -179,19 +197,7 @@ function RuntimeSettings() {
       description="What happens to running turns when F5 restarts or a provider limit is hit."
     >
       <SettingsRow
-        title="Keep the server awake while agents work"
-        description="Keep standalone servers awake during active runs, releasing one minute after the last run ends. Desktop servers use the desktop Keep Awake controls. On Linux, this also blocks manual suspend while active."
-        control={
-          <Switch
-            aria-label="Keep the server awake while agents work"
-            checked={keepAwakeWhileAgentsWork}
-            onCheckedChange={(value) =>
-              void updateServerSettings({ keepAwakeWhileAgentsWork: value })
-            }
-          />
-        }
-      />
-      <SettingsRow
+        settingId="threads.resume-turns"
         title="Resume active turns after restart"
         description="Continue turns that were running when the app restarted."
         control={
@@ -205,6 +211,7 @@ function RuntimeSettings() {
         }
       />
       <SettingsRow
+        settingId="threads.auto-continue"
         title="Auto-continue after usage limits"
         description="When a Codex or Claude usage limit stops a thread, send continue automatically after the limit resets."
         control={
@@ -218,6 +225,7 @@ function RuntimeSettings() {
         }
       />
       <SettingsRow
+        settingId="threads.usage-sampling"
         title="Sample account limits in the background"
         description="Periodically read account limits, even with the Usage page closed, to keep quota history and forecasts. Off: limits refresh only while you view them."
         control={
@@ -246,9 +254,12 @@ function RuntimeSettings() {
 }
 
 function HelperSettings() {
-  const { settings, updateSettings } = useSettingsRouteContext();
-  const serverConfigQuery = useQuery(serverConfigQueryOptions());
-  const liveProviders = serverConfigQuery.data?.providers ?? [];
+  const settings = useSettings(selectThreadsPageSettings);
+  const { updateSettings } = useUpdateSettings();
+  const { data: liveProviders = EMPTY_PROVIDERS } = useQuery({
+    ...serverConfigQueryOptions(),
+    select: selectProviders,
+  });
   const threadTitleModelOptions = getAppModelOptions(
     "codex",
     settings.customCodexModels,
@@ -263,8 +274,11 @@ function HelperSettings() {
 
   return (
     <>
-      <SessionNotesSettings providers={liveProviders} />
+      <SettingsAdvancedGate settingId="threads.summaries">
+        <SessionNotesSettings providers={liveProviders} />
+      </SettingsAdvancedGate>
       <SettingsCard
+        settingId="threads.title-model"
         title="Thread titles"
         description="How a thread is named after its first message."
       >
@@ -293,15 +307,14 @@ function HelperSettings() {
         </label>
         <ThreadTitleInstructionsField />
       </SettingsCard>
-      <ClaudeSubagentSettings />
+      {/* Hidden as a whole: its effort row and Restore would otherwise stay without the
+          switch and model they depend on. */}
+      <SettingsAdvancedGate settingId="threads.claude-subagents">
+        <ClaudeSubagentSettings />
+      </SettingsAdvancedGate>
     </>
   );
 }
-
-export const THREAD_TITLE_INSTRUCTIONS_PLACEHOLDER =
-  "Keep titles to a few words. Lead with the main subject.";
-
-export const THREAD_TITLE_INSTRUCTIONS_HINT = `Up to ${THREAD_TITLE_INSTRUCTIONS_MAX_CHARS.toLocaleString("en-US")} characters.`;
 
 function reportThreadTitleInstructionsError(error: unknown) {
   toastManager.add({
@@ -314,7 +327,8 @@ function reportThreadTitleInstructionsError(error: unknown) {
 function ThreadTitleInstructionsField() {
   const threadTitleInstructions = useSettings((settings) => settings.threadTitleInstructions);
   const { updateSettings: updateServerSettings } = useUpdateSettings();
-  const save = (value: string) => updateServerSettings({ threadTitleInstructions: value });
+  const save = (value: string) =>
+    updateServerSettings({ threadTitleInstructions: value }, { reportErrors: false });
   const draft = useCommitOnBlur(threadTitleInstructions, save, {
     multiline: true,
     trim: true,
@@ -349,119 +363,8 @@ function ThreadTitleInstructionsField() {
   );
 }
 
-/**
- * Sub-agent controls for one layer: the global defaults, or a project's override.
- * Exported for the project-scope Threads page.
- */
-export function ClaudeSubagentControls({
-  value,
-  onChange,
-}: {
-  readonly value: typeof DEFAULT_CLAUDE_PROJECT_SETTINGS;
-  readonly onChange: (patch: ClaudeSubagentSettingsPatch) => void;
-}) {
-  const { claudeSubagentModelOptions, claudeSubagentModelLabel } = useSettingsRouteContext();
-  const effectiveModel = resolveClaudeSubagentModel(
-    value.subagentModel,
-    claudeSubagentModelOptions,
-  );
-  return (
-    <>
-      <SettingsRow
-        title="Enable Claude sub-agents"
-        description="Allow Claude to spawn helper agents for broad exploration and post-change verification."
-        control={
-          <Switch
-            checked={value.subagentsEnabled}
-            onCheckedChange={(checked) => onChange({ subagentsEnabled: checked })}
-            aria-label="Enable Claude sub-agents"
-          />
-        }
-      />
-      <SettingsRow
-        title="Claude sub-agent model"
-        description={
-          <>
-            <span className="font-mono">Inherit</span> keeps sub-agents on the thread model. Any
-            other choice overrides <span className="font-mono">CLAUDE_CODE_SUBAGENT_MODEL</span>.
-          </>
-        }
-        control={
-          <Select
-            value={effectiveModel}
-            onValueChange={(model) => (model ? onChange({ subagentModel: model }) : undefined)}
-          >
-            <SelectTrigger className="w-56" aria-label="Claude sub-agent model">
-              <SelectValue>{claudeSubagentModelLabel(value.subagentModel)}</SelectValue>
-            </SelectTrigger>
-            <SelectPopup align="end">
-              <SelectItem value={CLAUDE_SUBAGENT_MODEL_INHERIT}>Inherit from parent</SelectItem>
-              {claudeSubagentModelOptions
-                .filter((option) => option.slug !== CLAUDE_SUBAGENT_MODEL_INHERIT)
-                .map((option) => (
-                  <SelectItem key={option.slug} value={option.slug}>
-                    {option.name}
-                  </SelectItem>
-                ))}
-            </SelectPopup>
-          </Select>
-        }
-      />
-      <SettingsRow
-        title="Claude sub-agent effort"
-        description={
-          <>
-            <span className="font-mono">Default</span> lets a sub-agent on another model use that
-            model&apos;s default effort. Any other choice sets{" "}
-            <span className="font-mono">CLAUDE_CODE_SUBAGENT_EFFORT</span> at the next session
-            start.
-          </>
-        }
-        control={
-          <Select
-            value={value.subagentEffort ?? CLAUDE_SUBAGENT_EFFORT_DEFAULT}
-            onValueChange={(effort) =>
-              onChange({
-                subagentEffort:
-                  effort && effort !== CLAUDE_SUBAGENT_EFFORT_DEFAULT
-                    ? (effort as ClaudeSubagentEffort)
-                    : undefined,
-              })
-            }
-          >
-            <SelectTrigger className="w-56" aria-label="Claude sub-agent effort">
-              <SelectValue>
-                {value.subagentEffort
-                  ? CLAUDE_SUBAGENT_EFFORT_LABELS[value.subagentEffort]
-                  : "Default"}
-              </SelectValue>
-            </SelectTrigger>
-            <SelectPopup align="end">
-              <SelectItem value={CLAUDE_SUBAGENT_EFFORT_DEFAULT}>Default</SelectItem>
-              {CLAUDE_SUBAGENT_EFFORT_OPTIONS.map((effort) => (
-                <SelectItem key={effort} value={effort}>
-                  {CLAUDE_SUBAGENT_EFFORT_LABELS[effort]}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
-        }
-      />
-    </>
-  );
-}
-
-const CLAUDE_SUBAGENT_EFFORT_DEFAULT = "default";
-const CLAUDE_SUBAGENT_EFFORT_LABELS: Record<ClaudeSubagentEffort, string> = {
-  low: "Low",
-  medium: "Medium",
-  high: "High",
-  xhigh: "Extra high",
-  max: "Max",
-};
-
 function ClaudeSubagentSettings() {
-  const { claudeSubagentDefaults, updateClaudeSubagentDefaults } = useSettingsRouteContext();
+  const { claudeSubagentDefaults, updateClaudeSubagentDefaults } = useClaudeSubagentSettings();
   const changed =
     claudeSubagentDefaults.subagentsEnabled !== DEFAULT_CLAUDE_PROJECT_SETTINGS.subagentsEnabled ||
     claudeSubagentDefaults.subagentModel !== DEFAULT_CLAUDE_PROJECT_SETTINGS.subagentModel ||

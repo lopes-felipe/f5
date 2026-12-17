@@ -1,1 +1,0 @@
-- Report an invalid Antigravity credential directory on Windows so F5 can distinguish a storage problem from a missing sign-in.

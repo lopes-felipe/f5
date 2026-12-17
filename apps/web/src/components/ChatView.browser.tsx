@@ -11,6 +11,7 @@ function quotedAssistantText(prompt: string) {
     .join("\n");
 }
 import { F5_THREAD_REFERENCE_MIME, writeThreadReferenceDrag } from "../lib/threadReferenceDrag";
+import { endPanelTabDrag, readActivePanelTabDrag, startPanelTabDrag } from "../lib/panelTabDrag";
 import { promptLinkScheme } from "./promptLinks/copyPromptLink";
 import { waitForTimelineLayout } from "../test/timeline";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -61,6 +62,7 @@ import {
 } from "@t3tools/contracts";
 import { RouterProvider, createMemoryHistory } from "@tanstack/react-router";
 import { HttpResponse, http, ws } from "msw";
+import { noAuthStatusHandler } from "../test/browserAuth";
 import { setupWorker } from "msw/browser";
 import type { ReactNode } from "react";
 import type {} from "@vitest/browser-playwright"; // Types cdp() as a Playwright CDPSession.
@@ -1567,6 +1569,7 @@ function resolveWsRpc(body: WsRequestEnvelope["body"]): unknown {
 }
 
 const worker = setupWorker(
+  noAuthStatusHandler,
   wsLink.addEventListener("connection", ({ client }) => {
     client.send(
       JSON.stringify({
@@ -2086,6 +2089,8 @@ async function mountChatView(options: {
   viewport: ViewportSpec;
   snapshot: OrchestrationReadModel;
   configureFixture?: (fixture: TestFixture) => void;
+  /** Starts on the thread with this query string, e.g. `?diff=1`. */
+  initialSearch?: string;
 }): Promise<MountedChatView> {
   fixture = buildFixture(options.snapshot);
   options.configureFixture?.(fixture);
@@ -2103,7 +2108,7 @@ async function mountChatView(options: {
 
   const router = getRouter(
     createMemoryHistory({
-      initialEntries: [`/${THREAD_ID}`],
+      initialEntries: [`/${THREAD_ID}${options.initialSearch ?? ""}`],
     }),
   );
 
@@ -2445,6 +2450,16 @@ describe("ChatView timeline (full app)", () => {
           await page.getByTestId("sidebar-new-thread").click();
         } else {
           useCommandPaletteStore.getState().setOpen(true);
+          // Filter first: the list is virtualized, so a thread below the actions may not
+          // be rendered until the query narrows it.
+          const paletteInput = await vi.waitFor(() => {
+            const input = document.querySelector<HTMLInputElement>(
+              '[data-testid="command-palette"] input',
+            );
+            if (!input) throw new Error("Command palette input should render.");
+            return input;
+          });
+          await page.elementLocator(paletteInput).fill("Focus destination");
           await page.getByRole("option", { name: /Focus destination/ }).click();
         }
         await waitForURL(
@@ -2823,7 +2838,13 @@ describe("ChatView timeline (full app)", () => {
       open: false,
       openIntent: null,
     });
-    useRightPanelStore.setState({ byThreadId: {} });
+    // Earlier tests' panel choices on the shared thread ID would otherwise
+    // count as the user's and keep wide-window auto-docking off.
+    useRightPanelStore.setState({
+      byThreadId: {},
+      userActionRevisionByThreadId: {},
+      autoDockByThreadId: {},
+    });
     // Clearing localStorage does not reset the persisted store's in-memory
     // state. A terminal opened by an earlier fixture can otherwise mount and
     // take focus in an unrelated test using the same thread ID.
@@ -3385,22 +3406,18 @@ describe("ChatView timeline (full app)", () => {
       }
     });
 
-    it.each(["capability", "setting"])(
-      "keeps the legacy expanded layout when disabled by %s",
-      async (disabledBy) => {
-        if (disabledBy === "setting") persistAppSettings({ composerCollapseOnScroll: false });
-        const { mounted, form, wheel } = await composerScrollFixture();
-        try {
-          if (disabledBy === "capability") setServerBootstrap(baseServerBootstrapFixture);
-          await waitForLayout();
-          wheel();
-          await waitForLayout();
-          expect(form.dataset.composerCollapsed).toBe("false");
-        } finally {
-          await mounted.cleanup();
-        }
-      },
-    );
+    it("keeps the legacy expanded layout without the composer redesign capability", async () => {
+      const { mounted, form, wheel } = await composerScrollFixture();
+      try {
+        setServerBootstrap(baseServerBootstrapFixture);
+        await waitForLayout();
+        wheel();
+        await waitForLayout();
+        expect(form.dataset.composerCollapsed).toBe("false");
+      } finally {
+        await mounted.cleanup();
+      }
+    });
 
     it("expands a different draft after leaving a scroll-collapsed thread", async () => {
       const { mounted, form, wheel } = await composerScrollFixture();
@@ -3893,11 +3910,15 @@ describe("ChatView timeline (full app)", () => {
           ),
         ).toBe(false);
         // Clearing can remove a single character when fill's select-all lands before the editor
-        // settles its selection, so fill until the editor holds the answer.
-        await vi.waitFor(async () => {
-          await page.elementLocator(editor).fill(answer);
-          expect(editor.textContent).toBe(answer);
-        });
+        // settles its selection, so fill until the editor holds the answer. One fill can take
+        // most of the default 1 s on a loaded runner, so allow several attempts.
+        await vi.waitFor(
+          async () => {
+            await page.elementLocator(editor).fill(answer);
+            expect(editor.textContent).toBe(answer);
+          },
+          { timeout: 8_000, interval: 100 },
+        );
         await page.getByRole("button", { name: "Submit answers", exact: true }).click();
         await vi.waitFor(() =>
           expect(wsRequests).toContainEqual(
@@ -4716,11 +4737,8 @@ describe("ChatView timeline (full app)", () => {
     }
   });
 
-  it("starts each chat's work log on the persisted mode and filter", async () => {
-    persistAppSettings({
-      workLogMode: "diagnostics",
-      workLogFilter: "hooks",
-    });
+  it("starts each chat's work log on the persisted mode and every category", async () => {
+    persistAppSettings({ workLogMode: "diagnostics" });
     const baseSnapshot = createSnapshotForTargetUser({
       targetMessageId: "msg-user-hook-worklog" as MessageId,
       targetText: "hook-heavy worklog",
@@ -4779,11 +4797,74 @@ describe("ChatView timeline (full app)", () => {
       await vi.waitFor(() => {
         expect(document.body.textContent).toContain("Successful hook row");
         expect(document.body.textContent).toContain("Blocked hook row");
-        expect(document.body.textContent).not.toContain("Read file tool");
-        // The chat's own filter starts on the Settings value.
+        // Each chat's filter starts on every category; the chat can narrow its own.
         const pressed = document.querySelector('[data-slot="work-log-filter"] [data-pressed]');
-        expect(pressed?.textContent).toBe("Hooks");
+        expect(pressed?.textContent).toBe("All");
       });
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("leaves Alt+arrows to text fields and jumps between work log issues elsewhere", async () => {
+    const baseSnapshot = createSnapshotForTargetUser({
+      targetMessageId: "msg-user-issue-keys" as MessageId,
+      targetText: "issue keys",
+      fillerPairCount: 2,
+      targetPairIndex: 1,
+    });
+    const snapshot: OrchestrationReadModel = {
+      ...baseSnapshot,
+      threads: baseSnapshot.threads.map((thread) =>
+        thread.id !== THREAD_ID
+          ? thread
+          : {
+              ...thread,
+              activities: [
+                createThreadActivity({
+                  id: "activity-issue-key-failure",
+                  createdAt: isoAt(100),
+                  kind: "runtime.error",
+                  summary: "Issue key failure",
+                  tone: "error",
+                  payload: { message: "Stream closed" },
+                }),
+              ],
+            },
+      ),
+    };
+    const mounted = await mountChatView({
+      viewport: DEFAULT_VIEWPORT,
+      snapshot,
+      configureFixture: (next) => {
+        next.serverConfig = { ...next.serverConfig, keybindings: DEFAULT_RESOLVED_KEYBINDINGS };
+      },
+    });
+    const altArrowUp = (target: Element) => {
+      const event = new KeyboardEvent("keydown", {
+        key: "ArrowUp",
+        altKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      target.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+
+    try {
+      const editor = await waitForComposerEditor();
+      await vi.waitFor(() => {
+        expect(document.body.textContent).toContain("Issue key failure");
+      });
+      editor.focus();
+      // In the composer, Option+Up keeps moving the caret.
+      expect(altArrowUp(editor)).toBe(false);
+      editor.blur();
+      const timeline = await waitForElement(
+        () => document.querySelector<HTMLElement>('[data-slot="messages-scroll-container"]'),
+        "Timeline missing",
+      );
+      expect(altArrowUp(timeline)).toBe(true);
     } finally {
       await mounted.cleanup();
     }
@@ -8942,7 +9023,15 @@ describe("ChatView timeline (full app)", () => {
       await userEvent.keyboard("c");
       await expect.element(editor).toHaveTextContent(/^\/compac$/);
       await expect.element(compact).toHaveAttribute("aria-selected", "true");
-      await editor.fill("");
+      // Clearing can leave a character when fill's select-all lands before the editor settles
+      // its selection, so clear until the editor is empty.
+      await vi.waitFor(
+        async () => {
+          await editor.fill("");
+          expect(editor.element().textContent).toBe("");
+        },
+        { timeout: 8_000, interval: 100 },
+      );
       await expect.element(compact).not.toBeInTheDocument();
       await editor.fill("/compa");
       await expect.element(compact).toBeVisible();
@@ -13340,13 +13429,44 @@ describe("ChatView timeline (full app)", () => {
 
     it("does not commit the timeline or composer when the right panel toggles", async () => {
       // Keep the composer above its compact-footer breakpoint with the files
-      // panel open. Crossing that breakpoint legitimately commits a new layout.
+      // panel open. Crossing that breakpoint legitimately commits a new layout,
+      // as does the turn outline or status column moving in or out of the
+      // gutters, so those stay off here.
+      persistAppSettings({ wideScreenGutters: false });
       const { mounted } = await mountIsolatedChatView({
         viewport: { ...DEFAULT_VIEWPORT, width: 2560 },
       });
       try {
         resetRenderCommits();
         // Not the plan panel: the composer shows whether that one is open.
+        useRightPanelStore.getState().open(THREAD_ID, "files");
+        await vi.waitFor(() => expect(tabStripRenders.count).toBeGreaterThan(0));
+        await waitForRenderQuiet();
+        expect({ ...renderCommits }).toEqual(NO_COMMITS);
+
+        useRightPanelStore.getState().close(THREAD_ID);
+        await vi.waitFor(() =>
+          expect(
+            selectThreadRightPanelState(useRightPanelStore.getState().byThreadId, THREAD_ID).isOpen,
+          ).toBe(false),
+        );
+        await waitForRenderQuiet();
+        expect({ ...renderCommits }).toEqual(NO_COMMITS);
+      } finally {
+        await mounted.cleanup();
+      }
+    });
+
+    it("does not commit the timeline or composer when the right panel toggles with side space on", async () => {
+      // Wide enough that the gutters stay above both thresholds with the
+      // panel open: every animation frame re-measures them, and none of that
+      // may reach React.
+      persistAppSettings({ wideScreenGutters: true });
+      const { mounted } = await mountIsolatedChatView({
+        viewport: { ...DEFAULT_VIEWPORT, width: 3440 },
+      });
+      try {
+        resetRenderCommits();
         useRightPanelStore.getState().open(THREAD_ID, "files");
         await vi.waitFor(() => expect(tabStripRenders.count).toBeGreaterThan(0));
         await waitForRenderQuiet();
@@ -13409,6 +13529,665 @@ describe("ChatView timeline (full app)", () => {
         });
         await waitForRenderQuiet();
         expect(tabStripRenders.count).toBe(before);
+      } finally {
+        await mounted.cleanup();
+      }
+    });
+  });
+
+  describe("fluid conversation column", () => {
+    const LATEST_ASSISTANT_ID = "msg-assistant-21" as MessageId;
+    const LONG_CODE_LINE = `const fluidColumnProbe = ${JSON.stringify("x".repeat(320))};`;
+    const LONG_PARAGRAPH = Array.from(
+      { length: 40 },
+      (_, index) => `fluid column sentence ${index} keeps running text readable`,
+    ).join(" ");
+
+    function createSnapshotWithWideAssistantReply(): OrchestrationReadModel {
+      const snapshot = createSnapshotForTargetUser({
+        targetMessageId: "msg-user-fluid-column" as MessageId,
+        targetText: "fluid column",
+        tasks: [
+          {
+            id: "task-gutter-1",
+            content: "Measure the gutters",
+            activeForm: "Measuring the gutters",
+            status: "in_progress",
+          },
+          {
+            id: "task-gutter-2",
+            content: "Move the status cards",
+            activeForm: "Moving the status cards",
+            status: "pending",
+          },
+        ],
+      });
+      const markdown = [LONG_PARAGRAPH, "", "```ts", LONG_CODE_LINE, "```"].join("\n");
+      return {
+        ...snapshot,
+        threads: snapshot.threads.map((thread) =>
+          thread.id === THREAD_ID
+            ? Object.assign({}, thread, {
+                messages: thread.messages.map((message) =>
+                  message.id === LATEST_ASSISTANT_ID
+                    ? createAssistantMessage({
+                        id: LATEST_ASSISTANT_ID,
+                        text: markdown,
+                        offsetSeconds: 200,
+                      })
+                    : message,
+                ),
+              })
+            : thread,
+        ),
+      };
+    }
+
+    async function measureFluidColumn() {
+      await waitForTimelineScrollToSettle();
+      const paragraph = await waitForElement(
+        () =>
+          Array.from(document.querySelectorAll<HTMLElement>(".chat-markdown > p")).find((node) =>
+            node.textContent?.includes("fluid column sentence 0"),
+          ) ?? null,
+        "The long assistant paragraph must render.",
+      );
+      const markdown = paragraph.closest<HTMLElement>(".chat-markdown")!;
+      const codeBlock = Array.from(markdown.children).find(
+        (child) => child !== paragraph && child.textContent?.includes("fluidColumnProbe"),
+      ) as HTMLElement | undefined;
+      expect(codeBlock, "The code block must be a direct markdown child.").toBeTruthy();
+      const timelineRoot = paragraph.closest<HTMLElement>('[data-timeline-root="true"]')!;
+      const gutters = timelineRoot.parentElement!;
+      const guttersStyle = getComputedStyle(gutters);
+      const available =
+        gutters.clientWidth -
+        Number.parseFloat(guttersStyle.paddingLeft) -
+        Number.parseFloat(guttersStyle.paddingRight);
+      const pane = timelineRoot.closest<HTMLElement>("[data-chat-pane]")!;
+      return {
+        paneWidth: pane.getBoundingClientRect().width,
+        available,
+        column: timelineRoot.getBoundingClientRect().width,
+        paragraph: paragraph.getBoundingClientRect().width,
+        code: codeBlock!.getBoundingClientRect().width,
+        markdown: markdown.getBoundingClientRect().width,
+      };
+    }
+
+    it("grows with the pane on wide windows while prose keeps a readable measure", async () => {
+      const mounted = await mountChatView({
+        viewport: { name: "ultrawide", width: 3_440, height: 1_200 },
+        snapshot: createSnapshotWithWideAssistantReply(),
+      });
+      try {
+        await vi.waitFor(
+          async () => {
+            const sizes = await measureFluidColumn();
+            const expected = Math.min(
+              sizes.available,
+              Math.max(56 * 16, Math.min(sizes.paneWidth * 0.82, 100 * 16)),
+            );
+            expect(Math.abs(sizes.column - expected)).toBeLessThanOrEqual(1);
+            expect(sizes.column).toBeGreaterThan(56 * 16);
+            // 60 × the 14px chat font: the paragraph stops at the prose measure...
+            expect(sizes.paragraph).toBeLessThanOrEqual(14 * 60 + 0.5);
+            // ...while the code block keeps the full markdown width.
+            expect(Math.abs(sizes.code - sizes.markdown)).toBeLessThanOrEqual(1);
+            expect(sizes.code).toBeGreaterThan(sizes.paragraph + 100);
+          },
+          { timeout: 8_000, interval: 50 },
+        );
+      } finally {
+        await mounted.cleanup();
+      }
+    });
+
+    it("keeps the comfortable column on laptop-width windows", async () => {
+      const mounted = await mountChatView({
+        viewport: { name: "laptop", width: 1_280, height: 900 },
+        snapshot: createSnapshotWithWideAssistantReply(),
+      });
+      try {
+        await vi.waitFor(
+          async () => {
+            const sizes = await measureFluidColumn();
+            expect(sizes.column).toBeLessThanOrEqual(56 * 16 + 0.5);
+            expect(sizes.paragraph).toBeLessThanOrEqual(14 * 60 + 0.5);
+            expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(1_280);
+          },
+          { timeout: 8_000, interval: 50 },
+        );
+        // Narrow gutters keep the tick rails and the status cards where they were.
+        expect(document.querySelector('[data-testid="timeline-turn-outline"]')).toBeNull();
+        expect(document.querySelector('[data-testid="chat-right-gutter"]')).toBeNull();
+      } finally {
+        await mounted.cleanup();
+      }
+    });
+
+    it("uses wide gutters for the turn outline and the status column", async () => {
+      persistAppSettings({ compactChatLayout: false });
+      const mounted = await mountChatView({
+        viewport: { name: "ultrawide", width: 3_440, height: 1_200 },
+        snapshot: createSnapshotWithWideAssistantReply(),
+      });
+      try {
+        await waitForTimelineScrollToSettle();
+        const outline = await waitForElement(
+          () => document.querySelector<HTMLElement>('[data-testid="timeline-turn-outline"]'),
+          "The turn outline must replace the left tick rail on a wide pane.",
+        );
+        expect(document.querySelector('[data-testid="timeline-assistant-rail"]')).toBeNull();
+        // It lists the same prompts as the right rail, which steps aside too.
+        expect(document.querySelector('[data-testid="timeline-turn-rail"]')).toBeNull();
+        const rows = Array.from(outline.querySelectorAll<HTMLElement>("[data-turn-outline-row]"));
+        expect(rows.length).toBe(22);
+
+        // One Tab stop for the whole list; arrows and Home/End move within it.
+        const tabStops = () =>
+          Array.from(
+            outline.querySelectorAll<HTMLElement>('[data-turn-outline-cell][tabindex="0"]'),
+          );
+        expect(tabStops()).toHaveLength(1);
+        const pressKey = (key: string) =>
+          document.activeElement?.dispatchEvent(
+            new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+          );
+        tabStops()[0]!.focus();
+        pressKey("Home");
+        expect(document.activeElement).toBe(rows[0]);
+        pressKey("ArrowDown");
+        expect(document.activeElement).toBe(rows[1]);
+        pressKey("End");
+        expect(document.activeElement).toBe(rows.at(-1));
+        expect(tabStops()).toEqual([rows.at(-1)]);
+        (document.activeElement as HTMLElement | null)?.blur();
+        const outlineRight = outline.getBoundingClientRect().right;
+        const columnLeft = document
+          .querySelector<HTMLElement>('[data-timeline-root="true"]')!
+          .getBoundingClientRect().left;
+        expect(outlineRight).toBeLessThan(columnLeft);
+
+        // The task list moves from the composer drawer to the right gutter.
+        const gutter = await waitForElement(
+          () => document.querySelector<HTMLElement>('[data-testid="chat-right-gutter"]'),
+          "The status column must render in the right gutter.",
+        );
+        expect(gutter.querySelector('[data-testid="tasks-gutter-card"]')?.textContent).toContain(
+          "Measure the gutters",
+        );
+        expect(document.querySelector("[data-composer-task-drawer]")).toBeNull();
+        const columnRight = document
+          .querySelector<HTMLElement>('[data-timeline-root="true"]')!
+          .getBoundingClientRect().right;
+        expect(gutter.getBoundingClientRect().left).toBeGreaterThan(columnRight);
+        // The gutter card keeps the drawer's collapse control.
+        const tasksToggle = gutter.querySelector<HTMLElement>(
+          '[data-testid="tasks-gutter-card"] button[aria-expanded]',
+        )!;
+        const expanded = tasksToggle.getAttribute("aria-expanded");
+        tasksToggle.click();
+        await vi.waitFor(() =>
+          expect(tasksToggle.getAttribute("aria-expanded")).not.toBe(expanded),
+        );
+
+        // Clicking an early turn navigates there and marks it current.
+        const first = rows[0]!;
+        expect(first.textContent).toContain("filler user message 0");
+        await page.elementLocator(first).click();
+        await vi.waitFor(() => expect(first.getAttribute("aria-current")).toBe("true"), {
+          timeout: 8_000,
+          interval: 50,
+        });
+
+        // Away from the end, Jump to latest sits at the bottom of the gutter,
+        // above the composer, not over the transcript.
+        const jump = await waitForElement(
+          () =>
+            document
+              .querySelector<HTMLElement>('[data-slot="jump-to-latest-surface"]')
+              ?.closest<HTMLElement>("[data-placement]") ?? null,
+          "Jump to latest must show after jumping to an early turn.",
+        );
+        expect(jump.dataset.placement).toBe("gutter");
+        expect(jump.getBoundingClientRect().left).toBeGreaterThan(columnRight);
+        expect(jump.getBoundingClientRect().top).toBeGreaterThan(
+          gutter.getBoundingClientRect().bottom,
+        );
+      } finally {
+        await mounted.cleanup();
+      }
+    });
+
+    it("docks Plan on wide windows until the user closes it", async () => {
+      const panel = () =>
+        selectThreadRightPanelState(useRightPanelStore.getState().byThreadId, THREAD_ID);
+      const mounted = await mountChatView({
+        viewport: { name: "ultrawide", width: 3_440, height: 1_200 },
+        snapshot: createPlanFollowUpSnapshot(),
+      });
+      try {
+        await vi.waitFor(
+          () => {
+            expect(panel().isOpen).toBe(true);
+            expect(panel().activeSurfaceId).toBe("plan");
+          },
+          { timeout: 8_000, interval: 50 },
+        );
+        // Auto-docking is not a user choice...
+        expect(useRightPanelStore.getState().userActionRevisionByThreadId[THREAD_ID] ?? 0).toBe(0);
+        // ...but closing it with the tab's own control is, and the dock never
+        // comes back for this thread.
+        const closePlan = await waitForElement(
+          () => document.querySelector<HTMLElement>('[aria-label="Close Plan"]'),
+          "The docked Plan tab must have a close control.",
+        );
+        await page.elementLocator(closePlan).click();
+        await vi.waitFor(() => expect(panel().isOpen).toBe(false));
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(panel().isOpen).toBe(false);
+        expect(panel().surfaces.some((surface) => surface.id === "plan")).toBe(false);
+      } finally {
+        await mounted.cleanup();
+      }
+    });
+
+    function createLatestTurnDiffSnapshot(): OrchestrationReadModel {
+      const snapshot = createSnapshotForTargetUser({
+        targetMessageId: "msg-user-auto-dock-diff" as MessageId,
+        targetText: "auto dock diff",
+      });
+      const earlierTurnId = TurnId.makeUnsafe("turn-auto-dock-earlier");
+      const latestTurnId = TurnId.makeUnsafe("turn-auto-dock-latest");
+      const checkpoint = (turnId: TurnId, count: number, path: string) => ({
+        turnId,
+        checkpointTurnCount: count,
+        checkpointRef:
+          `checkpoint-auto-dock-${count}` as OrchestrationReadModel["threads"][number]["checkpoints"][number]["checkpointRef"],
+        status: "ready" as const,
+        files: [{ path, kind: "modified" as const, additions: 3, deletions: 1 }],
+        assistantMessageId: null,
+        completedAt: isoAt(900 + count),
+      });
+      return {
+        ...snapshot,
+        threads: snapshot.threads.map((thread) =>
+          thread.id === THREAD_ID
+            ? Object.assign({}, thread, {
+                latestTurn: {
+                  turnId: latestTurnId,
+                  state: "completed" as const,
+                  requestedAt: isoAt(1_000),
+                  startedAt: isoAt(1_001),
+                  completedAt: isoAt(1_002),
+                  assistantMessageId: null,
+                },
+                session: thread.session
+                  ? Object.assign({}, thread.session, {
+                      status: "ready" as const,
+                      activeTurnId: null,
+                      updatedAt: isoAt(1_010),
+                    })
+                  : null,
+                checkpoints: [
+                  checkpoint(earlierTurnId, 1, "src/earlier.ts"),
+                  checkpoint(latestTurnId, 2, "src/latest.ts"),
+                ],
+              })
+            : thread,
+        ),
+      };
+    }
+
+    it("docks the latest turn's changes through the URL, so the route keeps them", async () => {
+      persistAppSettings({ proactivePanelsEnabled: false });
+      const panel = () =>
+        selectThreadRightPanelState(useRightPanelStore.getState().byThreadId, THREAD_ID);
+      const mounted = await mountChatView({
+        viewport: { name: "ultrawide", width: 3_440, height: 1_200 },
+        snapshot: createLatestTurnDiffSnapshot(),
+      });
+      try {
+        await vi.waitFor(
+          () => {
+            expect(panel()).toMatchObject({ isOpen: true, activeSurfaceId: "diff" });
+            const search = mounted.router.state.location.search as Record<string, unknown>;
+            expect(search.diff).toBe("1");
+            // The latest turn's own changes, not the whole conversation's.
+            expect(search.diffTurnId).toBe("turn-auto-dock-latest");
+          },
+          { timeout: 8_000, interval: 50 },
+        );
+        // Route reconciliation leaves it open, and nothing counts as the user's.
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        expect(panel()).toMatchObject({ isOpen: true, activeSurfaceId: "diff" });
+        expect(useRightPanelStore.getState().userActionRevisionByThreadId[THREAD_ID] ?? 0).toBe(0);
+
+        // Shrinking undocks it and drops the Diff from the URL.
+        await mounted.setViewport({ name: "laptop", width: 2_000, height: 1_000 });
+        await vi.waitFor(() => {
+          expect(panel().isOpen).toBe(false);
+          const search = mounted.router.state.location.search as Record<string, unknown>;
+          expect(search.diff).toBeUndefined();
+        });
+      } finally {
+        await mounted.cleanup();
+      }
+    });
+
+    it("keeps an untouched dock through the hysteresis band and closes it below, or in the sheet", async () => {
+      const panel = () =>
+        selectThreadRightPanelState(useRightPanelStore.getState().byThreadId, THREAD_ID);
+      const mounted = await mountChatView({
+        viewport: { name: "ultrawide", width: 3_440, height: 1_200 },
+        snapshot: createPlanFollowUpSnapshot(),
+      });
+      try {
+        await vi.waitFor(() => expect(panel().activeSurfaceId).toBe("plan"), {
+          timeout: 8_000,
+          interval: 50,
+        });
+        await mounted.setViewport({ name: "band", width: 2_300, height: 1_200 });
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(panel().isOpen).toBe(true);
+        // Straight into the sheet layout: closed, never shown as a modal.
+        await mounted.setViewport({ name: "narrow", width: 1_100, height: 900 });
+        await vi.waitFor(() => expect(panel().isOpen).toBe(false));
+        expect(useRightPanelStore.getState().userActionRevisionByThreadId[THREAD_ID] ?? 0).toBe(0);
+      } finally {
+        await mounted.cleanup();
+      }
+    });
+
+    it("leaves a dock the user has changed open when the window shrinks", async () => {
+      const panel = () =>
+        selectThreadRightPanelState(useRightPanelStore.getState().byThreadId, THREAD_ID);
+      const mounted = await mountChatView({
+        viewport: { name: "ultrawide", width: 3_440, height: 1_200 },
+        snapshot: createPlanFollowUpSnapshot(),
+      });
+      try {
+        await vi.waitFor(() => expect(panel().activeSurfaceId).toBe("plan"), {
+          timeout: 8_000,
+          interval: 50,
+        });
+        useRightPanelStore.getState().open(THREAD_ID, "files");
+        await mounted.setViewport({ name: "laptop", width: 2_000, height: 1_000 });
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(panel()).toMatchObject({ isOpen: true, activeSurfaceId: "files" });
+      } finally {
+        await mounted.cleanup();
+      }
+    });
+
+    it("does not add Plan beside a deep-linked panel, or with the setting off", async () => {
+      const panel = () =>
+        selectThreadRightPanelState(useRightPanelStore.getState().byThreadId, THREAD_ID);
+      const deepLinked = await mountChatView({
+        viewport: { name: "ultrawide", width: 3_440, height: 1_200 },
+        snapshot: createPlanFollowUpSnapshot(),
+        initialSearch: "?fileViewPath=README.md",
+      });
+      try {
+        await vi.waitFor(() => expect(panel().activeSurfaceId).toMatch(/^file:/), {
+          timeout: 8_000,
+          interval: 50,
+        });
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(panel().surfaces.some((surface) => surface.id === "plan")).toBe(false);
+      } finally {
+        await deepLinked.cleanup();
+      }
+
+      useRightPanelStore.setState({
+        byThreadId: {},
+        userActionRevisionByThreadId: {},
+        autoDockByThreadId: {},
+      });
+      persistAppSettings({ autoDockPanels: false });
+      const off = await mountChatView({
+        viewport: { name: "ultrawide", width: 3_440, height: 1_200 },
+        snapshot: createPlanFollowUpSnapshot(),
+      });
+      try {
+        await waitForTimelineScrollToSettle();
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(panel().isOpen).toBe(false);
+      } finally {
+        await off.cleanup();
+      }
+    });
+
+    it("does not dock a panel on windows narrower than 2400px", async () => {
+      const mounted = await mountChatView({
+        viewport: { name: "mbp", width: 1_728, height: 1_000 },
+        snapshot: createPlanFollowUpSnapshot(),
+      });
+      try {
+        await waitForTimelineScrollToSettle();
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(
+          selectThreadRightPanelState(useRightPanelStore.getState().byThreadId, THREAD_ID).isOpen,
+        ).toBe(false);
+      } finally {
+        await mounted.cleanup();
+      }
+    });
+
+    describe("split thread view", () => {
+      const OTHER_ID = ThreadId.makeUnsafe("thread-split-other");
+      const OTHER_TITLE = "Other conversation";
+
+      function createSplitSnapshot(): OrchestrationReadModel {
+        const snapshot = createSnapshotForTargetUser({
+          targetMessageId: MessageId.makeUnsafe("split-main-message"),
+          targetText: "Main conversation",
+        });
+        const source = snapshot.threads[0]!;
+        const other = {
+          ...source,
+          id: OTHER_ID,
+          title: OTHER_TITLE,
+          messages: [],
+          activities: [],
+          session: null,
+          latestTurn: null,
+        };
+        return { ...snapshot, threads: [...snapshot.threads, other] };
+      }
+
+      const mainTranscript = () =>
+        document.querySelector<HTMLElement>(
+          `[data-chat-view-thread-id="${THREAD_ID}"] [data-composer-dock-host]`,
+        );
+
+      function dispatchDrag(
+        type: "dragover" | "drop",
+        target: HTMLElement,
+        dataTransfer: DataTransfer,
+        horizontalFraction: number,
+      ): DragEvent {
+        const rect = target.getBoundingClientRect();
+        const event = new DragEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          dataTransfer,
+          clientX: rect.left + rect.width * horizontalFraction,
+          clientY: rect.top + rect.height / 3,
+        });
+        // Dispatch on a timeline descendant, as the pointer would be.
+        const inner =
+          target.querySelector<HTMLElement>('[data-slot="messages-scroll-container"]') ?? target;
+        inner.dispatchEvent(event);
+        return event;
+      }
+
+      it("opens a thread beside at half the width and swaps when its tab is dragged back", async () => {
+        const mounted = await mountChatView({
+          viewport: { name: "desktop-wide", width: 1_920, height: 1_000 },
+          snapshot: createSplitSnapshot(),
+        });
+        try {
+          await waitForTimelineScrollToSettle();
+          useRightPanelStore.getState().openThreadBeside(THREAD_ID, OTHER_ID, OTHER_TITLE);
+          await waitForElement(
+            () => document.querySelector<HTMLElement>(`[data-chat-view-thread-id="${OTHER_ID}"]`),
+            "The other thread must render as an embedded conversation.",
+          );
+          await vi.waitFor(
+            () => {
+              const panel = document.querySelector<HTMLElement>('[data-right-panel-split="true"]');
+              expect(panel, "The inline panel must be in split mode.").toBeTruthy();
+              const inset = panel!.previousElementSibling as HTMLElement;
+              const panelWidth = panel!.getBoundingClientRect().width;
+              const insetWidth = inset.getBoundingClientRect().width;
+              expect(Math.abs(panelWidth - insetWidth)).toBeLessThanOrEqual(2);
+            },
+            { timeout: 8_000, interval: 50 },
+          );
+
+          // The tab follows a rename of the thread it shows.
+          useStore.setState((state) => ({
+            threads: state.threads.map((thread) =>
+              thread.id === OTHER_ID ? { ...thread, title: "Renamed conversation" } : thread,
+            ),
+          }));
+          await vi.waitFor(() =>
+            expect(
+              document.querySelector('[aria-label="Close Renamed conversation"]'),
+            ).toBeTruthy(),
+          );
+
+          // Drag the thread's tab back onto the main transcript: "Make main".
+          const transfer = new DataTransfer();
+          startPanelTabDrag(transfer, `thread:${OTHER_ID}`);
+          const transcript = mainTranscript()!;
+          // Near the panel (a tab reorder overshooting): offered, not droppable.
+          expect(dispatchDrag("dragover", transcript, transfer, 0.8).defaultPrevented).toBe(false);
+          const makeMain = await waitForElement(
+            () =>
+              document.querySelector<HTMLElement>('[data-testid="thread-split-drop-make-main"]'),
+            "Dragging a thread tab over the main transcript must offer Make main.",
+          );
+          expect(makeMain.dataset.dropSide).toBe("right");
+          const over = dispatchDrag("dragover", transcript, transfer, 0.2);
+          expect(over.defaultPrevented).toBe(true);
+          dispatchDrag("drop", transcript, transfer, 0.2);
+          // The drop ends the drag session itself: the tab unmounts on the swap.
+          expect(readActivePanelTabDrag()).toBeNull();
+          await vi.waitFor(
+            () => expect(mounted.router.state.location.pathname).toBe(`/${OTHER_ID}`),
+            { timeout: 8_000, interval: 50 },
+          );
+          const swapped = selectThreadRightPanelState(
+            useRightPanelStore.getState().byThreadId,
+            OTHER_ID,
+          );
+          expect(swapped.activeSurfaceId).toBe(`thread:${THREAD_ID}`);
+        } finally {
+          endPanelTabDrag();
+          useRightPanelStore.setState({
+            byThreadId: {},
+            userActionRevisionByThreadId: {},
+            autoDockByThreadId: {},
+          });
+          await mounted.cleanup();
+        }
+      });
+
+      it("opens a sidebar thread dragged onto the transcript's right half", async () => {
+        const mounted = await mountChatView({
+          viewport: { name: "desktop-wide", width: 1_920, height: 1_000 },
+          snapshot: createSplitSnapshot(),
+        });
+        const panel = () =>
+          selectThreadRightPanelState(useRightPanelStore.getState().byThreadId, THREAD_ID);
+        try {
+          await waitForTimelineScrollToSettle();
+          const transcript = mainTranscript()!;
+          const transfer = new DataTransfer();
+          expect(
+            writeThreadReferenceDrag(transfer, [{ threadId: OTHER_ID, title: OTHER_TITLE }]),
+          ).toBe(true);
+
+          // Left half: a hint, and the drop is not accepted.
+          const left = dispatchDrag("dragover", transcript, transfer, 0.2);
+          expect(left.defaultPrevented).toBe(false);
+          const zone = await waitForElement(
+            () => document.querySelector<HTMLElement>('[data-testid="thread-split-drop-zone"]'),
+            "Dragging a thread over the transcript must show the split zone.",
+          );
+          expect(zone.dataset.dropSide).toBe("left");
+          dispatchDrag("drop", transcript, transfer, 0.2);
+          expect(panel().isOpen).toBe(false);
+
+          // The composer keeps claiming the drag as a reference: no split there.
+          const editor = document.querySelector<HTMLElement>(
+            `[data-chat-view-thread-id="${THREAD_ID}"] [data-testid="composer-editor"]`,
+          )!;
+          const editorRect = editor.getBoundingClientRect();
+          for (const type of ["dragover", "drop"] as const) {
+            editor.dispatchEvent(
+              new DragEvent(type, {
+                bubbles: true,
+                cancelable: true,
+                dataTransfer: transfer,
+                clientX: editorRect.right - 8,
+                clientY: editorRect.top + editorRect.height / 2,
+              }),
+            );
+          }
+          await new Promise((resolve) => setTimeout(resolve, 250));
+          expect(panel().isOpen).toBe(false);
+          expect(document.querySelector('[data-testid="thread-split-drop-zone"]')).toBeNull();
+
+          // Right half: the drop opens the thread beside.
+          const right = dispatchDrag("dragover", transcript, transfer, 0.8);
+          expect(right.defaultPrevented).toBe(true);
+          await vi.waitFor(() =>
+            expect(
+              document.querySelector<HTMLElement>('[data-testid="thread-split-drop-zone"]')?.dataset
+                .dropSide,
+            ).toBe("right"),
+          );
+          dispatchDrag("drop", transcript, transfer, 0.8);
+          await vi.waitFor(() => {
+            expect(panel().isOpen).toBe(true);
+            expect(panel().activeSurfaceId).toBe(`thread:${OTHER_ID}`);
+          });
+          expect(document.querySelector('[data-testid="thread-split-drop-zone"]')).toBeNull();
+
+          // The main thread itself never splits.
+          const self = new DataTransfer();
+          writeThreadReferenceDrag(self, [{ threadId: THREAD_ID, title: "Main" }]);
+          expect(dispatchDrag("dragover", transcript, self, 0.8).defaultPrevented).toBe(false);
+        } finally {
+          window.dispatchEvent(new DragEvent("dragend"));
+          useRightPanelStore.setState({
+            byThreadId: {},
+            userActionRevisionByThreadId: {},
+            autoDockByThreadId: {},
+          });
+          await mounted.cleanup();
+        }
+      });
+    });
+
+    it("keeps the status cards inline when the side space setting is off", async () => {
+      persistAppSettings({ compactChatLayout: false, wideScreenGutters: false });
+      const mounted = await mountChatView({
+        viewport: { name: "ultrawide", width: 3_440, height: 1_200 },
+        snapshot: createSnapshotWithWideAssistantReply(),
+      });
+      try {
+        await waitForTimelineScrollToSettle();
+        await waitForElement(
+          () => document.querySelector<HTMLElement>("[data-composer-task-drawer]"),
+          "The task drawer must stay attached to the composer.",
+        );
+        expect(document.querySelector('[data-testid="timeline-turn-outline"]')).toBeNull();
+        expect(document.querySelector('[data-testid="chat-right-gutter"]')).toBeNull();
       } finally {
         await mounted.cleanup();
       }

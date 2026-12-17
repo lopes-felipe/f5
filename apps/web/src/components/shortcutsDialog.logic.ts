@@ -96,6 +96,8 @@ const SHORTCUT_SECTION_DEFINITIONS: ReadonlyArray<{
       "chat.pageDown",
       "chat.scrollToBottom",
       "chat.find",
+      "timeline.nextIssue",
+      "timeline.previousIssue",
     ],
   },
   {

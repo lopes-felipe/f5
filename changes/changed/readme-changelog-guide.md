@@ -1,1 +1,0 @@
-- The README now links directly to the changelog fragment guide.

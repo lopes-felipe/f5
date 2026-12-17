@@ -175,6 +175,41 @@ export function serverConfigQueryOptions(environmentId?: string) {
   });
 }
 
+// Selectors for `useQuery({ ...serverConfigQueryOptions(), select })`. Provider status
+// pushes rewrite the whole config entry, so reading only the fields a component uses
+// keeps it from re-rendering on unrelated updates.
+const EMPTY_PROVIDERS: ServerConfig["providers"] = [];
+
+export function selectServerProviders(config: ServerConfig): ServerConfig["providers"] {
+  return config.providers ?? EMPTY_PROVIDERS;
+}
+
+/** Providers and settings: what model pickers and composer dispatch read. */
+export function selectServerProvidersAndSettings(
+  config: ServerConfig,
+): Pick<ServerConfig, "providers" | "settings"> {
+  return { providers: config.providers, settings: config.settings };
+}
+
+/** What file views read: the editors to open in and the keybindings. */
+export function selectEditorsAndKeybindings(
+  config: ServerConfig,
+): Pick<ServerConfig, "availableEditors" | "keybindings"> {
+  return { availableEditors: config.availableEditors, keybindings: config.keybindings };
+}
+
+export function selectServerConfigSettings(config: ServerConfig): ServerConfig["settings"] {
+  return config.settings;
+}
+
+export function selectServerDiagnostics(config: ServerConfig): ServerConfig["diagnostics"] {
+  return config.diagnostics;
+}
+
+export function selectServerKeybindings(config: ServerConfig): ServerConfig["keybindings"] {
+  return config.keybindings;
+}
+
 export function validateHarnessesMutationOptions() {
   return mutationOptions({
     mutationKey: ["server", "validateHarnesses"] as const,

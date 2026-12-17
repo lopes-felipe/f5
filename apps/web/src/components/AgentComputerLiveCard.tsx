@@ -1,7 +1,7 @@
 import { useShallow } from "zustand/react/shallow";
 import { useNavigate } from "@tanstack/react-router";
 import { AGENT_ACTIVITY_WINDOW_MS, isAgentActivityRecent } from "../agentActivityWindow";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ComputerAccessPush, ComputerGrant, ThreadId } from "@t3tools/contracts";
 import {
   CheckIcon,
@@ -19,17 +19,22 @@ import {
   isAgentComputerActive,
   EMPTY_COMPUTER_REQUESTS,
 } from "../agentComputerActivityStore";
+import { useKeyedUiState } from "../lib/keyedUiState";
 import { cn } from "../lib/utils";
 import { readNativeApi } from "../nativeApi";
 import { useStore } from "../store";
 import {
   canReleaseChrome,
   cardActivity,
+  CHROME_IN_USE_ANNOUNCEMENT,
+  CHROME_PHASE_LABEL,
+  CHROME_PHASE_TONE,
+  chromePhase,
   computerBackendLabel,
   computerGrantLabel,
   computerStatusTone,
   describeComputerAction,
-  isIdleChromeReservation,
+  isChromeOnlyHolder,
   COMPUTER_STATUS_TONE_CLASS,
 } from "./AgentComputerLiveCard.logic";
 import { Badge } from "./ui/badge";
@@ -53,7 +58,18 @@ const KIND_LABEL: Record<AccessRequest["kind"], string> = {
   "foreground-takeover": "Foreground takeover",
 };
 
-export function AgentComputerLiveCard({ threadId }: { threadId: ThreadId }) {
+export function AgentComputerLiveCard({
+  threadId,
+  placement = "inline",
+}: {
+  threadId: ThreadId;
+  /** `gutter` stacks the card for the narrow column beside a wide conversation. */
+  placement?: "inline" | "gutter";
+}) {
+  const gutter = placement === "gutter";
+  const placementClassName = gutter
+    ? "flex w-full flex-wrap"
+    : "mx-auto mt-2 flex w-full max-w-(--chat-content-max-width)";
   const activity = useAgentComputerActivityStore((state) => state.activity[threadId]);
   const capture = useAgentComputerActivityStore((state) => state.lastCapture[threadId]);
   const grants = useAgentComputerActivityStore((state) => state.grants[threadId] ?? EMPTY_GRANTS);
@@ -101,8 +117,10 @@ export function AgentComputerLiveCard({ threadId }: { threadId: ThreadId }) {
   const lastLeaseAt = useAgentComputerActivityStore((state) => state.lastLeaseAt[threadId]);
   const navigate = useNavigate();
   const [now, setNow] = useState(Date.now());
-  const [error, setError] = useState("");
-  const [releasing, setReleasing] = useState(false);
+  // Outlive a remount: the card moves between the inline slot and the wide-window
+  // gutter, and a pending Release must stay single-flight across that move.
+  const [error, setError] = useKeyedUiState(`computer-card:error:${threadId}`, "");
+  const [releasing, setReleasing] = useKeyedUiState(`computer-card:releasing:${threadId}`, false);
   // The store keeps the last action forever and Chrome calls record none, so a finished
   // action only counts while it is recent: an old refusal or failure must not stick.
   const recentActivity =
@@ -122,21 +140,29 @@ export function AgentComputerLiveCard({ threadId }: { threadId: ThreadId }) {
     turnRunning,
     lingering: chromeLinger,
   });
-  const idleChrome = isIdleChromeReservation({
+  const chromeOnly = isChromeOnlyHolder({
     holder: execution,
-    turnRunning,
-    lingering: chromeLinger,
     pendingTakeover,
     recentActivityStatus: recentActivity?.status,
     paused,
     stopUnconfirmed,
     grantCount: grants.length,
   });
-  // A message belongs to the layout that showed it: a Release refusal must not carry over
-  // into the full card, nor a full-card error into the strip.
+  // At rest Release can free Chrome; otherwise the agent may call it at any moment, so the
+  // strip keeps Pause and Stop.
+  const chromeStripPhase =
+    chromeOnly && !releasable ? chromePhase(execution, chromeLinger) : undefined;
+  // A message belongs to the controls that showed it: a Release refusal must not carry over
+  // into the full card or the strip's Pause and Stop, nor a Stop error onto Release.
+  // Only on a real layout change: moving into or out of the gutter remounts the
+  // card, and that must not clear the message it was showing.
+  const layout = chromeOnly ? (chromeStripPhase ? "strip-controls" : "strip-release") : "card";
+  const lastLayoutRef = useRef(layout);
   useEffect(() => {
+    if (lastLayoutRef.current === layout) return;
+    lastLayoutRef.current = layout;
     setError("");
-  }, [idleChrome]);
+  }, [layout, setError]);
   useEffect(() => {
     setNow(Date.now());
   }, [activity, lastLeaseAt, held]);
@@ -192,8 +218,12 @@ export function AgentComputerLiveCard({ threadId }: { threadId: ThreadId }) {
     if (!latest && !actions?.length) return null;
     return (
       <div
-        className="mx-auto mt-2 flex w-full max-w-3xl items-center gap-2 rounded-lg border border-border bg-card px-3 py-1 text-muted-foreground text-xs shadow-xs"
+        className={cn(
+          placementClassName,
+          "items-center gap-2 rounded-lg border border-border bg-card px-3 py-1 text-muted-foreground text-xs shadow-xs",
+        )}
         data-testid="computer-access-summary"
+        data-placement={placement}
       >
         <MonitorIcon className="size-3.5 shrink-0" />
         <span className="min-w-0 flex-1 truncate" aria-live="polite">
@@ -206,20 +236,72 @@ export function AgentComputerLiveCard({ threadId }: { threadId: ThreadId }) {
     );
   }
   const shown = cardActivity(activity, chrome);
-  if (idleChrome) {
+  if (chromeOnly) {
+    // Stop is quiet: Chrome never takes the mouse or keyboard.
+    const phase = chromeStripPhase;
     return (
       <div
-        className="mx-auto mt-2 flex w-full max-w-3xl flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-1 text-muted-foreground text-xs shadow-xs"
-        data-testid="computer-idle-strip"
+        className={cn(
+          placementClassName,
+          "flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-1 text-muted-foreground text-xs shadow-xs",
+        )}
+        data-testid="computer-chrome-strip"
+        data-chrome-phase={phase ?? "idle"}
+        data-placement={placement}
       >
         <MonitorIcon className="size-3.5 shrink-0" />
-        <span className="flex min-w-0 flex-1 items-center gap-1.5 truncate" aria-live="polite">
-          <span className={cn("size-1.5 shrink-0 rounded-full", COMPUTER_STATUS_TONE_CLASS.ok)} />
-          Chrome idle
+        <span className="flex min-w-0 flex-1 items-center gap-1.5">
+          <span
+            aria-hidden
+            className={cn(
+              "size-1.5 shrink-0 rounded-full motion-reduce:animate-none",
+              COMPUTER_STATUS_TONE_CLASS[phase ? CHROME_PHASE_TONE[phase] : "ok"],
+            )}
+          />
+          {/* Read on demand, the label gives the accurate phase, as the header chip's name
+              does. Only the announcement is phase-neutral across calls, so assistive tech
+              isn't told "using" then "ready" every few seconds. */}
+          <span className={cn("truncate", phase === "live" && "text-foreground")}>
+            {phase ? CHROME_PHASE_LABEL[phase] : "Chrome idle"}
+          </span>
+          <span className="sr-only" aria-live="polite">
+            {phase === "live" || phase === "ready"
+              ? CHROME_IN_USE_ANNOUNCEMENT
+              : phase
+                ? CHROME_PHASE_LABEL[phase]
+                : "Chrome idle"}
+          </span>
         </span>
         {actions?.length ? <ComputerActionsHistory history={actions} /> : null}
         {history.length ? <ComputerAccessHistory history={history} /> : null}
-        {releaseButton}
+        {phase ? (
+          <>
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => run(() => pauseComputerThread(threadId, true))}
+            >
+              <PauseIcon />
+              Pause
+            </Button>
+            <Button
+              size="xs"
+              variant="ghost"
+              className="text-destructive-foreground"
+              title={
+                execution?.backend === "native"
+                  ? "Stop computer input"
+                  : "Stops after the current action"
+              }
+              onClick={() => run(() => stopComputerTurn(threadId))}
+            >
+              <SquareIcon />
+              Stop
+            </Button>
+          </>
+        ) : (
+          releaseButton
+        )}
         {error ? (
           <span role="alert" className="w-full text-destructive-foreground">
             {error}
@@ -247,24 +329,25 @@ export function AgentComputerLiveCard({ threadId }: { threadId: ThreadId }) {
   return (
     <div
       className={cn(
-        "mx-auto mt-2 flex w-full max-w-3xl flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border bg-card px-3 py-2 text-sm shadow-xs",
+        placementClassName,
+        "flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border bg-card px-3 py-2 text-sm shadow-xs",
         paused && "border-warning/50",
       )}
       data-testid="computer-live-card"
+      data-placement={placement}
     >
       {capture?.thumbnailDataUrl ? (
         <img
           src={capture.thumbnailDataUrl}
           alt="Last captured computer action"
           title={capture.appName ? `Last capture · ${capture.appName}` : "Last capture"}
-          className="h-12 w-20 shrink-0 rounded border border-border object-cover object-top"
+          className={cn(
+            "shrink-0 rounded border border-border object-cover object-top",
+            gutter ? "aspect-video w-full" : "h-12 w-20",
+          )}
         />
-      ) : (
-        <div className="flex h-12 w-20 shrink-0 items-center justify-center rounded border border-border bg-muted">
-          <MonitorIcon className="size-4 text-muted-foreground" />
-        </div>
-      )}
-      <div className="min-w-40 flex-1 space-y-1">
+      ) : null}
+      <div className={cn("space-y-1", gutter ? "min-w-0 basis-full" : "min-w-40 flex-1")}>
         <p className="flex items-center gap-1.5 truncate font-medium" aria-live="polite">
           <span
             className={cn("size-1.5 shrink-0 rounded-full", COMPUTER_STATUS_TONE_CLASS[tone])}

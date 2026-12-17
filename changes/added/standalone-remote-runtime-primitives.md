@@ -1,3 +1,0 @@
-- Let standalone servers listen on a private Unix socket, read an auth token from a private file, and suppress automatic network lookups.
-- Support installing or staging an update from a local runtime archive with a supplied size and SHA-256 digest.
-- Add managed Linux host lifecycle commands and a verified chunked upload path for remote runtime archives.

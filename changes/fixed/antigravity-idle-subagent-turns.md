@@ -1,1 +1,0 @@
-- Antigravity turns now finish when a subagent goes idle without sending a reply.

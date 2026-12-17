@@ -1,7 +1,13 @@
 import type { GitPlaceholderRenameHandler } from "./git/placeholderRename.ts";
 import { timeOrderedUuid } from "@t3tools/shared/ids";
+import { activeHtmlGrantProof } from "@t3tools/shared/activeHtmlGrant";
+import {
+  BROWSER_SESSION_PROTOCOL,
+  BROWSER_SESSION_TOKEN_PREFIX,
+} from "@t3tools/shared/backendPaths";
 import { makeMobileAccessService } from "./mobileAccess/mobileAccessService.ts";
 import { makeMobileApi } from "./mobileAccess/mobileApi.ts";
+import { mobileAppearance } from "./mobileAccess/mobileAppearance.ts";
 import { makeMobileQueue } from "./mobileAccess/mobileQueue.ts";
 import {
   makeMobileNewConversations,
@@ -37,12 +43,16 @@ import { ThreadSettlementService } from "./orchestration/Layers/ThreadSettlement
 import { makeTurnGitStatusRefresh } from "./wsServer/turnGitStatusRefresh";
 import { THREAD_SETTLEMENT_WS_METHODS } from "@t3tools/contracts";
 import { PullRequestWatchService } from "./orchestration/Layers/PullRequestWatchService.ts";
+import { isThreadCreatedPullRequestLink } from "./orchestration/pullRequestCreatedLink.ts";
 import { PR_WATCH_CHANGED_CHANNEL } from "@t3tools/contracts";
 import { makeHtmlPreviewBroker } from "./htmlRender/HtmlPreviewBroker.ts";
 import { makeHtmlRenderRuntime } from "./htmlRender/HtmlRenderRuntime.ts";
-import { ThreadMcpBroker } from "./mcp/threadMcpTools.ts";
+import { ThreadMcpBroker, ThreadToolError } from "./mcp/threadMcpTools.ts";
 import { makeThreadToolHandler } from "./mcp/threadToolRuntime.ts";
+import { makeBuildInfoTool, readOnlyGitRunner } from "./buildInfo.ts";
 import { makePullRequestMcpHandler } from "./mcp/pullRequestMcpRuntime";
+import { reviewStatusFor } from "./mcp/pullRequestReadiness.ts";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { makeThreadImagePublisher } from "./mcp/publishThreadImage.ts";
 import { ProjectionThreadMessageRepositoryLive } from "./persistence/Layers/ProjectionThreadMessages.ts";
 import { ProjectionThreadProposedPlanRepositoryLive } from "./persistence/Layers/ProjectionThreadProposedPlans.ts";
@@ -53,6 +63,14 @@ import { PrHubReviewGuideService } from "./prHub/Layers/PrHubReviewGuideService.
 import { registerShutdown, ServerShutdown } from "./shutdown.ts";
 import { RemoteEnvironments } from "./remoteEnvironments/RemoteEnvironments";
 import { proxyEnvironmentUpgrade } from "./remoteEnvironments/gateway";
+import { remoteEnvironmentEffect } from "./remoteEnvironments/observability";
+import {
+  remoteEnvironmentDoctorChecks,
+  remoteEnvironmentLoadFailureCheck,
+} from "./remoteEnvironments/doctor";
+import { remoteEnvironmentsEnabled } from "./remoteEnvironments/enabled";
+import { runProcess } from "./processRunner";
+import { sshChildEnvironment } from "@t3tools/shared/ssh/command";
 import { makeSocketLiveness, closeSocketsWithin } from "./wsServer/socketLiveness.ts";
 import { makeClientDiagnosticsReporter } from "./observability/clientDiagnostics.ts";
 import { withProviderThreadAccess } from "./provider/providerThreadAccess.ts";
@@ -178,10 +196,11 @@ import {
 import { selectNestedWorktreeRepositories } from "./project/worktreeRepositoryPaths.ts";
 import { makeProjectCloneTracker } from "./project/ProjectCloneTracker.ts";
 import { guardHttpResponseWriteErrors } from "./httpResponseErrorGuard.ts";
-import { protocolMatches, SERVER_BOOTSTRAP, UPGRADE_REQUIRED } from "./wsServer/protocol";
+import { protocolAccepted, serverBootstrap, UPGRADE_REQUIRED } from "./wsServer/protocol";
 import {
   BOOTSTRAP_THREAD_DELETED_ERROR_CODE,
   BOOTSTRAP_THREAD_NOT_CREATED_ERROR_CODE,
+  F5_PROTOCOL_MIN_SERVER_QUERY,
   F5_PROTOCOL_QUERY,
   F5_UPGRADE_REQUIRED_CLOSE_CODE,
   type ServerRuntimeReadiness,
@@ -405,6 +424,7 @@ import { mcpRoutes } from "./wsServer/routes/mcpRoutes.ts";
 import { prHubRoutes } from "./wsServer/routes/prHubRoutes.ts";
 import { previewRoutes } from "./wsServer/routes/previewRoutes.ts";
 import { profileRoutes } from "./wsServer/routes/profileRoutes.ts";
+import { readProfileSettingsTransfer } from "./profiles/profileSettingsTransfer.ts";
 import { providerAccountRoutes } from "./wsServer/routes/providerAccountRoutes.ts";
 import { scheduledTaskRoutes } from "./wsServer/routes/scheduledTaskRoutes.ts";
 import { serverMetaRoutes } from "./wsServer/routes/serverMetaRoutes.ts";
@@ -480,12 +500,14 @@ import { PrHubService } from "./prHub/Services/PrHubService.ts";
 /**
  * ServerShape - Service API for server lifecycle control.
  */
+export const ISSUE_WEB_LAUNCH_CODE = Symbol("issueWebLaunchCode");
+
 export interface ServerShape {
   /**
    * Start HTTP and WebSocket listeners.
    */
   readonly start: Effect.Effect<
-    http.Server,
+    http.Server & { readonly [ISSUE_WEB_LAUNCH_CODE]?: () => string },
     ServerLifecycleError,
     | Scope.Scope
     | ServerRuntimeServices
@@ -1122,7 +1144,11 @@ export const createServer = Effect.fn(function* (
     autoBootstrapProjectFromCwd,
   } = serverConfig;
   const serverAuth = makeServerAuth(authToken, {
+    originBoundBrowserSessions: serverConfig.authTokenGenerated === true,
     rotateDesktopBootstrapToken: mode === "desktop",
+    ...(host ? { bindHost: host, bindPort: port } : {}),
+    ...(serverConfig.localSocket ? { allowPortlessLoopback: true } : {}),
+    ...(serverConfig.externalOrigin ? { externalOrigin: serverConfig.externalOrigin } : {}),
     ...(serverConfig.profile ? { profileId: serverConfig.profile.id } : {}),
     allowedWebSocketOrigins: [
       ...(mode === "desktop" ? [DESKTOP_RENDERER_ORIGIN] : []),
@@ -1130,6 +1156,7 @@ export const createServer = Effect.fn(function* (
     ],
     ...(serverConfig.trustedProxies ? { trustedProxies: serverConfig.trustedProxies } : {}),
   });
+  yield* Effect.addFinalizer(() => Effect.sync(serverAuth.close));
   const availableEditors = resolveAvailableEditorsForConfig();
 
   const gitManager = yield* GitManager;
@@ -1239,12 +1266,11 @@ export const createServer = Effect.fn(function* (
       .enabled;
 
   function logOutgoingPush(push: WsPushEnvelopeBase, recipients: number) {
-    if (!logWebSocketEvents || push.channel === WS_CHANNELS.providerAccountEvent) return;
+    if (!logWebSocketEvents) return;
     logger.event("outgoing push", {
       channel: push.channel,
       sequence: push.sequence,
       recipients,
-      payload: push.data,
     });
   }
 
@@ -1319,23 +1345,45 @@ export const createServer = Effect.fn(function* (
     launcherDir: githubLauncherDir(serverConfig.stateDir),
   });
   const activeProfile = serverConfig.profile ?? fallbackDefaultProfile(defaultProfileStateDir);
-  const remoteEnvironments =
-    process.env.F5_EXPERIMENTAL_REMOTE_ENVIRONMENTS === "1" &&
-    (process.platform === "darwin" || process.platform === "linux")
-      ? new RemoteEnvironments({
-          stateDir: serverConfig.stateDir,
-          installationRoot: defaultProfileStateDir,
-          profileId: activeProfile.id,
-          publish: (view) => {
-            void Effect.runPromise(pushBus.publishAll(WS_CHANNELS.environmentsUpdated, view));
+  const remoteLogServices = yield* Effect.services<never>();
+  const runRemoteObservation = Effect.runForkWith(remoteLogServices);
+  // Only the remote-host launcher serves the private Unix socket, so it marks the managed remote
+  // runtime: the one server that admits clients from other builds inside the protocol window.
+  const protocolWindow = serverConfig.localSocket !== undefined;
+  const remoteCandidate = remoteEnvironmentsEnabled()
+    ? new RemoteEnvironments({
+        stateDir: serverConfig.stateDir,
+        installationRoot: defaultProfileStateDir,
+        profileId: activeProfile.id,
+        publish: (view) => {
+          void Effect.runPromise(pushBus.publishAll(WS_CHANNELS.environmentsUpdated, view));
+        },
+        observe: (event) => {
+          runRemoteObservation(remoteEnvironmentEffect(event));
+        },
+      })
+    : undefined;
+  // The feature is on by default, so an unreadable records file (wrong owner, read-only state
+  // directory) must not take local projects down with it. The file stays where it is, the
+  // feature stays off for this session, and Doctor says why.
+  const remoteLoadFailure = remoteCandidate
+    ? yield* Effect.promise(() =>
+        remoteCandidate.load().then(
+          () => undefined,
+          async (cause: unknown) => {
+            await remoteCandidate.close().catch(() => undefined);
+            return { cause };
           },
-        })
-      : undefined;
-  if (remoteEnvironments) {
-    yield* Effect.tryPromise({
-      try: () => remoteEnvironments.load(),
-      catch: (cause) => new ServerLifecycleError({ operation: "remoteEnvironments.load", cause }),
+        ),
+      )
+    : undefined;
+  if (remoteLoadFailure)
+    yield* Effect.logWarning("Remote environments could not load and are off for this session", {
+      cause: remoteLoadFailure.cause,
     });
+  const remoteEnvironments = remoteLoadFailure ? undefined : remoteCandidate;
+  const bootstrap = serverBootstrap({ remoteEnvironments: remoteEnvironments !== undefined });
+  if (remoteEnvironments) {
     yield* Effect.addFinalizer(() => Effect.promise(() => remoteEnvironments.close()));
     yield* registerShutdown("remote-environments", "admission", () =>
       Effect.promise(() => remoteEnvironments.close()),
@@ -2260,6 +2308,8 @@ export const createServer = Effect.fn(function* (
   const httpServer = http.createServer(
     createHttpRequestListener({
       remoteEnvironments,
+      protocolWindow,
+      bootstrap,
       port,
       mode,
       devUrl,
@@ -2299,6 +2349,11 @@ export const createServer = Effect.fn(function* (
     noServer: true,
     maxPayload: WEB_SOCKET_MAX_PAYLOAD_BYTES,
     perMessageDeflate: resolveServerPerMessageDeflate(),
+    handleProtocols: (protocols) =>
+      protocols.has(BROWSER_SESSION_PROTOCOL)
+        ? BROWSER_SESSION_PROTOCOL
+        : ([...protocols].find((protocol) => !protocol.startsWith(BROWSER_SESSION_TOKEN_PREFIX)) ??
+          false),
   });
 
   const socketLiveness = makeSocketLiveness();
@@ -2466,7 +2521,7 @@ export const createServer = Effect.fn(function* (
     }
   }).pipe(Effect.forkScoped);
 
-  const previewFileServer = makePreviewFileServer(workspaceAssetAuthorizer);
+  const previewFileServer = makePreviewFileServer(workspaceAssetAuthorizer, authToken);
   yield* Effect.addFinalizer(() => Effect.promise(previewFileServer.close));
   const subscriptionsScope = yield* Scope.make("sequential");
   const reconcileWorktreeBranch = (
@@ -2673,7 +2728,33 @@ export const createServer = Effect.fn(function* (
       WHERE thread_id = ${threadId} AND message_id = ${messageId} AND role = 'user'
     `.pipe(Effect.map((rows) => rows[0]?.text)),
     );
+  /** Photo limits for the provider instance (or, without one, the model's provider). */
+  const mobileImageLimits = async (instanceId: string | null | undefined, model: string) => {
+    const driver = instanceId
+      ? (
+          await runPromise(
+            providerInstanceRegistry.getInstance(ProviderInstanceId.makeUnsafe(instanceId)),
+          )
+        )?.driverKind
+      : undefined;
+    const provider = isKnownProviderKind(driver) ? driver : inferProviderForModel(model, "codex");
+    return {
+      maxCount: providerMaxImages(provider),
+      maxImageBytes: ATTACHMENT_MAX_IMAGE_BYTES,
+      maxImagesBytes: Math.min(ATTACHMENT_MAX_IMAGES_BYTES, providerMaxAttachmentBytes(provider)),
+    };
+  };
+  // The host theme for phones, kept current from settings so the bootstrap can name its revision.
+  // Subscribed before the first read: a write in between is in the read or on the stream.
+  const mobileSettingsChanges = yield* serverSettings.subscribeChanges;
+  let mobileTheme = mobileAppearance(
+    yield* serverSettings.getSettings.pipe(
+      Effect.orElseSucceed(() => ({ environmentThemes: [], environmentThemeSelection: {} })),
+    ),
+  );
   const mobileApi = makeMobileApi({
+    providers: () => runPromise(providerRegistry.getProviders),
+    appearance: async () => mobileTheme,
     retryWorkflow: async (body, authorized) => {
       if (!authorized()) throw new MobileRouteError("forbidden");
       const runtime = await runPromise(Deferred.await(orchestrationRuntime));
@@ -2705,7 +2786,9 @@ export const createServer = Effect.fn(function* (
             );
           }),
         ),
-      submit: (body, requestHash, guard, bootstrapGuard) =>
+      imageLimits: (selection) => mobileImageLimits(selection.instanceId, selection.model),
+      uploadedImages: (scope, ids) => runPromise(attachmentUploads.getUploads(scope, ids, false)),
+      submit: (body, requestHash, guard, bootstrapGuard, uploadScope) =>
         runPromise(
           submitTurnSubmission(body, {
             submissionSource: "human",
@@ -2713,6 +2796,7 @@ export const createServer = Effect.fn(function* (
             supersedeUsageResume: false,
             requestHash,
             bootstrapGuard,
+            ...(uploadScope && { uploadScope }),
             beforeBootstrap: (model) =>
               Effect.tryPromise({
                 try: () => guard(model),
@@ -2771,23 +2855,11 @@ export const createServer = Effect.fn(function* (
       projectedUserMessage: mobileProjectedUserMessage,
       paused: (threadId) =>
         runPromise(getNextTurnQueueSnapshot(threadId).pipe(Effect.map((value) => value.paused))),
-      imageLimits: async (thread) => {
-        const instanceId = thread.modelSelection?.instanceId ?? thread.session?.providerInstanceId;
-        const driver = instanceId
-          ? (await runPromise(providerInstanceRegistry.getInstance(instanceId)))?.driverKind
-          : undefined;
-        const provider = isKnownProviderKind(driver)
-          ? driver
-          : inferProviderForModel(thread.model, "codex");
-        return {
-          maxCount: providerMaxImages(provider),
-          maxImageBytes: ATTACHMENT_MAX_IMAGE_BYTES,
-          maxImagesBytes: Math.min(
-            ATTACHMENT_MAX_IMAGES_BYTES,
-            providerMaxAttachmentBytes(provider),
-          ),
-        };
-      },
+      imageLimits: (thread) =>
+        mobileImageLimits(
+          thread.modelSelection?.instanceId ?? thread.session?.providerInstanceId,
+          thread.model,
+        ),
       uploadedImages: (scope, ids) => runPromise(attachmentUploads.getUploads(scope, ids, false)),
       releaseImages: (scope, ids) => runPromise(attachmentUploads.releaseUploads(scope, ids)),
       submit: (submission, requestHash, beforeAdmission, uploadScope, implementationRevision) =>
@@ -2904,6 +2976,7 @@ export const createServer = Effect.fn(function* (
         runPromise(routes(request, response, url, deviceId, authorizationStatus));
     })(),
     update: (mobileAccess) => runPromise(serverSettings.updateSettings({ mobileAccess })),
+    appearanceRevision: () => mobileTheme.revision,
     onStatus: (status) => {
       Effect.runFork(pushBus.publishAll(WS_CHANNELS.mobileAccessStatusUpdated, status));
     },
@@ -2916,8 +2989,11 @@ export const createServer = Effect.fn(function* (
     Effect.tap((settings) => Effect.sync(() => void mobileAccess.apply(settings.mobileAccess))),
     Effect.ignore,
   );
-  yield* Stream.runForEach(serverSettings.streamChanges, (settings) =>
-    Effect.sync(() => void mobileAccess.apply(settings.mobileAccess)),
+  yield* Stream.runForEach(mobileSettingsChanges, (settings) =>
+    Effect.sync(() => {
+      mobileTheme = mobileAppearance(settings);
+      void mobileAccess.apply(settings.mobileAccess);
+    }),
   ).pipe(Effect.forkIn(subscriptionsScope, { startImmediately: true }));
   const orchestrationRuntimeLayer = makeServerOrchestrationRuntimeLayer().pipe(
     Layer.provide(Layer.succeedServices(runtimeServices)),
@@ -3023,6 +3099,21 @@ export const createServer = Effect.fn(function* (
           engine: orchestrationEngine,
           attachmentsDir: serverConfig.attachmentsDir,
         });
+        const buildInfoTool = makeBuildInfoTool({
+          startDir: import.meta.dirname,
+          env: process.env,
+          // The server's own Git runs outside any sandbox: harden it like a read-only stage.
+          runGit: readOnlyGitRunner((cwd, args, env) =>
+            runProcess("git", args, {
+              cwd,
+              env,
+              allowNonZeroExit: true,
+              timeoutMs: 10_000,
+              maxBufferBytes: 64 * 1024,
+              outputMode: "truncate",
+            }),
+          ),
+        });
         const threadContextRepositories = yield* Effect.gen(function* () {
           return {
             messages: yield* ProjectionThreadMessageRepository,
@@ -3053,10 +3144,31 @@ export const createServer = Effect.fn(function* (
                 extensions: prHubExtensions.value,
                 git: gitManager,
                 engine: orchestrationEngine,
+                readiness: {
+                  // Ship policy is user-only, so the checked-in project file never matters.
+                  policyFor: (thread) =>
+                    serverSettings.getSettings.pipe(
+                      Effect.map(
+                        (global) =>
+                          resolveProjectSettings({ global, projectId: thread.projectId }).settings
+                            .shipPolicy,
+                      ),
+                      Effect.orElseSucceed(() => null),
+                    ),
+                  reviewFor: (url) =>
+                    orchestrationEngine
+                      .getReadModel()
+                      .pipe(Effect.map((model) => reviewStatusFor(model.codeReviewWorkflows, url))),
+                },
               }),
               html,
               publishImage,
               themes: themeTools,
+              buildInfo: (cwd, input) =>
+                Effect.tryPromise({
+                  try: () => buildInfoTool(cwd, input),
+                  catch: () => new ThreadToolError({ message: "Could not read build info." }),
+                }),
             }),
           )
           .pipe(Effect.provideService(Scope.Scope, subscriptionsScope), Effect.orDie);
@@ -3089,6 +3201,8 @@ export const createServer = Effect.fn(function* (
       yield* Stream.runForEach(orchestrationEngine.streamDomainEvents, (event) =>
         Effect.gen(function* () {
           mobileAccess.event(event);
+          if (event.type === "project.deleted")
+            previewFileServer.revokeProject(event.payload.projectId);
           if (event.type.startsWith("project.")) profileReadCache = undefined;
           if (
             event.type === "project.deleted" &&
@@ -4324,6 +4438,12 @@ export const createServer = Effect.fn(function* (
         list: readProfiles,
         defaultStateDir: defaultProfileStateDir,
         activeProfileId: activeProfile.id,
+        readSettingsTransfer: (profileId) =>
+          readProfileSettingsTransfer({
+            list: (activeId) => profilesStore.list(activeId),
+            activeProfileId: activeProfile.id,
+            profileId,
+          }),
         ...(serverConfig.guestProfileId ? { mutationRefusal: GUEST_PROFILE_MUTATION_REFUSAL } : {}),
       }),
     )
@@ -4477,6 +4597,30 @@ export const createServer = Effect.fn(function* (
           return Option.map(resolved, (rt) => rt.projectSkillSyncService);
         }),
         runtime: awaitOrchestrationRuntimeForRoute,
+        ...(remoteEnvironments
+          ? {
+              remoteEnvironmentChecks: async () =>
+                remoteEnvironmentDoctorChecks({
+                  rows: remoteEnvironments.list(),
+                  localVersion: serverPackageVersion,
+                  sshVersionOutput: await runProcess("ssh", ["-V"], {
+                    env: sshChildEnvironment(process.env),
+                    timeoutMs: 5000,
+                    allowNonZeroExit: true,
+                  }).then(
+                    (result) => result.stderr || result.stdout,
+                    () => null,
+                  ),
+                  env: process.env,
+                }),
+            }
+          : remoteLoadFailure
+            ? {
+                remoteEnvironmentChecks: async () => [
+                  remoteEnvironmentLoadFailureCheck(remoteLoadFailure.cause),
+                ],
+              }
+            : {}),
       }),
     ).table;
 
@@ -4496,6 +4640,28 @@ export const createServer = Effect.fn(function* (
     switch (request.body._tag) {
       case WS_METHODS.environmentsList:
         return remoteEnvironments?.list() ?? [];
+      case WS_METHODS.environmentsTest: {
+        const { _tag, ...input } = request.body;
+        return yield* remoteCall((service) => service.test(input));
+      }
+      case WS_METHODS.environmentsSuggestHosts:
+        return yield* remoteCall((service) => service.suggestHosts());
+      case WS_METHODS.environmentsForwardPort: {
+        const { id, remotePort, callback } = request.body;
+        return yield* remoteCall((service) =>
+          callback
+            ? service.openCallbackForward(id, remotePort)
+            : service.forwardPort(id, remotePort),
+        );
+      }
+      case WS_METHODS.environmentsCloseForward: {
+        const { id, remotePort, callback } = request.body;
+        return yield* remoteCall((service) =>
+          callback
+            ? service.closeCallbackForward(id, remotePort)
+            : service.closeForward(id, remotePort),
+        );
+      }
       case WS_METHODS.environmentsAdd: {
         const { _tag, ...settings } = request.body;
         return yield* remoteCall((service) => service.add(settings));
@@ -5204,6 +5370,11 @@ export const createServer = Effect.fn(function* (
         const { orchestrationEngine, projectSetupScriptRunner, workspaceTransition } =
           yield* awaitOrchestrationRuntimeForRoute;
         const rawCommand = request.body.command;
+        // These IDs mark a PR the thread opened itself, which starts a watch and an auto-review.
+        if (isThreadCreatedPullRequestLink(rawCommand.commandId))
+          return yield* new RouteRequestError({
+            message: "This command ID is reserved for F5's own pull request links.",
+          });
         const command =
           rawCommand.type === "thread.meta.update"
             ? { ...rawCommand, titleOrigin: "host" as const }
@@ -5833,11 +6004,24 @@ export const createServer = Effect.fn(function* (
         return {};
       }
       case WS_METHODS.projectsOpenHtmlPreview: {
-        if (mode !== "desktop")
+        if (mode !== "desktop" || !authToken)
           return yield* new RouteRequestError({
             message: "Active file previews require the desktop app.",
           });
         const body = stripRequestTag(request.body);
+        const identity = body.identity;
+        const projectId =
+          identity.kind === "project"
+            ? identity.projectId
+            : identity.kind === "thread"
+              ? yield* awaitOrchestrationRuntimeForRoute.pipe(
+                  Effect.flatMap(({ orchestrationEngine }) => orchestrationEngine.getReadModel()),
+                  Effect.map(
+                    (model) =>
+                      model.threads.find((thread) => thread.id === identity.threadId)?.projectId,
+                  ),
+                )
+              : undefined;
         const url = yield* Effect.tryPromise({
           try: () => {
             const stored =
@@ -5850,11 +6034,17 @@ export const createServer = Effect.fn(function* (
             return previewFileServer.issue(
               body.identity,
               stored ? path.basename(stored) : body.relativePath,
+              body.includeFolder,
+              projectId,
             );
           },
           catch: () => new RouteRequestError({ message: "Unable to open HTML preview." }),
         });
-        return { url };
+        return {
+          url,
+          proof: activeHtmlGrantProof(authToken, "open", url, projectId),
+          ...(projectId ? { projectId } : {}),
+        };
       }
       case WS_METHODS.projectsIssueAssetUrl: {
         const body = stripRequestTag(request.body);
@@ -6209,7 +6399,9 @@ export const createServer = Effect.fn(function* (
   });
 
   const rpcAdmissions = new WeakMap<WebSocket, RpcAdmission>();
+  const webSocketSessionActive = new WeakMap<WebSocket, () => boolean>();
   const handleMessage = Effect.fnUntraced(function* (ws: WebSocket, raw: unknown) {
+    if (webSocketSessionActive.get(ws)?.() === false) return;
     if (shuttingDown) {
       ws.close(1012, "Server shutting down");
       return;
@@ -6376,15 +6568,25 @@ export const createServer = Effect.fn(function* (
       return;
     }
 
+    const access = serverAuth.trackAuthenticatedSession(request, () => socket.destroy());
+    if (!access.isActive()) return;
+    socket.once("close", access.release);
     if (url.pathname.startsWith("/env/")) {
-      proxyEnvironmentUpgrade(remoteEnvironments, request, socket, head, url);
+      proxyEnvironmentUpgrade(remoteEnvironments, request, socket, head, url, access.isActive);
       return;
     }
 
     wss.handleUpgrade(request, socket, head, (ws) => {
+      if (!access.isActive()) return;
+      webSocketSessionActive.set(ws, access.isActive);
       if (
         url.searchParams.getAll(F5_PROTOCOL_QUERY).length !== 1 ||
-        !protocolMatches(url.searchParams.get(F5_PROTOCOL_QUERY))
+        url.searchParams.getAll(F5_PROTOCOL_MIN_SERVER_QUERY).length > 1 ||
+        !protocolAccepted(
+          url.searchParams.get(F5_PROTOCOL_QUERY),
+          url.searchParams.get(F5_PROTOCOL_MIN_SERVER_QUERY) ?? undefined,
+          { window: protocolWindow },
+        )
       ) {
         ws.on("error", () => {});
         ws.close(F5_UPGRADE_REQUIRED_CLOSE_CODE, JSON.stringify(UPGRADE_REQUIRED));
@@ -6413,7 +6615,7 @@ export const createServer = Effect.fn(function* (
     let welcomeRuntime: ServerRuntimeReadiness | null = null;
     const welcomeData = {
       backendIncarnation: BACKEND_INCARNATION,
-      bootstrap: SERVER_BOOTSTRAP,
+      bootstrap,
       cwd,
       projectName,
       ...(welcomeBootstrapProjectId ? { bootstrapProjectId: welcomeBootstrapProjectId } : {}),
@@ -6446,7 +6648,9 @@ export const createServer = Effect.fn(function* (
         Effect.flatMap((delivered) =>
           delivered
             ? Ref.modify(clients, (clients) =>
-                ws.readyState === ws.OPEN && !disconnectRecorded
+                ws.readyState === ws.OPEN &&
+                !disconnectRecorded &&
+                webSocketSessionActive.get(ws)?.() !== false
                   ? [true, clients.add(ws)]
                   : [false, clients],
               )
@@ -6573,7 +6777,9 @@ export const createServer = Effect.fn(function* (
     ws.on("error", recordDisconnect);
   });
 
-  return httpServer;
+  return mode === "web" && serverAuth.enabled
+    ? Object.assign(httpServer, { [ISSUE_WEB_LAUNCH_CODE]: serverAuth.issueLaunchCode })
+    : httpServer;
 });
 
 export const ServerLive = Layer.succeed(Server, {

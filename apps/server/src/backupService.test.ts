@@ -4,31 +4,30 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
+import { Effect } from "effect";
+import { runMigrations } from "./persistence/Migrations.ts";
+import { makeRuntimeSqliteLayer } from "./persistence/Layers/Sqlite.ts";
+import { decryptSecretValue } from "./auth/secretStoreKey.ts";
 
 import { applyPendingRestore, rebindRestoredProviderHomes } from "./backupService.ts";
 import { fallbackDefaultProfile } from "./profiles/ProfileRegistryStore";
 
 const tempDirs: string[] = [];
 
-function createDatabase(path: string, value: string): void {
+async function createDatabase(path: string, value: string): Promise<void> {
+  await Effect.runPromise(
+    runMigrations.pipe(Effect.provide(makeRuntimeSqliteLayer({ filename: path }))),
+  );
   const database = new DatabaseSync(path);
-  database.exec(`
-    CREATE TABLE effect_sql_migrations (
-      migration_id INTEGER PRIMARY KEY NOT NULL,
-      name TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-    );
-    INSERT INTO effect_sql_migrations (migration_id, name) VALUES (55, 'GlobalSearchFts');
-    CREATE TABLE restore_marker (value TEXT NOT NULL);
-  `);
-  database.prepare("INSERT INTO restore_marker (value) VALUES (?)").run(value);
+  database.prepare("INSERT INTO checkpoint_diff_blobs VALUES ('fixture', 0, 1, ?, '')").run(value);
   database.close();
 }
 
 function readDatabaseValue(path: string): string {
   const database = new DatabaseSync(path, { readOnly: true });
   try {
-    return (database.prepare("SELECT value FROM restore_marker").get() as { value: string }).value;
+    return (database.prepare("SELECT diff FROM checkpoint_diff_blobs").get() as { diff: string })
+      .diff;
   } finally {
     database.close();
   }
@@ -45,6 +44,43 @@ afterEach(async () => {
 });
 
 describe("applyPendingRestore", () => {
+  it("seals restored credentials before replacing the destination secret store", async () => {
+    const stateDir = await tempDir();
+    const stagingDir = join(stateDir, "restore-staging", "seal-credentials");
+    const payload = join(stagingDir, "payload");
+    const secretsDir = join(stateDir, "secrets");
+    await mkdir(join(payload, "secrets"), { recursive: true });
+    await mkdir(secretsDir);
+    await createDatabase(join(payload, "database.sqlite"), "restored-state");
+    const key = Buffer.alloc(32, 7);
+    await writeFile(join(secretsDir, "secret-store-key.bin"), key);
+    await writeFile(join(payload, "secrets", "secret-store-key.bin"), Buffer.alloc(32, 8));
+    await writeFile(join(payload, "secrets", "mcp-secret-fixture.bin"), "synthetic credential");
+    await writeFile(
+      join(stateDir, "restore-pending.json"),
+      JSON.stringify({
+        version: 1,
+        restoreId: "seal-credentials",
+        stagedAt: new Date().toISOString(),
+        sourceCreatedAt: new Date().toISOString(),
+        stagingDir,
+        replaceSecrets: true,
+      }),
+    );
+    await applyPendingRestore({
+      stateDir,
+      dbPath: join(stateDir, "state.sqlite"),
+      attachmentsDir: join(stateDir, "attachments"),
+      keybindingsConfigPath: join(stateDir, "keybindings.json"),
+      secretsDir,
+    });
+    const bytes = await readFile(join(secretsDir, "mcp-secret-fixture.bin"));
+    expect(bytes.includes("synthetic credential")).toBe(false);
+    expect(Buffer.from(decryptSecretValue(key, "mcp-secret-fixture", bytes)!)).toEqual(
+      Buffer.from("synthetic credential"),
+    );
+    expect(await readFile(join(secretsDir, "secret-store-key.bin"))).toEqual(key);
+  });
   it("rebinds cross-profile settings without publishing the source's encrypted secrets", async () => {
     const stateDir = await tempDir();
     const profile = { ...fallbackDefaultProfile(stateDir), isDefault: false };
@@ -53,7 +89,7 @@ describe("applyPendingRestore", () => {
     const sourceHomes = join(stateDir, "other-profile", "provider-homes");
     await mkdir(join(payloadDir, "secrets"), { recursive: true });
     await mkdir(join(stateDir, "secrets"));
-    createDatabase(join(payloadDir, "database.sqlite"), "source history");
+    await createDatabase(join(payloadDir, "database.sqlite"), "source history");
     await writeFile(join(payloadDir, "secrets", "token"), "source token");
     await writeFile(join(stateDir, "secrets", "token"), "destination token");
     await writeFile(
@@ -108,11 +144,11 @@ describe("applyPendingRestore", () => {
     await mkdir(join(payloadDir, "secrets"));
     await mkdir(join(stateDir, "attachments"), { recursive: true });
     await mkdir(join(stateDir, "secrets"), { recursive: true });
-    createDatabase(join(stateDir, "state.sqlite"), "old-state");
-    createDatabase(join(payloadDir, "database.sqlite"), "restored-state");
+    await createDatabase(join(stateDir, "state.sqlite"), "old-state");
+    await createDatabase(join(payloadDir, "database.sqlite"), "restored-state");
     const stagedDatabase = new DatabaseSync(join(payloadDir, "database.sqlite"));
     stagedDatabase.exec(
-      "CREATE TABLE mobile_devices(token_hash TEXT); INSERT INTO mobile_devices VALUES ('legacy-device')",
+      "INSERT INTO mobile_devices(device_id,name,platform,app_version,bundle_id,token_hash,created_at,last_seen_at) VALUES ('fixture','fixture','ios','1','fixture','legacy-device','','')",
     );
     stagedDatabase.close();
     await writeFile(join(stateDir, "settings.json"), '{"old":true}');
@@ -175,8 +211,8 @@ describe("applyPendingRestore", () => {
     await mkdir(join(payloadDir, "attachments"), { recursive: true });
     await mkdir(sharedActivePath, { recursive: true });
     await writeFile(join(sharedActivePath, "original.txt"), "original active directory");
-    createDatabase(join(stateDir, "state.sqlite"), "old-state");
-    createDatabase(join(payloadDir, "database.sqlite"), "restored-state");
+    await createDatabase(join(stateDir, "state.sqlite"), "old-state");
+    await createDatabase(join(payloadDir, "database.sqlite"), "restored-state");
     await writeFile(join(payloadDir, "keybindings.json"), '{"restored":true}');
     const originalDatabase = await readFile(join(stateDir, "state.sqlite"));
     const sidecars = {

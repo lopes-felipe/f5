@@ -290,6 +290,7 @@ export function buildImplementationPrompt(
 export interface WorkflowReviewPatchArtifact {
   readonly patchText: string;
   readonly source: WorkflowPromptArtifactSource;
+  readonly worktreePath?: string | undefined;
   readonly fullPatchHash?: string | undefined;
   readonly truncated?: boolean | undefined;
   readonly truncationReason?: string | null | undefined;
@@ -315,6 +316,13 @@ ${input.requirementPrompt}`,
     `## Plan That Was Implemented
 
 ${input.mergedPlanMarkdown}`,
+    input.reviewArtifact.worktreePath
+      ? `## Implementation Worktree
+
+${input.reviewArtifact.worktreePath}
+
+Resolve relative file paths and run read-only Git commands from this directory.`
+      : null,
     `## Implementation Patch
 
 Full patch hash: ${input.reviewArtifact.fullPatchHash ?? "unavailable"}.

@@ -1,0 +1,1 @@
+- The preview panel of a thread on an SSH host lists the servers running there and opens them, and `localhost` links in remote threads open through an SSH forward to the host. Each forwarded server gets its own `*.localhost` site in the preview, forwards come back after a reconnect, and open forwards can be closed from the panel.

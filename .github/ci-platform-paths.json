@@ -1,0 +1,18 @@
+{
+  "$comment": "Paths whose pull requests also run the Windows or macOS CI jobs (scripts/ci-changes.ts). Main, nightly and manual runs always run them, and the ci:platforms label forces them on a pull request. Root files, .github/ and scripts/ already run everything. Windows covers every server, shared and desktop change: platform branches are spread across those packages (#1111 and #1134 merged green when Windows was skipped), and scripts/ci-changes.test.ts fails when a source file that branches on win32 falls outside these globs.",
+  "windows": [
+    "apps/desktop/**",
+    "apps/server/**",
+    "packages/shared/**",
+    "packages/contracts/**",
+    "packages/effect-acp/**"
+  ],
+  "macos": [
+    "apps/desktop/**",
+    "apps/server/scripts/generate-claude-chrome-descriptor.ts",
+    "apps/server/src/{computer,profiles,distribution}/**",
+    "apps/server/src/provider/Drivers/{ClaudeHome,CodexHomeLayout}*",
+    "packages/shared/src/{computer,profile,providerIntegrationCertification,macWebAuthn,appStatePaths,backendPaths}*",
+    "packages/shared/src/certification/**"
+  ]
+}

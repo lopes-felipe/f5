@@ -657,6 +657,7 @@ export interface DesktopPreviewTabState {
 }
 
 export interface DesktopBrowserProfile {
+  agentsAllowed?: boolean;
   selected?: boolean;
   id: string;
   name: string;
@@ -900,6 +901,12 @@ export interface DesktopBridge {
   readonly notifications?: DesktopNotificationsBridge;
   readonly appIcon?: DesktopAppIconBridge;
   htmlPreview?: (input: HtmlPreviewRequest) => Promise<HtmlPreviewResult>;
+  openActiveHtmlFilePreview?: (grant: {
+    url: string;
+    proof: string;
+    projectId?: string;
+  }) => Promise<void>;
+  closeActiveHtmlFilePreviewForProject?: (projectId: string) => Promise<void>;
   /** Consent for terminals and agents opening login URLs; requests arrive only on macOS. */
   browserOpen?: DesktopBrowserOpenBridge;
   cliCommand?: {
@@ -977,6 +984,7 @@ export interface DesktopPreviewBridge {
     list: () => Promise<DesktopBrowserProfile[]>;
     create: (name: string, persistent: boolean) => Promise<DesktopBrowserProfile>;
     select: (id: string) => Promise<void>;
+    setAgentsAllowed?: (id: string, allowed: boolean) => Promise<void>;
     delete: (id: string) => Promise<void>;
   };
   browserImport?: {
@@ -1007,11 +1015,11 @@ export interface DesktopPreviewBridge {
   cancelPickElement: (tabId: string) => Promise<void>;
   setViewport: (tabId: string, viewport: PreviewViewportSize | null) => Promise<boolean>;
   setColorScheme: (tabId: string, colorScheme: DesktopPreviewColorScheme) => Promise<boolean>;
-  captureScreenshot: (tabId: string) => Promise<PreviewArtifact>;
+  captureScreenshot: (tabId: string, agent?: boolean) => Promise<PreviewArtifact>;
   /** Screenshot and recording retention in days; null restores the default. */
   setArtifactRetention?: (days: number | null) => Promise<void>;
   recording?: {
-    start: (tabId: string) => Promise<DesktopPreviewRecordingStartResult>;
+    start: (tabId: string, agent?: boolean) => Promise<DesktopPreviewRecordingStartResult>;
     appendChunk: (recordingId: string, chunk: ArrayBuffer) => Promise<void>;
     stop: (recordingId: string) => Promise<PreviewArtifact>;
     discard: (recordingId: string) => Promise<void>;
@@ -1179,17 +1187,25 @@ export interface NativeApi {
     create: (input: ProfileCreateInput) => Promise<ProfileSummary>;
     update: (input: ProfileUpdateInput) => Promise<ProfileSummary>;
     remove: (input: { profileId: ProfileId }) => Promise<void>;
+    /** Another profile's transferable server settings, for "Copy from profile". */
+    readSettingsTransfer: (input: {
+      profileId: ProfileId;
+    }) => Promise<import("./settingsTransfer").ProfileSettingsTransfer>;
+    // A remote `environmentId` runs the account command on that host.
     loginStart: (input: {
       instanceId: import("./providerInstance").ProviderInstanceId;
       method?: "browser" | "device-code" | "install";
-    }) => Promise<{ handle: string }>;
-    input: (input: { handle: string; data: string }) => Promise<void>;
-    cancel: (input: { handle: string }) => Promise<void>;
+      environmentId?: string;
+    }) => Promise<{ handle: string; callbackPort?: number }>;
+    input: (input: { handle: string; data: string; environmentId?: string }) => Promise<void>;
+    cancel: (input: { handle: string; environmentId?: string }) => Promise<void>;
     logout: (input: {
       instanceId: import("./providerInstance").ProviderInstanceId;
+      environmentId?: string;
     }) => Promise<{ handle: string }>;
     accountStatus: (input: {
       instanceId: import("./providerInstance").ProviderInstanceId;
+      environmentId?: string;
     }) => Promise<unknown>;
   };
   dialogs: {
@@ -1214,7 +1230,11 @@ export interface NativeApi {
     refresh: (input: PreviewRefreshInput) => Promise<void>;
     close: (input: PreviewCloseInput) => Promise<void>;
     list: (input: PreviewListInput) => Promise<PreviewListResult>;
-    listLocalServers: (input?: PreviewListLocalServersInput) => Promise<DiscoveredLocalServerList>;
+    /** With a remote `environmentId`, lists servers that host's F5 terminals started. */
+    listLocalServers: (
+      input?: PreviewListLocalServersInput,
+      environmentId?: string,
+    ) => Promise<DiscoveredLocalServerList>;
     automation: {
       respond: (response: PreviewAutomationResponse) => Promise<void>;
       reportOwner: (owner: PreviewAutomationOwner) => Promise<PreviewAutomationRegistration>;
@@ -1268,7 +1288,9 @@ export interface NativeApi {
     writeFile: (
       input: EnvironmentPathInput<ProjectWriteFileInput>,
     ) => Promise<ProjectWriteFileResult>;
-    openHtmlPreview: (input: ProjectOpenHtmlPreviewInput) => Promise<{ url: string }>;
+    openHtmlPreview: (
+      input: ProjectOpenHtmlPreviewInput,
+    ) => Promise<{ url: string; proof: string; projectId?: string }>;
     issueAssetUrl: (input: ProjectIssueAssetUrlInput) => Promise<ProjectIssueAssetUrlResult>;
     readFile: (input: EnvironmentPathInput<ProjectReadFileInput>) => Promise<ProjectReadFileResult>;
     /** Replaces this client's watched files and directories for `cwd`. */
@@ -1350,7 +1372,8 @@ export interface NativeApi {
       status: "validated" | "repaired";
     }>;
     undoClaudeTranscriptRepair: (input: { threadId: ThreadId; backupId: string }) => Promise<void>;
-    getConfig: () => Promise<ServerConfig>;
+    /** With a remote `environmentId`, that host's configuration (providers, versions). */
+    getConfig: (environmentId?: string) => Promise<ServerConfig>;
     /** Slow routes, slow SQL statements and event-loop delay since the server started. */
     getHealth: () => Promise<ServerHealth>;
     getResourceUsage?: (

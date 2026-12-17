@@ -22,6 +22,7 @@ import { mcpBearerRedactionValues, mcpRemoteHeaders } from "@t3tools/shared/mcpT
 import { isMcpCredentialKey, createMcpDiagnosticsSanitizer } from "@t3tools/shared/mcpDiagnostics";
 import { Data, Effect } from "effect";
 import { resolvedMcpSecretsIn } from "./mcpResolvedSecrets.ts";
+import { mcpOAuthFetch } from "./hub/McpOAuth.ts";
 
 /** The SDK's stdio transport does not own a process group. Probes must also reap descendants. */
 export class ProbeStdioTransport implements Transport {
@@ -223,10 +224,17 @@ export function probeMcpServer(
             server.cwd ?? execution.cwd ?? execution.environment.HOME ?? homedir(),
           );
         } else {
+          const secureFetch = mcpOAuthFetch(
+            server.url,
+            Array.from(headers.keys()),
+            undefined,
+            undefined,
+            server.allowPrivateNetwork,
+          );
           const options = {
             requestInit: { headers, signal: controller.signal },
             fetch: async (url: string | URL, init?: RequestInit) =>
-              fetch(url, {
+              secureFetch(url, {
                 ...init,
                 signal: AbortSignal.any([
                   controller.signal,

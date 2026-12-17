@@ -1,1 +1,0 @@
-- When an ACP agent rejects a model selection, F5 names the selected model and explains how to retry.

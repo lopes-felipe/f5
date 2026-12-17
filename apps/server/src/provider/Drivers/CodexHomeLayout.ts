@@ -1,6 +1,7 @@
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { realpathSync, symlinkSync } from "node:fs";
+import * as NodeFsPromises from "node:fs/promises";
 import { createHash } from "node:crypto";
 
 import { ProviderDriverKind, type CodexSettings } from "@t3tools/contracts";
@@ -386,14 +387,18 @@ const readLinkState = Effect.fn("CodexHomeLayout.readLinkState")(function* (
         }
         if (isNotSymlinkError(error)) {
           if (platform === "win32" && targetPath) {
-            const stats = yield* Effect.all(
-              [fileSystem.stat(linkPath), fileSystem.stat(targetPath)],
-              { concurrency: "unbounded" },
+            // NTFS file IDs keep a reuse counter in their high bits, so they often
+            // exceed 2^53 and a number `ino` loses precision. Compare exact bigints.
+            const stats = yield* Effect.tryPromise(() =>
+              Promise.all([
+                NodeFsPromises.stat(linkPath, { bigint: true }),
+                NodeFsPromises.stat(targetPath, { bigint: true }),
+              ]),
             ).pipe(Effect.option);
             if (
               stats._tag === "Some" &&
-              stats.value[0].type === "File" &&
-              stats.value[1].type === "File" &&
+              stats.value[0].isFile() &&
+              stats.value[1].isFile() &&
               // Some Windows filesystems/adapters report an unavailable inode as
               // zero. Matching unknown identities cannot prove a hard link.
               hasKnownFileIdentity(stats.value[0].ino) &&

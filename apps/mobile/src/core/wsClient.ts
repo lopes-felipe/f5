@@ -145,8 +145,11 @@ export async function pairPhone(
     appVersion: string;
     bundleId: string;
   },
+  /** Checked once the host's identity is known, before it registers this phone. */
+  admit?: (serverId: string) => void,
 ): Promise<PairedServer> {
   const { origin, status } = await findOrigin(input.origins, input.serverId);
+  admit?.(status.serverId);
   const paired = decodePair(
     await http(origin, "/pair", {
       payload: {

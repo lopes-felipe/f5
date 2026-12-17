@@ -100,6 +100,7 @@ const McpRemoteServerDefinition = Schema.Struct({
   cwd: UnsupportedMcpField,
   url: TrimmedNonEmptyString,
   headers: Schema.optional(McpStringRecord),
+  allowPrivateNetwork: Schema.optional(Schema.Boolean),
   ...McpCommonServerFields,
 });
 

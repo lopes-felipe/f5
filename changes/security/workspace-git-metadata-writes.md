@@ -1,0 +1,2 @@
+- Reject workspace file writes that target Git metadata paths, including linked worktree metadata.
+- Disable repository fsmonitor commands in F5-managed Git invocations and hooks during checkpoint reference updates.

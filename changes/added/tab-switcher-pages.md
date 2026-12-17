@@ -1,0 +1,1 @@
+- Ctrl+Tab now switches to every F5 page you have visited, including Home, Usage, Upstream, Scheduled and Worktrees, and returns to Pull Requests and Usage with their last filters.

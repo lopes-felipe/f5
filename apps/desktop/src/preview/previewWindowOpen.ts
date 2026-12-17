@@ -1,6 +1,6 @@
 import type { BrowserWindow, WebContents } from "electron";
 
-import { createDeferredNavigationStopper, gateMainFrameRequests } from "./previewNavigationGuard";
+import { createDeferredNavigationStopper, gatePreviewRequests } from "./previewNavigationGuard";
 
 /**
  * The parent tab's live navigation policy. Popups opened while the agent drives the tab
@@ -107,7 +107,9 @@ export function registerPreviewWindowOpen(
     });
     if (agent) {
       const navigationStopper = createDeferredNavigationStopper(child.webContents);
-      gateMainFrameRequests(child.webContents, isRefused);
+      gatePreviewRequests(child.webContents, (url) =>
+        isRefused(url.replace(/^ws(s?):/u, "http$1:")),
+      );
       child.webContents.on("will-redirect", (details) => {
         if (details.isMainFrame && refuse(details.url)) details.preventDefault();
       });

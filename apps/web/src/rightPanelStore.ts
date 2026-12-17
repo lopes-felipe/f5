@@ -5,6 +5,8 @@ import { useAgentTranscriptStore, transcriptKey } from "./lib/agentTranscriptSto
 
 export type RightPanelSurface =
   | { id: `side:${string}`; kind: "side-chat"; threadId: ThreadId; title: string }
+  /** Any other thread opened beside the main one (split view). */
+  | { id: `thread:${string}`; kind: "thread"; threadId: ThreadId; title: string }
   | {
       id: `agent:${string}`;
       kind: "agent-transcript";
@@ -50,6 +52,19 @@ export interface OpenFileSurfaceInput {
 
 interface RightPanelStoreState {
   openSideChat: (threadId: ThreadId, childId: ThreadId, title: string) => void;
+  /** Opens `otherId` beside the main thread `threadId` (split view). */
+  openThreadBeside: (threadId: ThreadId, otherId: ThreadId, title: string) => void;
+  /**
+   * Swaps the main thread with a thread or side chat open beside it: the
+   * surface leaves the old main's panel and the old main opens beside the new
+   * one (as a side chat when it is one of the new main's). Returns the new
+   * main thread, or null when the surface is not a thread. The caller navigates.
+   */
+  makeMainThread: (
+    threadId: ThreadId,
+    surfaceId: string,
+    main: { readonly title: string; readonly sideChatOf: ThreadId | null },
+  ) => ThreadId | null;
   userActionRevisionByThreadId: Record<string, number>;
   proactiveDiffTurnIdByThreadId: Record<string, TurnId>;
   proactivePullRequestKeyByThreadId: Record<string, string>;
@@ -57,6 +72,25 @@ interface RightPanelStoreState {
   finishProactiveDiffNavigation: (threadId: ThreadId) => void;
   proactiveTurnBaselineByThreadId: Record<string, { turnId: TurnId; revision: number }>;
   captureProactiveTurnRevision: (threadId: ThreadId, turnId: TurnId) => number;
+  /**
+   * Panels docked because a wide window had room, keyed by thread, with the
+   * user-action revision at the time and whether the dock added the tab.
+   * A user action on the thread's panel drops the entry.
+   */
+  autoDockByThreadId: Record<string, { surfaceId: string; revision: number; added: boolean }>;
+  /**
+   * Wide-window dock: opens the surface as an automatic (non-user) change and
+   * returns whether it did. A Diff dock is marked as a pending proactive diff
+   * navigation, so the caller must navigate to it (route reconciliation would
+   * otherwise close a Diff the URL does not ask for).
+   */
+  autoDock: (threadId: ThreadId, kind: "plan" | "diff") => boolean;
+  /**
+   * Undoes an untouched auto-dock: closes the panel only while the docked tab
+   * is the one showing, and removes the tab only if the dock added it.
+   * Returns the docked kind when the dock was still in effect.
+   */
+  autoUndock: (threadId: ThreadId) => "plan" | "diff" | null;
   openProactive: (
     threadId: ThreadId,
     request:
@@ -85,7 +119,7 @@ interface RightPanelStoreState {
     threadId: ThreadId,
     kind: Exclude<
       RightPanelSurfaceKind,
-      "file" | "pull-request" | "agent-transcript" | "side-chat"
+      "file" | "pull-request" | "agent-transcript" | "side-chat" | "thread"
     >,
   ) => void;
   /**
@@ -96,7 +130,7 @@ interface RightPanelStoreState {
     threadId: ThreadId,
     kind: Exclude<
       RightPanelSurfaceKind,
-      "file" | "pull-request" | "agent-transcript" | "side-chat"
+      "file" | "pull-request" | "agent-transcript" | "side-chat" | "thread"
     >,
     options?: { readonly activate?: boolean },
   ) => void;
@@ -134,7 +168,10 @@ function threadKey(threadId: ThreadId): string {
 }
 
 function singletonSurface(
-  kind: Exclude<RightPanelSurfaceKind, "file" | "pull-request" | "agent-transcript" | "side-chat">,
+  kind: Exclude<
+    RightPanelSurfaceKind,
+    "file" | "pull-request" | "agent-transcript" | "side-chat" | "thread"
+  >,
 ): RightPanelSurface {
   switch (kind) {
     case "diff":
@@ -159,6 +196,39 @@ export function createFileRightPanelSurface(input: OpenFileSurfaceInput): RightP
     ...(input.endLine ? { endLine: input.endLine } : {}),
     ...(input.column ? { column: input.column } : {}),
   };
+}
+
+function threadBesideSurface(threadId: ThreadId, title: string): RightPanelSurface {
+  return { id: `thread:${threadId}`, kind: "thread", threadId, title };
+}
+
+function sideChatSurface(threadId: ThreadId, title: string): RightPanelSurface {
+  return { id: `side:${threadId}`, kind: "side-chat", threadId, title };
+}
+
+/**
+ * The panel without any tab showing `threadId` as a conversation (split or
+ * side chat), with a surviving tab selected; the same object when there is none.
+ */
+function withoutThreadSurfaces(
+  panel: ThreadRightPanelState,
+  threadId: ThreadId,
+): ThreadRightPanelState {
+  const surfaces = panel.surfaces.filter(
+    (surface) => !(isThreadSurface(surface) && surface.threadId === threadId),
+  );
+  if (surfaces.length === panel.surfaces.length) return panel;
+  const activeSurfaceId = surfaces.some((surface) => surface.id === panel.activeSurfaceId)
+    ? panel.activeSurfaceId
+    : (surfaces.at(-1)?.id ?? null);
+  return { ...panel, isOpen: panel.isOpen && surfaces.length > 0, surfaces, activeSurfaceId };
+}
+
+/** Thread-like surfaces render a whole embedded conversation and split the window evenly. */
+export function isThreadSurface(
+  surface: RightPanelSurface | null | undefined,
+): surface is Extract<RightPanelSurface, { kind: "thread" | "side-chat" }> {
+  return surface?.kind === "thread" || surface?.kind === "side-chat";
 }
 
 function upsertSurface(
@@ -267,6 +337,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()((automaticSet, 
         ...state.userActionRevisionByThreadId,
       };
       const pending = { ...state.pendingProactiveDiffNavigationByThreadId };
+      const autoDocks = next.autoDockByThreadId ?? { ...state.autoDockByThreadId };
       for (const key of new Set([
         ...Object.keys(state.byThreadId),
         ...Object.keys(next.byThreadId),
@@ -274,12 +345,15 @@ export const useRightPanelStore = create<RightPanelStoreState>()((automaticSet, 
         if (state.byThreadId[key] !== next.byThreadId[key]) {
           if (!next.userActionRevisionByThreadId) revisions[key] = (revisions[key] ?? 0) + 1;
           delete pending[key];
+          // The user has made the panel theirs: never undock it later.
+          delete autoDocks[key];
         }
       }
       return {
         ...next,
         userActionRevisionByThreadId: revisions,
         pendingProactiveDiffNavigationByThreadId: pending,
+        autoDockByThreadId: autoDocks,
       };
     });
   return {
@@ -294,6 +368,65 @@ export const useRightPanelStore = create<RightPanelStoreState>()((automaticSet, 
         return { pendingProactiveDiffNavigationByThreadId: rest };
       }),
     proactiveTurnBaselineByThreadId: {},
+    autoDockByThreadId: {},
+    autoDock: (threadId, kind) => {
+      let docked = false;
+      automaticSet((state) => {
+        const current = selectThreadRightPanelState(state.byThreadId, threadId);
+        if (current.isOpen) return state;
+        const surface = singletonSurface(kind);
+        docked = true;
+        return {
+          byThreadId: updateThread(state.byThreadId, threadId, (panel) =>
+            upsertSurface(panel, surface),
+          ),
+          autoDockByThreadId: {
+            ...state.autoDockByThreadId,
+            [threadId]: {
+              surfaceId: surface.id,
+              revision: state.userActionRevisionByThreadId[threadId] ?? 0,
+              added: !current.surfaces.some((entry) => entry.id === surface.id),
+            },
+          },
+          pendingProactiveDiffNavigationByThreadId:
+            kind === "diff"
+              ? { ...state.pendingProactiveDiffNavigationByThreadId, [threadId]: true }
+              : state.pendingProactiveDiffNavigationByThreadId,
+        };
+      });
+      return docked;
+    },
+    autoUndock: (threadId) => {
+      let undocked: "plan" | "diff" | null = null;
+      automaticSet((state) => {
+        const dock = state.autoDockByThreadId[threadId];
+        if (!dock) return state;
+        const { [threadId]: _dock, ...autoDockByThreadId } = state.autoDockByThreadId;
+        const untouched = (state.userActionRevisionByThreadId[threadId] ?? 0) === dock.revision;
+        if (!untouched) return { autoDockByThreadId };
+        undocked = dock.surfaceId === "diff" ? "diff" : "plan";
+        return {
+          autoDockByThreadId,
+          byThreadId: updateThread(state.byThreadId, threadId, (panel) => {
+            // Another automatic open (a proactive PR or Diff) may show now:
+            // leave the panel open on it.
+            const showingDock = panel.isOpen && panel.activeSurfaceId === dock.surfaceId;
+            const surfaces = dock.added
+              ? panel.surfaces.filter((surface) => surface.id !== dock.surfaceId)
+              : panel.surfaces;
+            const activeSurfaceId = surfaces.some((surface) => surface.id === panel.activeSurfaceId)
+              ? panel.activeSurfaceId
+              : (surfaces[0]?.id ?? null);
+            return {
+              isOpen: showingDock ? false : panel.isOpen && surfaces.length > 0,
+              surfaces,
+              activeSurfaceId,
+            };
+          }),
+        };
+      });
+      return undocked;
+    },
     captureProactiveTurnRevision: (threadId, turnId) => {
       const state = get();
       const previous = state.proactiveTurnBaselineByThreadId[threadId];
@@ -366,14 +499,51 @@ export const useRightPanelStore = create<RightPanelStoreState>()((automaticSet, 
     openSideChat: (threadId, childId, title) =>
       set((state) => ({
         byThreadId: updateThread(state.byThreadId, threadId, (current) =>
-          upsertSurface(current, {
-            id: `side:${childId}`,
-            kind: "side-chat",
-            threadId: childId,
-            title,
-          }),
+          upsertSurface(withoutThreadSurfaces(current, childId), sideChatSurface(childId, title)),
         ),
       })),
+    openThreadBeside: (threadId, otherId, title) => {
+      if (otherId === threadId) return;
+      set((state) => ({
+        byThreadId: updateThread(state.byThreadId, threadId, (current) =>
+          upsertSurface(
+            withoutThreadSurfaces(current, otherId),
+            threadBesideSurface(otherId, title),
+          ),
+        ),
+      }));
+    },
+    makeMainThread: (threadId, surfaceId, main) => {
+      const panel = selectThreadRightPanelState(get().byThreadId, threadId);
+      const surface = panel.surfaces.find((entry) => entry.id === surfaceId);
+      if (!surface || (surface.kind !== "thread" && surface.kind !== "side-chat")) return null;
+      const nextMain = surface.threadId;
+      // The old main returns as the kind it is to the new one: a side chat of
+      // its parent stays a side chat, never a second, plain thread tab.
+      const returning =
+        main.sideChatOf === nextMain
+          ? sideChatSurface(threadId, main.title)
+          : threadBesideSurface(threadId, main.title);
+      set((state) => {
+        const withoutSurface = updateThread(state.byThreadId, threadId, (current) => {
+          const surfaces = current.surfaces.filter((entry) => entry.id !== surfaceId);
+          return {
+            isOpen: current.isOpen && surfaces.length > 0,
+            surfaces,
+            activeSurfaceId:
+              current.activeSurfaceId === surfaceId
+                ? (surfaces.at(-1)?.id ?? null)
+                : current.activeSurfaceId,
+          };
+        });
+        return {
+          byThreadId: updateThread(withoutSurface, nextMain, (current) =>
+            upsertSurface(withoutThreadSurfaces(current, threadId), returning),
+          ),
+        };
+      });
+      return nextMain;
+    },
     byThreadId: {},
     closedHistory: [],
     tabMenuThreadId: null,
@@ -575,14 +745,26 @@ export const useRightPanelStore = create<RightPanelStoreState>()((automaticSet, 
           state.proactivePullRequestKeyByThreadId;
         const { [key]: _navigation, ...pendingProactiveDiffNavigationByThreadId } =
           state.pendingProactiveDiffNavigationByThreadId;
+        const { [key]: _dock, ...autoDockByThreadId } = state.autoDockByThreadId;
+        // Other threads may show this one beside them (split or side chat):
+        // drop those tabs too, so none can load or swap to a missing thread.
+        for (const [owner, panel] of Object.entries(byThreadId)) {
+          const next = withoutThreadSurfaces(panel, threadId);
+          if (next !== panel) byThreadId[owner] = next;
+        }
         return {
           byThreadId,
+          autoDockByThreadId,
           userActionRevisionByThreadId,
           proactiveDiffTurnIdByThreadId,
           proactiveTurnBaselineByThreadId,
           proactivePullRequestKeyByThreadId,
           pendingProactiveDiffNavigationByThreadId,
-          closedHistory: state.closedHistory.filter((entry) => entry.threadId !== threadId),
+          closedHistory: state.closedHistory.filter(
+            (entry) =>
+              entry.threadId !== threadId &&
+              !(isThreadSurface(entry.surface) && entry.surface.threadId === threadId),
+          ),
           tabMenuThreadId: state.tabMenuThreadId === threadId ? null : state.tabMenuThreadId,
         };
       }),

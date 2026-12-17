@@ -1,0 +1,1 @@
+- Generate a unique password for each locally spawned OpenCode server when no password is configured.

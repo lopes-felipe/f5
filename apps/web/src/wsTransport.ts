@@ -1,4 +1,6 @@
 import { registerBrowserResourceReader } from "./lib/performanceCounters";
+import { BROWSER_SESSION_PROTOCOL } from "@t3tools/shared/backendPaths";
+import { clearOriginBrowserSession, originBrowserSession } from "./lib/browserSessionAuth";
 import { raceWithAbort } from "@t3tools/shared/abortSignal";
 import {
   isReadOnlyRpc,
@@ -15,8 +17,11 @@ import {
   subscribeProtocolState,
 } from "./protocolState";
 import {
+  F5_PROTOCOL_MIN_SERVER,
+  F5_PROTOCOL_MIN_SERVER_QUERY,
   F5_PROTOCOL_VERSION,
   F5_PROTOCOL_QUERY,
+  protocolsCompatible,
   F5_UPGRADE_REQUIRED_CLOSE_CODE,
   F5_UPGRADE_REQUIRED_MESSAGE,
   WS_CHANNELS,
@@ -40,6 +45,7 @@ import {
   clearTrackedSlowRpcRequests,
   trackSlowRpcRequestSent,
 } from "./requestLatencyState";
+import { assertRemoteSupports } from "./remoteRuntimeTooOld";
 import { countRpcDiagnostic, recordRpcQueueWait } from "./rpcDiagnostics";
 import {
   getWsConnectionState,
@@ -119,6 +125,10 @@ const NON_RETRYABLE_QUERY_CODES = new Set([
   "ResponseEncodeFailed",
   "WorkspaceSearchRestricted",
 ]);
+
+/** A remote environment refused this client's protocol; reloading the window cannot fix it. */
+export const REMOTE_PROTOCOL_REJECTED_MESSAGE =
+  "The F5 runtime on this host does not accept this version of F5. Update the remote runtime or F5 on this computer.";
 
 function serverStartFailedError(message: string | undefined): WsRequestError {
   return new WsRequestError(message ?? "The F5 server failed to start.", "ServerStartFailed");
@@ -247,52 +257,80 @@ function probeRuntime(result: unknown): ServerRuntimeReadiness | null {
   return { state, revision, ...(typeof message === "string" ? { message } : {}) };
 }
 
-function authTokenFromLocationHash(): string | null {
+function authFromLocationHash(): { launchCode: string } | { token: string } | null {
   const hash = window.location.hash.replace(/^#/u, "");
-  const token = new URLSearchParams(hash).get("token")?.trim();
-  return token && token.length > 0 ? token : null;
-}
-
-function scrubAuthTokenFromLocationHash(): void {
-  const params = new URLSearchParams(window.location.hash.replace(/^#/u, ""));
-  if (!params.has("token")) return;
+  const params = new URLSearchParams(hash);
+  if (!params.has("token") && !params.has("launch")) return null;
+  const launchCode = params.get("launch")?.trim();
+  const token = params.get("token")?.trim();
   params.delete("token");
+  params.delete("launch");
   const nextHash = params.size > 0 ? `#${params.toString()}` : "";
   window.history.replaceState(
     window.history.state,
     "",
     `${window.location.pathname}${window.location.search}${nextHash}`,
   );
+  return launchCode ? { launchCode } : token ? { token } : null;
 }
 
-async function ensureBrowserAuthSession(signal: AbortSignal): Promise<void> {
-  const token = authTokenFromLocationHash();
-  if (token) {
-    const response = await fetch(AUTH_SESSION_PATH, {
+let pendingBrowserCredential: ReturnType<typeof authFromLocationHash> = null;
+let pendingOriginSession: string | undefined;
+
+async function ensureBrowserAuthSession(
+  signal: AbortSignal,
+  backendOrigin: string,
+): Promise<string | undefined> {
+  const credential = (pendingBrowserCredential =
+    authFromLocationHash() ?? pendingBrowserCredential);
+  const credentials = backendOrigin ? "include" : "same-origin";
+  if (credential) {
+    const response = await fetch(backendOrigin + AUTH_SESSION_PATH, {
       method: "POST",
       signal,
-      credentials: "same-origin",
+      credentials,
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token }),
+      body: JSON.stringify(credential),
     });
-    signal.throwIfAborted();
+    if (pendingBrowserCredential === credential) pendingBrowserCredential = null;
     if (!response.ok) {
-      throw new Error("F5 authentication failed. Check the remote access token.");
+      throw new Error("F5 authentication failed. Open a fresh sign-in link.");
     }
-    scrubAuthTokenFromLocationHash();
-    return;
+    if (response.status === 204) {
+      pendingOriginSession = undefined;
+      await clearOriginBrowserSession(backendOrigin, signal);
+      return undefined;
+    }
+    const result = (await response.json()) as { session?: string };
+    pendingOriginSession = result.session;
   }
-
-  const response = await fetch(AUTH_STATUS_PATH, {
-    method: "GET",
-    signal,
-    credentials: "same-origin",
-    cache: "no-store",
-  });
-  signal.throwIfAborted();
-  if (!response.ok) {
-    throw new Error("F5 authentication is required. Open the authenticated remote access URL.");
+  if (pendingOriginSession) {
+    const session = await originBrowserSession(backendOrigin, signal, pendingOriginSession);
+    pendingOriginSession = undefined;
+    return session;
   }
+  const status = (session?: string) =>
+    fetch(backendOrigin + AUTH_STATUS_PATH, {
+      signal,
+      credentials,
+      cache: "no-store",
+      // An explicit header bypasses the worker's cached bearer during mode discovery.
+      headers: { Authorization: session ? "Bearer " + session : "" },
+    });
+  const response = await status();
+  const authStatus = (await response.json().catch(() => null)) as { originBound?: boolean } | null;
+  if (authStatus?.originBound) {
+    const session = await originBrowserSession(backendOrigin, signal);
+    if (session) {
+      const verified = await status(session);
+      await verified.body?.cancel();
+      if (verified.ok) return session;
+    }
+  } else if (authStatus) {
+    await clearOriginBrowserSession(backendOrigin, signal);
+    if (response.ok) return undefined;
+  }
+  throw new Error("F5 authentication is required. Open the authenticated remote access URL.");
 }
 
 export class WsTransport {
@@ -341,6 +379,7 @@ export class WsTransport {
   private readonly url: string;
   private readonly usesDesktopBridge: boolean;
   private readonly browserSessionAuth: boolean;
+  private readonly browserAuthOrigin: string;
   private readonly handleWindowFocus = () => this.handleForegroundSignal();
   private readonly handleWindowOnline = () => this.handleForegroundSignal();
   private readonly handleVisibilityChange = () => {
@@ -350,6 +389,7 @@ export class WsTransport {
 
   private unregisterResourceReader: (() => void) | undefined;
   private readonly environmentId: string | undefined;
+  private readonly environmentName: (() => string | undefined) | undefined;
   private readonly routeRequest:
     | (<T>(
         method: string,
@@ -358,10 +398,20 @@ export class WsTransport {
       ) => Promise<T> | undefined)
     | undefined;
   private remoteSynchronized = false;
+  /** Set once a remote refuses this client's protocol; the transport stops reconnecting. */
+  private protocolRejected = false;
+  private readonly protocolRejectedListeners = new Set<(message: string) => void>();
+  /** The protocol a remote environment's server reported; local servers always match. */
+  private serverProtocol: number = F5_PROTOCOL_VERSION;
+  get serverProtocolVersion(): number {
+    return this.serverProtocol;
+  }
   constructor(
     url?: string,
     environment?: {
       readonly id?: string;
+      /** Names the remote host in errors; read at call time so renames show up. */
+      readonly name?: () => string | undefined;
       readonly routeRequest?: <T>(
         method: string,
         params: unknown,
@@ -370,6 +420,7 @@ export class WsTransport {
     },
   ) {
     this.environmentId = environment?.id;
+    this.environmentName = environment?.name;
     this.routeRequest = environment?.routeRequest;
     if (!this.environmentId) {
       this.unregisterResourceReader = registerBrowserResourceReader("transport", () => ({
@@ -390,8 +441,9 @@ export class WsTransport {
         : envUrl && envUrl.length > 0
           ? envUrl
           : `${window.location.protocol === "https:" ? "wss" : "ws"}://${window.location.hostname}:${window.location.port}`);
-    this.browserSessionAuth =
-      url === undefined && !(bridgeUrl && bridgeUrl.length > 0) && !(envUrl && envUrl.length > 0);
+    this.browserSessionAuth = url === undefined && !this.usesDesktopBridge;
+    this.browserAuthOrigin =
+      this.browserSessionAuth && envUrl ? new URL(envUrl.replace(/^ws/iu, "http")).origin : "";
 
     if (!this.environmentId)
       this.unregisterReconnectHandler = registerWsTransportReconnectHandler(() => this.reconnect());
@@ -416,6 +468,19 @@ export class WsTransport {
         }
       });
     this.connect();
+  }
+
+  /** Runs when a remote environment refuses this client's protocol. */
+  onProtocolRejected(listener: (message: string) => void): () => void {
+    this.protocolRejectedListeners.add(listener);
+    return () => this.protocolRejectedListeners.delete(listener);
+  }
+
+  private rejectRemoteProtocol(): void {
+    this.protocolRejected = true;
+    this.failPendingRequests(REMOTE_PROTOCOL_REJECTED_MESSAGE);
+    for (const listener of this.protocolRejectedListeners)
+      listener(REMOTE_PROTOCOL_REJECTED_MESSAGE);
   }
 
   markEnvironmentSynchronized() {
@@ -463,6 +528,14 @@ export class WsTransport {
   ): Promise<T> {
     const routed = this.routeRequest?.<T>(method, params, options);
     if (routed) return routed;
+    // Every call on a remote transport passes here, so no caller can reach a method the
+    // remote runtime predates.
+    if (this.environmentId)
+      assertRemoteSupports(
+        method,
+        this.serverProtocol,
+        this.environmentName?.() ?? "this remote host",
+      );
     if (params && typeof params === "object" && "environmentId" in params) {
       const { environmentId: _environmentId, ...body } = params;
       params = body;
@@ -857,7 +930,7 @@ export class WsTransport {
   }
 
   private connect() {
-    if (this.disposed || getProtocolState().upgradeRequired) {
+    if (this.disposed || this.protocolRejected || getProtocolState().upgradeRequired) {
       return;
     }
 
@@ -868,13 +941,16 @@ export class WsTransport {
       const controller = new AbortController();
       this.authController = controller;
       const timer = setTimeout(() => controller.abort(), CONNECTION_TIMEOUT_MS);
-      void raceWithAbort(ensureBrowserAuthSession(controller.signal), controller.signal)
+      void raceWithAbort(
+        ensureBrowserAuthSession(controller.signal, this.browserAuthOrigin),
+        controller.signal,
+      )
         .then(
-          () => {
+          (session) => {
             if (generation !== this.authGeneration || this.disposed) return;
             this.authConnectInFlight = false;
             this.authController = null;
-            this.openSocket();
+            this.openSocket(session);
           },
           (error: unknown) => {
             if (
@@ -903,7 +979,7 @@ export class WsTransport {
     this.openSocket();
   }
 
-  private openSocket() {
+  private openSocket(session?: string) {
     if (this.disposed || getProtocolState().upgradeRequired) return;
 
     if (!this.environmentId) noteWsConnectionAttempt();
@@ -914,7 +990,10 @@ export class WsTransport {
     );
     if (this.environmentId) url.pathname = "/env/" + this.environmentId + "/";
     url.searchParams.set(F5_PROTOCOL_QUERY, String(F5_PROTOCOL_VERSION));
-    const ws = new WebSocket(url.toString());
+    url.searchParams.set(F5_PROTOCOL_MIN_SERVER_QUERY, String(F5_PROTOCOL_MIN_SERVER));
+    const ws = session
+      ? new WebSocket(url.toString(), [BROWSER_SESSION_PROTOCOL, session])
+      : new WebSocket(url.toString());
     let openedAtMs: number | null = null;
     const generation = ++this.socketGeneration;
     this.ws = ws;
@@ -968,12 +1047,14 @@ export class WsTransport {
 
       this.detachAuthoritativeSocket();
       if (event.code === F5_UPGRADE_REQUIRED_CLOSE_CODE) {
-        if (!this.environmentId) requireProtocolUpgrade();
-        this.failPendingRequests(F5_UPGRADE_REQUIRED_MESSAGE);
-        if (!this.environmentId) {
-          noteWsConnectionClosed();
-          noteWsConnectionError(F5_UPGRADE_REQUIRED_MESSAGE);
+        if (this.environmentId) {
+          this.rejectRemoteProtocol();
+          return;
         }
+        requireProtocolUpgrade();
+        this.failPendingRequests(F5_UPGRADE_REQUIRED_MESSAGE);
+        noteWsConnectionClosed();
+        noteWsConnectionError(F5_UPGRADE_REQUIRED_MESSAGE);
         return;
       }
       this.failPendingRequests(WS_CONNECTION_CLOSED_MESSAGE, true);
@@ -1011,7 +1092,7 @@ export class WsTransport {
   }
 
   private handleForegroundSignal(): void {
-    if (this.disposed || getProtocolState().upgradeRequired) return;
+    if (this.disposed || this.protocolRejected || getProtocolState().upgradeRequired) return;
     const now = Date.now();
     const longResume =
       document.visibilityState === "visible" &&
@@ -1229,17 +1310,31 @@ export class WsTransport {
     const message = result.success;
     if (isWsPushMessage(message)) {
       if (message.channel === WS_CHANNELS.serverWelcome) {
-        if (
-          !message.data.bootstrap ||
-          message.data.bootstrap.protocolVersion !== F5_PROTOCOL_VERSION
-        ) {
-          if (!this.environmentId) requireProtocolUpgrade();
-          this.failPendingRequests(F5_UPGRADE_REQUIRED_MESSAGE);
-          if (!this.environmentId) noteWsConnectionError(F5_UPGRADE_REQUIRED_MESSAGE);
+        const bootstrap = message.data.bootstrap;
+        // The local server is the same build, so a mismatch means a stale renderer. A remote
+        // environment may run another build inside the compatibility window.
+        const compatible =
+          bootstrap !== undefined &&
+          (this.environmentId
+            ? protocolsCompatible({
+                client: F5_PROTOCOL_VERSION,
+                clientMinServer: F5_PROTOCOL_MIN_SERVER,
+                server: bootstrap.protocolVersion,
+                serverMinClient: bootstrap.minClientProtocolVersion,
+              })
+            : bootstrap.protocolVersion === F5_PROTOCOL_VERSION);
+        if (!compatible) {
+          if (this.environmentId) this.rejectRemoteProtocol();
+          else {
+            requireProtocolUpgrade();
+            this.failPendingRequests(F5_UPGRADE_REQUIRED_MESSAGE);
+            noteWsConnectionError(F5_UPGRADE_REQUIRED_MESSAGE);
+          }
           this.ws?.close(F5_UPGRADE_REQUIRED_CLOSE_CODE, "upgrade-required");
           return;
         }
-        if (!this.environmentId) setServerBootstrap(message.data.bootstrap);
+        this.serverProtocol = bootstrap.protocolVersion;
+        if (!this.environmentId) setServerBootstrap(bootstrap);
         if (message.data.runtime) {
           // The welcome starts this socket's readiness history.
           this.runtime = null;
@@ -1436,7 +1531,7 @@ export class WsTransport {
   }
 
   private scheduleReconnect(lostOpenSocket = false) {
-    if (this.disposed || this.reconnectTimer !== null) {
+    if (this.disposed || this.protocolRejected || this.reconnectTimer !== null) {
       return;
     }
 

@@ -1,0 +1,1 @@
+- Restrict main-window navigation, permissions, and attention controls to the F5 renderer origin.

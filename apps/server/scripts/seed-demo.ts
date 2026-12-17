@@ -1768,7 +1768,7 @@ const seedProgram = Effect.gen(function* () {
       //   2. `thread.activity.append` (kind=tool.completed, itemType=file_change,
       //      with matching fileChangeId) — surfaces the inline "File change"
       //      card in the chat timeline with the "Hide diff" toggle, which is
-      //      what `apps/web/src/session-logic.ts::deriveWorkLogEntries` looks
+      //      what `apps/web/src/workLog/deriveWorkLogEntries.ts` looks
       //      for. Without this activity, the diff exists in the projection but
       //      no card renders inline next to the assistant message.
       for (const fileChange of chat.fileChanges ?? []) {

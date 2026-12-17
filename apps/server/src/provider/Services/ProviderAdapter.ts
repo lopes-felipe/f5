@@ -137,7 +137,7 @@ export interface ProviderMcpApps<TError> {
     readonly tool: string;
     readonly arguments: Record<string, unknown>;
     readonly sessionIdentity: string;
-    readonly approved: boolean;
+    readonly toolDigest: string;
   }) => Effect.Effect<unknown, TError>;
   readonly readResource: (input: {
     readonly originCallId?: string;

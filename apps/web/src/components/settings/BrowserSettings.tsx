@@ -8,19 +8,30 @@ import type {
   DesktopBrowserImportProgress,
 } from "@t3tools/contracts";
 import { useSettings, useUpdateSettings } from "../../hooks/useSettings";
+import { pickSettings } from "../../hooks/settingsSelection";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { PreviewExternalHostsEditor } from "./PreviewExternalHostsEditor";
-import { SettingsCard, SettingsRow } from "./SettingsCard";
+import { SettingsAdvancedGate, SettingsCard, SettingsRow } from "./SettingsCard";
+
+const selectBrowserSettings = pickSettings([
+  "enableAgentBrowserAccess",
+  "linkOpenTarget",
+  "previewDefaults",
+  "previewExternalHosts",
+  "pullRequestLinksOpenInApp",
+  "snapShotEnabled",
+  "snapShotShortcut",
+]);
 
 const LINK_TARGET_LABELS = { system: "System browser", preview: "F5 preview" } as const;
 const COLOR_SCHEME_LABELS = { system: "System", light: "Light", dark: "Dark" } as const;
 
 export function BrowserSettings() {
-  const settings = useSettings();
+  const settings = useSettings(selectBrowserSettings);
   const { updateSettings } = useUpdateSettings();
   const preview = window.desktopBridge?.preview,
     snapShot = window.desktopBridge?.snapShot;
@@ -92,49 +103,13 @@ export function BrowserSettings() {
           {error}
         </p>
       ) : null}
-      <SettingsCard title="Links" description="Where links you click in F5 open.">
-        <SettingsRow
-          title="Open links in"
-          control={
-            <Select
-              value={settings.linkOpenTarget}
-              onValueChange={(value) => {
-                if (value === "system" || value === "preview")
-                  updateSettings({ linkOpenTarget: value });
-              }}
-            >
-              <SelectTrigger className="w-56" aria-label="Open links in">
-                <SelectValue>{LINK_TARGET_LABELS[settings.linkOpenTarget]}</SelectValue>
-              </SelectTrigger>
-              <SelectPopup align="end">
-                <SelectItem value="system">{LINK_TARGET_LABELS.system}</SelectItem>
-                <SelectItem value="preview" disabled={!preview}>
-                  {LINK_TARGET_LABELS.preview}
-                </SelectItem>
-              </SelectPopup>
-            </Select>
-          }
-        />
-        <SettingsRow
-          title="Open pull request links on the forge"
-          description="Open PR links in your system browser. Command, Control and middle clicks always use the system browser."
-          control={
-            <Switch
-              aria-label="Open pull request links on the forge"
-              checked={!settings.pullRequestLinksOpenInApp}
-              onCheckedChange={(external) =>
-                updateSettings({ pullRequestLinksOpenInApp: !external })
-              }
-            />
-          }
-        />
-      </SettingsCard>
 
       <SettingsCard
         title="Agent access"
         description="What agents may do in the F5 preview and other browsers. Projects can override these."
       >
         <SettingsRow
+          settingId="browser.agent-access"
           title="Agent browser access"
           description="Let agents open, read, and drive pages in the F5 preview."
           control={
@@ -163,7 +138,10 @@ export function BrowserSettings() {
         </div>
         {/* Gated by the shared certification records (docs/agent-browser.md). */}
         <ChromeIntegrationRows provider="claude" />
-        <ChromeIntegrationRows provider="codex" />
+        {/* The readiness and always-allow rows depend on the Codex switch. */}
+        <SettingsAdvancedGate settingId="browser.codex-chrome">
+          <ChromeIntegrationRows provider="codex" />
+        </SettingsAdvancedGate>
         <ChromeSetupSettings />
       </SettingsCard>
 
@@ -193,6 +171,21 @@ export function BrowserSettings() {
               }
               control={
                 <div className="flex items-center gap-2">
+                  {preview.profiles?.setAgentsAllowed && (
+                    <label className="flex items-center gap-2 text-xs">
+                      Agents may use this profile
+                      <Switch
+                        checked={profile.agentsAllowed === true}
+                        aria-label={`Agents may use ${profile.name}`}
+                        onCheckedChange={(allowed) =>
+                          run(async () => {
+                            await preview.profiles!.setAgentsAllowed!(profile.id, allowed);
+                            await refresh();
+                          })
+                        }
+                      />
+                    </label>
+                  )}
                   {!profile.selected ? (
                     <Button
                       size="xs"
@@ -491,5 +484,53 @@ export function BrowserSettings() {
         </SettingsCard>
       ) : null}
     </>
+  );
+}
+
+const selectLinkSettings = pickSettings(["linkOpenTarget", "pullRequestLinksOpenInApp"]);
+
+/** Where clicked links open; shown on the General page. */
+export function LinkSettings() {
+  const settings = useSettings(selectLinkSettings);
+  const { updateSettings } = useUpdateSettings();
+  const preview = window.desktopBridge?.preview;
+  return (
+    <SettingsCard title="Links" description="Where links you click in F5 open.">
+      <SettingsRow
+        settingId="browser.links"
+        title="Open links in"
+        control={
+          <Select
+            value={settings.linkOpenTarget}
+            onValueChange={(value) => {
+              if (value === "system" || value === "preview")
+                updateSettings({ linkOpenTarget: value });
+            }}
+          >
+            <SelectTrigger className="w-56" aria-label="Open links in">
+              <SelectValue>{LINK_TARGET_LABELS[settings.linkOpenTarget]}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end">
+              <SelectItem value="system">{LINK_TARGET_LABELS.system}</SelectItem>
+              <SelectItem value="preview" disabled={!preview}>
+                {LINK_TARGET_LABELS.preview}
+              </SelectItem>
+            </SelectPopup>
+          </Select>
+        }
+      />
+      <SettingsRow
+        settingId="browser.pr-links"
+        title="Open pull request links on the forge"
+        description="Open PR links in your system browser. Command, Control and middle clicks always use the system browser."
+        control={
+          <Switch
+            aria-label="Open pull request links on the forge"
+            checked={!settings.pullRequestLinksOpenInApp}
+            onCheckedChange={(external) => updateSettings({ pullRequestLinksOpenInApp: !external })}
+          />
+        }
+      />
+    </SettingsCard>
   );
 }

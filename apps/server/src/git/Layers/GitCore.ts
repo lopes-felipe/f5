@@ -126,6 +126,8 @@ const STATUS_STATIC_METADATA_CACHE_TTL = Duration.seconds(15);
 const STATUS_STATIC_METADATA_FAILURE_CACHE_TTL = Duration.seconds(5);
 const ADVERTISED_DEFAULT_BRANCH_CACHE_TTL = Duration.minutes(10);
 const ADVERTISED_DEFAULT_BRANCH_TIMEOUT_MS = 20_000;
+/** A checkout that prints nothing (progress, hook output) for this long is treated as stalled. */
+const CHECKOUT_IDLE_TIMEOUT_MS = 5 * 60_000;
 const DEFAULT_BASE_BRANCH_CANDIDATES = ["main", "master"] as const;
 // Changed-path listings grow with the change set, so they get more than the 1 MB default.
 const CHANGE_METADATA_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
@@ -1354,19 +1356,19 @@ const makeGitCore = Effect.gen(function* () {
           executeGit(
             "GitCore.statusDetails.unstagedNumstat",
             cwd,
-            ["diff-files", "-M", "--numstat", "-z"],
+            ["diff-files", "--no-ext-diff", "--no-textconv", "-M", "--numstat", "-z"],
             { maxOutputBytes: CHANGE_METADATA_MAX_OUTPUT_BYTES },
           ).pipe(Effect.map((result) => result.stdout)),
           executeGit(
             "GitCore.statusDetails.stagedNumstat",
             cwd,
-            ["diff", "--cached", "--numstat", "-z"],
+            ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--numstat", "-z"],
             { maxOutputBytes: CHANGE_METADATA_MAX_OUTPUT_BYTES },
           ).pipe(Effect.map((result) => result.stdout)),
           executeGit(
             "GitCore.statusDetails.headNumstat",
             cwd,
-            ["diff-index", "-M", "--numstat", "-z", "HEAD", "--"],
+            ["diff-index", "--no-ext-diff", "--no-textconv", "-M", "--numstat", "-z", "HEAD", "--"],
             { allowNonZeroExit: true, maxOutputBytes: CHANGE_METADATA_MAX_OUTPUT_BYTES },
           ),
           runGitStdout("GitCore.statusDetails.root", cwd, [
@@ -2784,6 +2786,39 @@ const makeGitCore = Effect.gen(function* () {
       ),
     );
 
+  // Git may retain part of a slash-containing remote name in a tracking alias.
+  const isAliasOfUpstreamHead = (
+    branch: string,
+    upstream: { upstreamRef: string; upstreamBranch: string },
+  ) =>
+    branch === upstream.upstreamBranch ||
+    isPullRequestTrackingAlias(branch, upstream.upstreamBranch) ||
+    (branch.endsWith(`/${upstream.upstreamBranch}`) && upstream.upstreamRef.endsWith(`/${branch}`));
+
+  // Mirrors the destination choices of pushCurrentBranch below.
+  const resolvePushTarget: GitCoreShape["resolvePushTarget"] = (cwd, current) =>
+    Effect.gen(function* () {
+      if (!current.hasUpstream) {
+        const remoteName = yield* resolvePushRemoteName(cwd, current.branch);
+        return remoteName ? { remoteName, branchName: current.branch } : null;
+      }
+      const currentUpstream = yield* resolveCurrentUpstream(cwd).pipe(
+        Effect.catch(() => Effect.succeed(null)),
+      );
+      if (!currentUpstream) return null;
+      if (isAliasOfUpstreamHead(current.branch, currentUpstream))
+        return {
+          remoteName: currentUpstream.remoteName,
+          branchName: currentUpstream.upstreamBranch,
+        };
+      const remoteName = yield* resolvePushRemoteName(
+        cwd,
+        current.branch,
+        currentUpstream.remoteName,
+      );
+      return remoteName ? { remoteName, branchName: current.branch } : null;
+    });
+
   const pushCurrentBranch: GitCoreShape["pushCurrentBranch"] = (cwd, fallbackBranch) =>
     Effect.gen(function* () {
       const details = yield* statusDetails(cwd);
@@ -2868,13 +2903,7 @@ const makeGitCore = Effect.gen(function* () {
         Effect.catch(() => Effect.succeed(null)),
       );
       if (currentUpstream) {
-        // Git may retain part of a slash-containing remote name in a tracking alias.
-        const isAliasOfUpstreamHead =
-          branch === currentUpstream.upstreamBranch ||
-          isPullRequestTrackingAlias(branch, currentUpstream.upstreamBranch) ||
-          (branch.endsWith(`/${currentUpstream.upstreamBranch}`) &&
-            currentUpstream.upstreamRef.endsWith(`/${branch}`));
-        if (!isAliasOfUpstreamHead) {
+        if (!isAliasOfUpstreamHead(branch, currentUpstream)) {
           const remoteName = yield* resolvePushRemoteName(cwd, branch, currentUpstream.remoteName);
           const mergeBaseKey = `branch.${branch}.gh-merge-base`;
           const configuredBase = yield* runGitStdout(
@@ -3698,6 +3727,61 @@ const makeGitCore = Effect.gen(function* () {
         };
       }),
     );
+
+  const wasWorktreeBranchRenamed: NonNullable<GitCoreShape["wasWorktreeBranchRenamed"]> = ({
+    cwd,
+    previousBranch,
+    branch,
+  }) =>
+    Effect.gen(function* () {
+      const identity = yield* inspectCheckoutIdentity(cwd);
+      if (identity.branch !== branch || identity.canonicalRoot !== (yield* canonicalPath(cwd))) {
+        return false;
+      }
+      if (yield* branchExists(cwd, previousBranch)) return false;
+      const branchRef = `refs/heads/${branch}`;
+      const rename = `Branch: renamed refs/heads/${previousBranch} to ${branchRef}`;
+      const placeholder = previousBranch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const checkoutName = `(refs/heads/)?${placeholder}`;
+      // A newer checkout of the placeholder invalidates proof from its earlier use.
+      const placeholderTransition = [
+        `^Branch: renamed refs/heads/${placeholder} to `,
+        `^checkout: moving from ${checkoutName} to `,
+        `^checkout: moving from .* to ${checkoutName}$`,
+      ].join("|");
+      // The destination can inherit old log entries through git branch --copy.
+      // Its newest identity change must be the rename the checkout recorded.
+      const reflogs = yield* Effect.forEach(
+        [
+          ["HEAD", placeholderTransition],
+          [branchRef, "^(Branch: (renamed|copied) |branch: (Created from|Reset to) )"],
+        ] as const,
+        ([ref, pattern]) =>
+          executeGit(
+            "GitCore.wasWorktreeBranchRenamed",
+            cwd,
+            [
+              "log",
+              "--walk-reflogs",
+              "--format=%gs",
+              "--extended-regexp",
+              `--grep-reflog=${pattern}`,
+              "--max-count=1",
+              ref,
+              "--",
+            ],
+            { env: { LC_ALL: "C" }, timeoutMs: 5_000 },
+          ),
+        { concurrency: 2 },
+      );
+      if (!reflogs.every(({ stdout }) => stdout.trimEnd() === rename)) return false;
+      const current = yield* inspectCheckoutIdentity(cwd);
+      return (
+        current.branch === branch &&
+        current.canonicalRoot === identity.canonicalRoot &&
+        current.commonDir === identity.commonDir
+      );
+    });
 
   const cleanupSafetyProbe = (
     cwd: string,
@@ -4900,22 +4984,100 @@ const makeGitCore = Effect.gen(function* () {
           [],
           "The target branch changed after workspace verification.",
         );
-      const checkoutArgs = target.checkoutArgs;
-      const checkout = executeGit(
-        "GitCore.checkoutBranch.checkout",
-        input.cwd,
-        [checkoutArgs[0]!, "--no-overwrite-ignore", ...checkoutArgs.slice(1), "--"],
-        {
-          timeoutMs: 10_000,
-          fallbackErrorMessage: "git checkout failed",
-          // Keep diagnostics stable for classification, regardless of the host's locale.
-          env: { LC_ALL: "C" },
-        },
-      );
+      // A remote branch with no local counterpart gets its tracking branch created first, so
+      // the shared-config lock is held only for that short write, not while files are checked
+      // out. A failed checkout removes it again unless Git already switched to it.
+      const newTrackingBranch =
+        target.checkoutArgs[1] === "--track" && target.branch !== null ? target.branch : null;
+      if (newTrackingBranch !== null) {
+        yield* withSharedConfigLock(
+          input.cwd,
+          executeGit(
+            "GitCore.checkoutBranch.createTrackingBranch",
+            input.cwd,
+            ["branch", "--track", "--", newTrackingBranch, input.branch],
+            { timeoutMs: 10_000, fallbackErrorMessage: "git branch create failed" },
+          ),
+        );
+      }
+      const checkoutArgs =
+        newTrackingBranch !== null ? ["checkout", newTrackingBranch] : target.checkoutArgs;
+      // Killing a checkout midway (large or LFS repositories) leaves a half-updated tree, so the
+      // total time is unbounded. Only inactivity is bounded: a stalled smudge filter or hook
+      // would otherwise hold index.lock and block every later Git operation on the repository.
+      const clock = yield* Clock.Clock;
+      const idleTimeoutMs = CHECKOUT_IDLE_TIMEOUT_MS;
+      let lastActivity = clock.currentTimeMillisUnsafe();
+      const onOutput = (chunk: Uint8Array) => {
+        if (chunk.byteLength > 0) lastActivity = clock.currentTimeMillisUnsafe();
+      };
+      const awaitStall: Effect.Effect<never, GitCommandError> = Effect.suspend(() => {
+        const remaining = idleTimeoutMs - (clock.currentTimeMillisUnsafe() - lastActivity);
+        return remaining > 0
+          ? Effect.sleep(remaining).pipe(Effect.andThen(awaitStall))
+          : Effect.fail(
+              createGitCommandError(
+                "GitCore.checkoutBranch.checkout",
+                input.cwd,
+                checkoutArgs,
+                `Checkout stalled: no output for ${Math.round(idleTimeoutMs / 60_000)} minutes.`,
+              ),
+            );
+      });
+      const checkout = Effect.suspend(() => {
+        // Waiting for the shared-config lock is not checkout inactivity.
+        lastActivity = clock.currentTimeMillisUnsafe();
+        return executeGit(
+          "GitCore.checkoutBranch.checkout",
+          input.cwd,
+          [
+            checkoutArgs[0]!,
+            "--no-overwrite-ignore",
+            // Also when no UI listens: progress keeps a healthy checkout alive.
+            "--progress",
+            ...checkoutArgs.slice(1),
+            "--",
+          ],
+          {
+            timeoutMs: null,
+            fallbackErrorMessage: "git checkout failed",
+            // Keep diagnostics stable for classification, regardless of the host's locale.
+            env: { LC_ALL: "C" },
+            onStdoutChunk: onOutput,
+            onStderrChunk: onOutput,
+          },
+        ).pipe(Effect.raceFirst(awaitStall));
+      });
+      // Removes the tracking branch created above when the checkout never switched to it, so a
+      // later switch to the same remote branch does not resolve to a stale local copy.
+      const rollbackTrackingBranch = (branch: string) =>
+        Effect.gen(function* () {
+          const head = yield* executeGit(
+            "GitCore.checkoutBranch.rollbackHead",
+            input.cwd,
+            ["symbolic-ref", "-q", "HEAD"],
+            { timeoutMs: 5_000, allowNonZeroExit: true },
+          );
+          if (head.stdout.trim() === `refs/heads/${branch}`) return;
+          const tip = yield* resolveCommit(input.cwd, `refs/heads/${branch}`);
+          if (tip === null || tip !== target.headSha) return;
+          yield* withSharedConfigLock(
+            input.cwd,
+            executeGit(
+              "GitCore.checkoutBranch.rollbackTrackingBranch",
+              input.cwd,
+              ["branch", "-D", "--", branch],
+              { timeoutMs: 10_000, fallbackErrorMessage: "git branch delete failed" },
+            ),
+          );
+        }).pipe(Effect.ignore);
       // `checkout --track` creates a local branch and records its upstream in the shared config.
       yield* (
         checkoutArgs.includes("--track") ? withSharedConfigLock(input.cwd, checkout) : checkout
       ).pipe(
+        Effect.tapError(() =>
+          newTrackingBranch !== null ? rollbackTrackingBranch(newTrackingBranch) : Effect.void,
+        ),
         Effect.mapError((error) => {
           const files = checkoutConflictFiles(error.detail);
           return files === null
@@ -5008,6 +5170,7 @@ const makeGitCore = Effect.gen(function* () {
     isDirty,
     inspectCheckout,
     inspectCheckoutIdentity,
+    wasWorktreeBranchRenamed,
     clearMissingRegistration,
     branchExists,
     statusDetails,
@@ -5016,6 +5179,7 @@ const makeGitCore = Effect.gen(function* () {
     commitPrepared,
     commit,
     pushCurrentBranch,
+    resolvePushTarget,
     pullCurrentBranch,
     readRangeContext,
     readConfigValue,

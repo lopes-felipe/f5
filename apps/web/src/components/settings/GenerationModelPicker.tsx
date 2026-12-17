@@ -2,11 +2,20 @@ import { projectProviderSnapshots } from "@t3tools/shared/serverSettings";
 import { useSettingsRouteContext } from "./SettingsRouteContext";
 import type { ModelSelection, ServerProvider } from "@t3tools/contracts";
 import { useSettings } from "../../hooks/useSettings";
+import { pickSettings } from "../../hooks/settingsSelection";
 import { getCustomModelOptionsByInstance } from "../../modelSelection";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { ProviderInstanceModelPicker } from "../chat/ProviderInstanceModelPicker";
 import { TraitsPicker } from "../chat/TraitsPicker";
 import { NativeSelect } from "../ui/select";
+
+const selectGenerationModelSettings = pickSettings([
+  "projectSettingsOverrides",
+  "providerInstances",
+  "providerModelPreferences",
+  "providers",
+  "textGenerators",
+]);
 
 export function GenerationModelPicker({
   value,
@@ -21,7 +30,7 @@ export function GenerationModelPicker({
   allowTextGenerators?: boolean;
   onChange: (value: ModelSelection) => void;
 }) {
-  const settings = useSettings();
+  const settings = useSettings(selectGenerationModelSettings);
   const { selectedProject } = useSettingsRouteContext();
   const scopedProviders = projectProviderSnapshots(providers, settings, selectedProject?.id);
   const entries = deriveProviderInstanceEntries(scopedProviders);

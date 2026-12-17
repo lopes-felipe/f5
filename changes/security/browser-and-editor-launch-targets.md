@@ -1,0 +1,1 @@
+- Restrict browser launch URLs to HTTP and HTTPS and reject option-like editor and file-manager targets. Diagnostics record the target kind instead of the workspace path.
