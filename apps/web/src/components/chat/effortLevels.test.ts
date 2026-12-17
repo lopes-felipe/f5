@@ -25,7 +25,7 @@ describe("effortLevels", () => {
     ).toEqual(["max", "xhigh", "high", "medium", "low"]);
     expect(
       sortEffortOptions(toOptions(CODEX_REASONING_EFFORT_OPTIONS)).map((option) => option.id),
-    ).toEqual(["ultra", "max", "xhigh", "high", "medium", "low"]);
+    ).toEqual(["persistent", "ultra", "max", "xhigh", "high", "medium", "low"]);
   });
 
   it("ranks ultrathink above every other Claude level", () => {

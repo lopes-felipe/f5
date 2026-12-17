@@ -84,6 +84,7 @@ const DEEPEST: Omit<EffortLevelPresentation, "rank"> = {
 const ALL_EFFORT_LEVELS: Readonly<Record<string, EffortLevelPresentation>> = {
   ...EFFORT_LEVELS,
   // Codex's top tier and Claude's prompt-injected keyword share the warmest colour.
+  persistent: { rank: 6, ...DEEPEST },
   ultra: { rank: 5, ...DEEPEST },
   ultrathink: { rank: 6, ...DEEPEST },
 };

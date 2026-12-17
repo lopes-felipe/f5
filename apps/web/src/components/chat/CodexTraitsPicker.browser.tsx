@@ -113,6 +113,42 @@ describe("CodexTraitsPicker", () => {
       await mounted.cleanup();
     }
   });
+  it("offers Persistent only from a reported catalog and never selects it implicitly", async () => {
+    const model = "gpt-6.3-astra";
+    const mounted = await mountPicker({
+      model,
+      models: [
+        {
+          slug: model,
+          name: "Astra",
+          isCustom: false,
+          capabilities: createReportedCodexModelCapabilities({
+            model,
+            defaultReasoningEffort: "persistent",
+            supportedReasoningEfforts: [
+              { reasoningEffort: "persistent" },
+              { reasoningEffort: "ultra" },
+            ],
+          }),
+        },
+      ],
+    });
+    try {
+      await expect.element(page.getByRole("button")).toHaveAttribute("data-effort-level", "ultra");
+      await page.getByRole("button").click();
+      await page.getByRole("menuitemradio", { name: /^Persistent/ }).click();
+      await expect
+        .element(page.getByRole("button"))
+        .toHaveAttribute("data-effort-level", "persistent");
+      expect(
+        useComposerDraftStore.getState().draftsByThreadId[mounted.threadId]?.modelOptions?.codex
+          ?.reasoningEffort,
+      ).toBe("persistent");
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
   it("starts at High and retains a selected provider default explicitly for dispatch", async () => {
     const models: ReadonlyArray<ServerProviderModel> = [
       {
