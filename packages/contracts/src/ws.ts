@@ -67,7 +67,17 @@ import { WorktreeSetupUpdatedPayload } from "./worktreeSetup";
 export { WS_METHODS } from "./wsMethods";
 export { WebSocketRequest } from "./wsRequests";
 
+export const NativeAsideDelta = Schema.Struct({
+  threadId: ThreadId,
+  operationId: TrimmedNonEmptyString,
+  sessionGeneration: NonNegativeInt,
+  sequence: NonNegativeInt,
+  text: Schema.String.check(Schema.isMaxLength(32000)),
+});
+export type NativeAsideDelta = typeof NativeAsideDelta.Type;
+
 export const WS_CHANNELS = {
+  nativeAsideDelta: "nativeOperation.asideDelta",
   environmentsUpdated: "environments.updated",
   scheduledTasksChanged: "scheduledTasks.changed",
   profilesUpdated: "profiles.updated",
@@ -187,6 +197,7 @@ export const WsWelcomePayload = Schema.Struct({
 export type WsWelcomePayload = typeof WsWelcomePayload.Type;
 
 export interface WsPushPayloadByChannel {
+  readonly [WS_CHANNELS.nativeAsideDelta]: NativeAsideDelta;
   readonly [WS_CHANNELS.environmentsUpdated]: readonly (typeof RemoteEnvironmentView.Type)[];
   readonly [WS_CHANNELS.mobileAccessStatusUpdated]: MobileAccessStatus;
   readonly [PR_WATCH_CHANGED_CHANNEL]: typeof PullRequestWatchChanged.Type;
@@ -455,6 +466,7 @@ export const WsPushUpstreamPortsChanged = makeWsPushSchema(
 );
 
 export const WsPushChannelSchema = Schema.Literals([
+  WS_CHANNELS.nativeAsideDelta,
   WS_CHANNELS.mobileAccessStatusUpdated,
   WS_CHANNELS.profilesUpdated,
   WS_CHANNELS.environmentsUpdated,
@@ -505,6 +517,7 @@ export const WsPush = Schema.Union([
   makeWsPushSchema(WS_CHANNELS.mobileAccessStatusUpdated, MobileAccessStatus),
   WsPushProfilesUpdated,
   WsPushEnvironmentsUpdated,
+  makeWsPushSchema(WS_CHANNELS.nativeAsideDelta, NativeAsideDelta),
   WsPushProviderAccountEvent,
   WsPushAgentsSnapshotUpdated,
   WsPushAgentBridgeStateChanged,

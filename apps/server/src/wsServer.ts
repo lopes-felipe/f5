@@ -1266,7 +1266,7 @@ export const createServer = Effect.fn(function* (
       .enabled;
 
   function logOutgoingPush(push: WsPushEnvelopeBase, recipients: number) {
-    if (!logWebSocketEvents) return;
+    if (!logWebSocketEvents || push.channel === WS_CHANNELS.nativeAsideDelta) return;
     logger.event("outgoing push", {
       channel: push.channel,
       sequence: push.sequence,
@@ -5194,8 +5194,20 @@ export const createServer = Effect.fn(function* (
               message:
                 "Use the conversation fork, checkpoint or compaction action for this operation.",
             });
+          let sequence = 0;
+          const onText = (text: string) => {
+            void Effect.runPromise(
+              pushBus.publishClient(ws, WS_CHANNELS.nativeAsideDelta, {
+                threadId: operation.threadId,
+                operationId: operation.operationId,
+                sessionGeneration: operation.generation,
+                sequence: ++sequence,
+                text,
+              }),
+            ).catch(() => undefined);
+          };
           return yield* providerService.nativeOperations
-            .execute(operation)
+            .execute(operation, operation.command.kind === "aside" ? onText : undefined)
             .pipe(Effect.mapError((error) => new RouteRequestError({ message: error.message })));
         }
         if (request.body._tag === NATIVE_OPERATION_WS_METHODS.inspect)

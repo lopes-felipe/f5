@@ -2018,9 +2018,10 @@ export const makeCodexAdapter = (options?: CodexAdapterLiveOptions) =>
         enforcesReadOnlyWorkflow: true,
       },
       getChromeReadiness,
-      executeNativeOperation: (input, onReceipt) =>
+      executeNativeOperation: (input, onReceipt, onText, publishAside) =>
         Effect.tryPromise({
-          try: (signal) => manager.executeNativeOperation(input, onReceipt, signal),
+          try: (signal) =>
+            manager.executeNativeOperation(input, onReceipt, signal, onText, publishAside),
           catch: (cause) => {
             if (
               input.command.kind === "aside" &&

@@ -33,7 +33,7 @@
     "test:claude:live": "F5_CLAUDE_LIVE_TEST=1 node node_modules/vitest/vitest.mjs run integration/claudeRuntime.live.test.ts integration/claudeReleaseZero.live.test.ts integration/claudePreviewMcp.live.test.ts integration/claudeCompaction.live.test.ts integration/claudeComputerMcp.live.test.ts --no-file-parallelism",
     "test:codex:compaction:live": "F5_CODEX_LIVE_TEST=1 bun scripts/certify-native-compaction.ts",
     "test:unit:shard": "node node_modules/vitest/vitest.mjs run src",
-    "test:codex:live": "F5_CODEX_LIVE_TEST=1 bun scripts/certify-codex-rewind.ts && F5_CODEX_LIVE_TEST=1 node node_modules/vitest/vitest.mjs run integration/codexComputerMcp.live.test.ts --no-file-parallelism",
+    "test:codex:live": "F5_CODEX_LIVE_TEST=1 bun scripts/certify-codex-rewind.ts && F5_CODEX_LIVE_TEST=1 node node_modules/vitest/vitest.mjs run integration/codexComputerMcp.live.test.ts integration/codexMcpHub.live.test.ts integration/codexReleaseSeven.live.test.ts --no-file-parallelism",
     "test:non-unit": "node ../../scripts/run-test-stages.ts test:git:smoke test:integration"
   },
   "dependencies": {

@@ -1,3 +1,4 @@
+import { createAsidePersistence } from "../../provider/codex/asidePersistence.ts";
 import { backgroundWorkSessionIdentity } from "../../provider/backgroundWorkIdentity.ts";
 import { withProviderThreadAccess } from "../../provider/providerThreadAccess.ts";
 import { makeOrphanedSessionExitedEvent } from "../../provider/orphanedTurnRecovery.ts";
@@ -192,6 +193,7 @@ function createProviderServiceHarness() {
     runOneOffPrompt: () => unsupported(),
     compactConversation: () => unsupported(),
     reloadMcpConfigForProject: () => unsupported(),
+    asidePersistence: createAsidePersistence(),
     streamEvents: Stream.fromPubSub(runtimeEventPubSub),
   };
 
@@ -575,10 +577,16 @@ describe("ProviderRuntimeIngestion", () => {
         },
       },
     };
-    harness.emit(event);
-    const after = await waitForThread(harness.engine, (thread) =>
-      thread.activities.some((activity) => activity.kind === "native.aside"),
-    );
+    const { publish } = harness.providerService.asidePersistence!;
+    const stale = {
+      ...event,
+      eventId: asEventId("deleted-aside"),
+      threadId: ThreadId.makeUnsafe("deleted"),
+    };
+    await expect(publish(stale.eventId, () => harness.emit(stale))).rejects.toThrow("saved");
+    await publish(event.eventId, () => harness.emit(event));
+    const after = (await Effect.runPromise(harness.engine.getReadModel())).threads[0]!;
+    expect(after.activities.filter((activity) => activity.kind === "native.aside")).toHaveLength(1);
     expect(after.messages).toEqual(before.messages);
     expect(after.latestTurn).toEqual(before.latestTurn);
     const rows = await Effect.runPromise(harness.sql<{
