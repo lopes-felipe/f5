@@ -1343,7 +1343,8 @@ export class WsTransport {
       } else if (message.channel === WS_CHANNELS.serverRuntimeReadiness) {
         this.applyRuntimeReadiness(message.data, message.data.backendIncarnation);
       }
-      this.latestPushByChannel.set(message.channel, message);
+      if (message.channel !== WS_CHANNELS.nativeAsideDelta)
+        this.latestPushByChannel.set(message.channel, message);
       const channelListeners = this.listeners.get(message.channel);
       if (channelListeners) {
         for (const listener of channelListeners) {
