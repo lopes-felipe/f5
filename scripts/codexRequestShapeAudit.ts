@@ -32,7 +32,8 @@ export function codexRequestShapeProbe(
       'buildCodexReadMarkParams("thread", "revision")',
     ],
     ["thread/memory/read", "v2/ThreadMemoryReadParams", 'buildCodexMemoryReadParams("thread")'],
-    ["initialize", "InitializeParams", 'buildCodexInitializeParams("0.170.0")'],
+    ["initialize", "InitializeParams", 'buildCodexInitializeParams("0.178.0")'],
+    ["modelProvider/default/set", "v2/ModelProviderDefaultSetParams", '{ providerId: "team" }'],
     ["modelProvider/list", "v2/ModelProviderListParams", "{}"],
     [
       "modelProvider/config/write",

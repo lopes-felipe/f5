@@ -29,6 +29,8 @@ Each harness release bumps the version once: Release 1 is 16, and Release 2 is 1
 (session capability snapshots, reported model capabilities, catalog sources and the
 provider inventory RPC).
 
+Codex 0.178.0 and the additional model slugs keep protocol 59. The static model default stays `gpt-6.1-sol`.
+
 Version 59 adds optional Claude task duration, type, reason and output path and an optional count of files skipped after failed backups in rewind previews. Older snapshots can omit these fields.
 
 The Claude Agent SDK 0.3.351 and Claude Code 2.1.351 update keeps protocol 58. The effective permission mode, settings delivery, resume handling and rewind warnings use existing messages.

@@ -20,7 +20,7 @@ const fixture = fileURLToPath(new URL("../src/mcp/fixtures/hub-server.mjs", impo
 const SECRET = "codex-hub-live-secret-value-123";
 
 const toolNames = (status: Record<string, unknown> | undefined) =>
-  Object.keys((status?.tools as Record<string, unknown> | undefined) ?? {});
+  Object.keys((status?.tools as Record<string, unknown> | undefined) ?? {}).sort();
 
 // Explicit opt-in. The MCP hub parity gate for Codex: a real Codex app server reaches a
 // stdio server through F5's hub endpoint with its credential in `bearer_token_env_var`,
@@ -128,6 +128,43 @@ it.skipIf(process.env.F5_CODEX_LIVE_TEST !== "1")(
         );
         expect(toolNames(after).some((name) => name.endsWith("echo"))).toBe(false);
         expect(toolNames(after).some((name) => name.endsWith("ask"))).toBe(true);
+        // A second thread uses the same account, server name and credential
+        // variable, but a different endpoint with its own tool policy.
+        const secondId = ThreadId.makeUnsafe("codex-hub-second");
+        const secondCwd = join(temporary, "second");
+        await mkdir(secondCwd);
+        const second = hub.attach({
+          threadId: secondId,
+          provider: "codex",
+          accountKey: "codex-live",
+          servers,
+          environment: { PATH: process.env.PATH ?? "" },
+          cwd: secondCwd,
+        });
+        const fixtureTools = async (id: ThreadId) =>
+          toolNames(
+            (await manager.reloadMcpConfig(id))?.find((server) => server.name === "fixture"),
+          );
+        try {
+          const isolated = hubEndpointsForCodex(second.endpoints, servers);
+          await manager.startSession({
+            threadId: secondId,
+            cwd: secondCwd,
+            runtimeMode: "full-access",
+            disablePlugins: true,
+            providerOptions: { codex: { binaryPath: binary, homePath: home } },
+            mcpServers:
+              translateMcpForCodex(isolated.servers, {
+                ownBearerEnvVars: new Set(Object.keys(isolated.env)),
+              }) ?? {},
+            mcpEnvironment: isolated.env,
+          });
+          expect((await fixtureTools(secondId)).some((name) => name.endsWith("echo"))).toBe(true);
+          expect(await fixtureTools(threadId)).toEqual(toolNames(after));
+        } finally {
+          await second.dispose();
+        }
+        expect(await fixtureTools(threadId)).toEqual(toolNames(after));
       } finally {
         await attachment.dispose();
         await hub.close();
