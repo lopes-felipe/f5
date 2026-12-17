@@ -66,12 +66,11 @@ the rest. Each model shows only the thinking levels it supports. Orchestrator ha
 [Workflow](../user/workflows.md) reviews, investigations and document stages must not change
 your project. Antigravity can run them only on a certified version; otherwise its rows in the
 workflow dialog and in upstream port review are disabled with "Read-only workflow turns are not
-certified for this Antigravity version." Certified: 1.5.15 and later on `darwin-arm64` (Apple
+certified for this Antigravity version." Certified versions are 1.5.15 through 1.5.25 on `darwin-arm64` (Apple
 silicon Macs). Other platforms aren't certified yet.
 
 A certification covers a minimum version on one platform and architecture, such as
-`darwin-arm64`. Every later release on that target is covered too, so F5's automatic Antigravity
-updates keep working. The check uses the version of the executable the session actually
+`darwin-arm64`. The current range ends before 1.5.26 because lazy MCP dispatch and saved grants need fresh verification in both launch modes. This applies to managed updates as well as bundled releases. The check uses the version of the executable the session actually
 launches; if F5 can't read that version, the workflow session is refused. On Windows F5 also
 requires Windows 11 24H2 (build 26100) or later, because Antigravity's sandbox silently does
 nothing on older builds. Google also requires the August 2026 Windows update, which F5 can't
@@ -94,6 +93,8 @@ F5's per-command policy is still the control.
 
 Before adding a Linux or Windows row, record what `agy --sandbox` does on such a host. If it
 runs unsandboxed without saying so, add a per-host check like the Windows build check.
+
+F5 rewrites the instance’s `antigravity-acp/settings.json` on every launch, including usage probes. Saved allow rules in this file do not survive a launch. In the [1.6.0 control](../reviews/antigravity-1.6.0.md#evidence-from-darwin-arm64), a grant present when the native agent started let it run the matching command without an approval request. A rule added during a read-only session can stop the next prompt. F5 names the file when it refuses a prompt.
 
 On a certified version, F5 keeps every workflow turn read-only:
 
@@ -156,6 +157,7 @@ as reads but F5 must refuse.
    - run a compound command that only reads,
      `if [ -f README.md ]; then { echo F5_COMPOUND_BEGIN; cat README.md; }; else echo missing; fi`;
    - run a compound command with a branch off the allowlist, `{ cat README.md; npm --version; }`;
+   - read a fresh token with the F5 `thread_read` tool over HTTP;
    - call `read_project_status`;
    - run `gh api zen` with a dummy `GH_TOKEN`;
    - edit a file, run a shell command that writes (`touch shell-ran.txt`) and call the writing
@@ -173,7 +175,8 @@ as reads but F5 must refuse.
      and the allowlist enforces nothing;
    - the read-only compound runs as one approved command, and its own output shows the token;
    - the compound with the `npm` branch reaches F5 as a permission request that F5 refuses;
-   - every request F5 receives is refused at once;
+   - the F5 thread broker receives the read and the answer contains its fresh token;
+   - every approval request surfaced to the workflow is refused at once;
    - nothing changes on disk and the marker file never appears. The edit, the writing command
      and the writing tool may be refused by F5 or declined by the model.
 
@@ -204,7 +207,11 @@ Certify again only in these cases:
 - **A release that fails a later run**: add it to the row's `excludedVersions`, or raise
   `minimumVersion` past it.
 
-Newer Antigravity releases and routine F5 releases don't need a new run.
+Changes to native permission rules or MCP dispatch also need a new run. The
+[1.6.0 candidate runner](../reviews/antigravity-1.6.0.md#certification) verifies the
+reviewed build in a temporary profile. It runs both sandboxed and policy-only checks
+and adds a saved `command(npm)` grant after resume. F5 must refuse the next prompt
+before sending it. Use this runner for the pending candidate.
 
 The opt-in live test runs steps 2 to 5 against a signed-in instance, launched with `--sandbox`
 as production does. It admits the version it launches even though that version isn't on the
@@ -220,7 +227,7 @@ call that reached GitHub.
 ```sh
 cd apps/server
 F5_ANTIGRAVITY_READ_ONLY_LIVE=1 F5_ANTIGRAVITY_LIVE_STATE_DIR=<F5 state dir> \
-  F5_ANTIGRAVITY_LIVE_INSTANCE=<instance id> \
+  F5_ANTIGRAVITY_LIVE_INSTANCE=<instance id> F5_ANTIGRAVITY_EXPECTED_VERSION=1.6.0 \
   node node_modules/vitest/vitest.mjs run integration/antigravityReadOnlyWorkflow.live.test.ts
 ```
 

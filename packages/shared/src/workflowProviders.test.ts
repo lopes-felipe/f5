@@ -19,11 +19,15 @@ const antigravity = (readOnlyWorkflowTurns: boolean | undefined): WorkflowProvid
   }) as WorkflowProviderSnapshot;
 
 describe("read-only workflow providers", () => {
-  it("never certifies Grok or Muse, and certifies Antigravity 1.5.15+ on darwin-arm64 only", () => {
+  it("never certifies Grok or Muse, and certifies Antigravity 1.5.15–1.5.25 on darwin-arm64 only", () => {
     expect(driverSupportsReadOnlyWorkflowTurns("grok", "1.0.0", "darwin-arm64")).toBe(false);
     expect(driverSupportsReadOnlyWorkflowTurns("muse", "1.0.0", "darwin-arm64")).toBe(false);
     expect(driverSupportsReadOnlyWorkflowTurns("antigravity", "1.5.15", "darwin-arm64")).toBe(true);
-    expect(driverSupportsReadOnlyWorkflowTurns("antigravity", "1.6.0", "darwin-arm64")).toBe(true);
+    expect(driverSupportsReadOnlyWorkflowTurns("antigravity", "1.5.25", "darwin-arm64")).toBe(true);
+    for (const version of ["1.5.26", "1.5.26-beta", "1.5.32", "1.6.0", "2.0.0"])
+      expect(driverSupportsReadOnlyWorkflowTurns("antigravity", version, "darwin-arm64")).toBe(
+        false,
+      );
     expect(driverSupportsReadOnlyWorkflowTurns("antigravity", "1.5.13", "darwin-arm64")).toBe(
       false,
     );

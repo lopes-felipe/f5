@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import candidate from "./fixtures/antigravity/1.6.0-darwin-arm64.fixture.json" with { type: "json" };
 
 import {
   acpExecuteCommand,
@@ -19,6 +20,50 @@ const reasonOf = (toolCall: Parameters<typeof acpReadOnlyWorkflowVerdict>[0]["to
   const verdict = acpReadOnlyWorkflowVerdict({ toolCall, computerRequest: false });
   return verdict.decision === "deny" ? verdict.reason : undefined;
 };
+
+it("denies both captured execute wrappers and allows the eager F5 thread read", () => {
+  const f5ThreadServerName = "f5_thread_f5f5f5f5";
+  const wrappers = candidate.permissions.filter(
+    (call) => call.probeIdentifiers?.name === "call_mcp_tool",
+  );
+  expect(wrappers.map((call) => call.step)).toEqual([
+    "capture:thread_read",
+    "capture:read_project_status",
+  ]);
+  for (const call of wrappers) {
+    expect(call.fieldsPresent).toContain("toolCall.rawInput.Arguments");
+    expect(call.toolKind).toBe("execute");
+    expect(
+      acpReadOnlyWorkflowDecision({
+        toolCall: {
+          name: call.probeIdentifiers!.name,
+          kind: call.toolKind,
+          rawInput: {
+            ServerName: call.probeIdentifiers!["rawInput.ServerName"],
+            ToolName: call.probeIdentifiers!["rawInput.ToolName"],
+            Arguments: {},
+          },
+        },
+        f5ThreadServerName,
+        computerRequest: false,
+      }),
+    ).toBe("deny");
+  }
+  expect(
+    acpReadOnlyWorkflowDecision({
+      toolCall: { kind: "other", title: `Run mcp_${f5ThreadServerName}_thread_read` },
+      f5ThreadServerName,
+      computerRequest: false,
+    }),
+  ).toBe("allow");
+});
+
+it("refuses unverified lazy MCP calls even with a read-only kind", () => {
+  expect(
+    decide({ name: "call_mcp_tool", kind: "read", rawInput: { tool: "read_project_status" } }),
+  ).toBe("deny");
+  expect(decide({ title: "Run call_mcp_tool", kind: "read" })).toBe("deny");
+});
 
 describe("acpRequestWithoutToolCallId", () => {
   it("drops only the tool call's id, so a repeated request reads the same", () => {
