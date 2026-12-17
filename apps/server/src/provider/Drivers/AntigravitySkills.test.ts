@@ -21,6 +21,27 @@ async function layout() {
   return { base, userHome, profileDirectory, cwd, outside };
 }
 
+it("gates user roots, version selection and home expansion independently", async () => {
+  const input = await layout();
+  const read = async (runtimeVersion: string) =>
+    (await discoverAntigravitySkills({ ...input, runtimeVersion })).map((s) => s.name);
+  await skill(NodePath.join(input.userHome, ".agents/skills/direct"), "direct");
+  const pkg = NodePath.join(input.userHome, ".agents/skills/pkg");
+  await skill(NodePath.join(pkg, "1.9.0"), "old");
+  await skill(NodePath.join(pkg, "1.10.0"), "latest");
+  await skill(NodePath.join(input.userHome, "custom"), "custom");
+  await fs.mkdir(NodePath.join(input.cwd, ".agents"));
+  await fs.writeFile(
+    NodePath.join(input.cwd, ".agents/skills.json"),
+    JSON.stringify({ entries: [{ path: "~\\custom" }] }),
+  );
+  expect(await read("1.5.15")).toEqual([]);
+  expect(await read("1.5.16")).toEqual(["direct"]);
+  expect(await read("1.5.21")).toEqual(["direct", "latest"]);
+  await skill(NodePath.join(pkg, "stable"), "stable");
+  expect(await read("1.5.30")).toEqual(["custom", "direct", "stable"]);
+});
+
 /** Directory links as junctions on Windows, which need no symlink privilege. */
 const linkDirectory = (target: string, link: string) =>
   fs.symlink(target, link, process.platform === "win32" ? "junction" : "dir");
@@ -35,6 +56,21 @@ async function skill(directory: string, name: string, description = `${name} ski
 }
 
 describe("Antigravity skill discovery", () => {
+  it("rejects symlink escapes from a package version and a home-expanded entry", async () => {
+    const input = await layout();
+    await skill(input.outside, "outside");
+    const pkg = NodePath.join(input.userHome, ".agents", "skills", "pkg");
+    await fs.mkdir(pkg, { recursive: true });
+    await linkDirectory(input.outside, NodePath.join(pkg, "stable"));
+    await linkDirectory(input.outside, NodePath.join(input.userHome, "escaped"));
+    await fs.mkdir(NodePath.join(input.cwd, ".agents"));
+    await fs.writeFile(
+      NodePath.join(input.cwd, ".agents", "skills.json"),
+      JSON.stringify({ entries: [{ path: "~/escaped" }] }),
+    );
+    expect(await discoverAntigravitySkills({ ...input, runtimeVersion: "1.5.30" })).toEqual([]);
+  });
+
   it("reads user, project, configured and plugin skills with native precedence", async () => {
     const { userHome, profileDirectory, cwd } = await layout();
     await skill(NodePath.join(userHome, ".gemini", "config", "skills", "review"), "review", "user");
@@ -266,15 +302,20 @@ describe("Antigravity skill discovery", () => {
 
   it("charges configured paths to the scan budget before touching the filesystem", async () => {
     const { userHome, profileDirectory, cwd } = await layout();
-    await skill(NodePath.join(cwd, "shared", "late"), "late");
+    await skill(NodePath.join(userHome, "shared", "late", "stable"), "late");
     await fs.mkdir(NodePath.join(cwd, ".agents"), { recursive: true });
     const missing = Array.from({ length: 10_001 }, (_, index) => ({ path: `missing-${index}` }));
     await fs.writeFile(
       NodePath.join(cwd, ".agents", "skills.json"),
-      JSON.stringify({ inherits: missing, entries: [{ path: "shared" }] }),
+      JSON.stringify({ inherits: missing, entries: [{ path: "~/shared" }] }),
     );
     const started = performance.now();
-    const skills = await discoverAntigravitySkills({ cwd, userHome, profileDirectory });
+    const skills = await discoverAntigravitySkills({
+      cwd,
+      userHome,
+      profileDirectory,
+      runtimeVersion: "1.5.30",
+    });
     // The budget ran out on the inherited paths, so the entry after them is never reached.
     expect(skills).toEqual([]);
     expect(performance.now() - started).toBeLessThan(10_000);

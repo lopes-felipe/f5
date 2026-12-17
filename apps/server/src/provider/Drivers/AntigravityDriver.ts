@@ -568,8 +568,9 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
           },
           // Project and user skills join the session command catalog.
           discoverSkillCommands: (cwd: string) =>
-            Effect.tryPromise(() =>
+            Effect.tryPromise(async () =>
               discoverAntigravitySkills({
+                runtimeVersion: await runtimeVersion(),
                 cwd,
                 userHome: processEnv.HOME?.trim() || NodeOS.homedir(),
                 profileDirectory,
@@ -684,8 +685,12 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
       const homeDir = processEnv.HOME?.trim() || NodeOS.homedir();
       // The Antigravity CLI publishes no skill catalog, so user skills come from this
       // instance's own home and profile (plugins), never the server's.
-      const scanHomeSkills = Effect.tryPromise(() =>
-        discoverAntigravitySkills({ userHome: homeDir, profileDirectory }),
+      const scanHomeSkills = Effect.tryPromise(async () =>
+        discoverAntigravitySkills({
+          userHome: homeDir,
+          profileDirectory,
+          runtimeVersion: await runtimeVersion(),
+        }),
       ).pipe(
         Effect.tapError((cause) =>
           Effect.logWarning("Antigravity skill discovery failed.", { cause: String(cause) }),
@@ -694,6 +699,7 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
       );
       // Rescan home skills only when one of their roots changed.
       const skillRoots = [
+        path.join(homeDir, ".agents", "skills"),
         path.join(homeDir, ".gemini", "config", "skills"),
         path.join(homeDir, ".gemini", "antigravity-cli", "skills"),
         path.join(homeDir, ".gemini", "config", "skills.json"),

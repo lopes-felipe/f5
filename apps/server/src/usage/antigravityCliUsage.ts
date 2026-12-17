@@ -167,7 +167,13 @@ export function parseAntigravityUsageReport(
   if (exitCode === 2) return failed("unsupported");
   const command = asRecord(report.command);
   const groups = asRecord(command?.data)?.groups;
-  if (report.status !== "SUCCESS" || command?.name !== "usage" || !Array.isArray(groups))
+  if (
+    report.status !== "SUCCESS" ||
+    command?.name !== "usage" ||
+    !Array.isArray(groups) ||
+    !groups.length ||
+    !groups.some((group) => Array.isArray(asRecord(group)?.buckets))
+  )
     return failed(signedOut ? "authentication-required" : "invalid-response");
   const windows = groups.flatMap((value): Array<ProviderUsageWindow> => {
     const group = asRecord(value);
@@ -177,7 +183,7 @@ export function parseAntigravityUsageReport(
       const bucket = asRecord(entry);
       const id = asTrimmedString(bucket?.id);
       const remaining = bucket?.remaining_fraction;
-      if (!id || bucket?.disabled === true) return [];
+      if (!id || bucket?.disabled === true || bucket?.informational === true) return [];
       if (typeof remaining !== "number" || !Number.isFinite(remaining)) return [];
       const durationMinutes =
         bucket?.window === "weekly"
@@ -202,9 +208,7 @@ export function parseAntigravityUsageReport(
       ];
     });
   });
-  return windows.length
-    ? { kind: "windows", windows: mergeProviderUsageWindows([windows]) }
-    : failed("invalid-response");
+  return { kind: "windows", windows: mergeProviderUsageWindows([windows]) };
 }
 
 /**
