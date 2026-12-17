@@ -3,6 +3,10 @@ import { compareCliVersions } from "./cliVersion.ts";
 import { VERSION_GATED_CLAUDE_MODELS } from "./Layers/ClaudeProvider.ts";
 
 const CODEX_MODEL_GATES = [
+  { slug: "gpt-6.3-astra", name: "GPT-6.3 Astra", minVersion: "0.177.0" },
+  { slug: "gpt-6.2-sol", name: "GPT-6.2 Sol", minVersion: "0.171.0" },
+  { slug: "gpt-6.2-astra", name: "GPT-6.2 Astra", minVersion: "0.171.0" },
+  { slug: "gpt-6.1-terra", name: "GPT-6.1 Terra", minVersion: "0.171.0" },
   { slug: "gpt-6.1-sol", name: "GPT-6.1 Sol", minVersion: "0.153.0" },
   { slug: "gpt-6-astra", name: "GPT-6 Astra", minVersion: "0.153.0" },
   { slug: "gpt-6-luna", name: "GPT-6 Luna", minVersion: "0.155.0" },

@@ -6,6 +6,7 @@ import {
 } from "@t3tools/shared/cliArgs";
 import { Schema } from "effect";
 
+import { supportsCodexLazyStdio } from "@t3tools/shared/providerRuntimeCapabilities";
 import { prependCodexCliTelemetryDisabledConfig } from "./codexCliConfig.ts";
 
 export const F5_CODEX_LAUNCH_ARGS_ENV = "F5_CODEX_LAUNCH_ARGS";
@@ -159,6 +160,7 @@ export function resolveCodexLaunchArgv(input?: {
 }
 
 export interface BuildCodexAppServerCommandInput {
+  readonly cliVersion?: string | null | undefined;
   readonly modelProvider?: string;
   readonly providerLaunchArgs?: ReadonlyArray<string>;
   readonly environment?: NodeJS.ProcessEnv;
@@ -211,6 +213,9 @@ export function buildCodexAppServerCommand(
       ...managedArgs,
       ...codexModelProviderConfigArgs(input.modelProvider),
       ...(input.extraConfigArgs ?? []),
+      ...(supportsCodexLazyStdio(input.cliVersion)
+        ? ["-c", "features.mcp_lazy_stdio_startup=false"]
+        : []),
     ],
     dropped: resolved.dropped,
   };
