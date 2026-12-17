@@ -27,7 +27,7 @@ import {
   isRuntimeMode,
   ProjectId,
   ProviderInstanceId,
-  REASONING_EFFORT_OPTIONS_BY_PROVIDER,
+  CODEX_REASONING_EFFORT_OPTIONS,
   ThreadId,
   type CodexReasoningEffort,
   type ProviderKind,
@@ -630,9 +630,7 @@ const EMPTY_THREAD_DRAFT = Object.freeze({
   codexFastMode: false,
 }) as ComposerThreadDraftState;
 
-const REASONING_EFFORT_VALUES = new Set<CodexReasoningEffort>(
-  REASONING_EFFORT_OPTIONS_BY_PROVIDER.codex,
-);
+const REASONING_EFFORT_VALUES = new Set<CodexReasoningEffort>(CODEX_REASONING_EFFORT_OPTIONS);
 
 function createEmptyThreadDraft(): ComposerThreadDraftState {
   return {

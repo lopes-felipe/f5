@@ -537,6 +537,15 @@ describe("composerDraftStore syncPersistedAttachments", () => {
     });
   });
 
+  it("retains explicit persistent effort when saving and hydrating drafts", async () => {
+    useComposerDraftStore.getState().setEffort(threadId, "persistent");
+    expect(useComposerDraftStore.getState().draftsByThreadId[threadId]?.effort).toBe("persistent");
+    flushComposerDraftPersistence();
+    await waitForComposerDraftVerification();
+    await useComposerDraftStore.persist.rehydrate();
+    expect(useComposerDraftStore.getState().draftsByThreadId[threadId]?.effort).toBe("persistent");
+  });
+
   it.each([
     { model: "different-model" },
     { provider: "claudeAgent" as const },

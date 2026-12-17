@@ -1,0 +1,1 @@
+- Offer Persistent reasoning when the running Codex catalog lists it for the selected model. Remote clients and servers both need F5 protocol 60 or later to exchange this setting.

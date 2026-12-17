@@ -1,4 +1,5 @@
 import "../../index.css";
+import { createReportedCodexModelCapabilities } from "@t3tools/shared/model";
 
 import {
   ProviderDriverKind,
@@ -116,10 +117,10 @@ describe("bundled provider runtimes", () => {
   });
   afterEach(() => useProfileState.setState({ active: null }));
   it("shows the bundled Codex version", async () => {
-    const screen = await renderCard({ liveProvider: makeLiveProvider({ version: "0.170.0" }) });
+    const screen = await renderCard({ liveProvider: makeLiveProvider({ version: "0.178.0" }) });
     try {
       await expect
-        .element(page.getByText("Bundled · Codex 0.170.0", { exact: true }))
+        .element(page.getByText("Bundled · Codex 0.178.0", { exact: true }))
         .toBeVisible();
     } finally {
       await screen.unmount();
@@ -505,14 +506,16 @@ describe("ProviderInstanceCard advisory", () => {
       await screen.unmount();
     }
   });
-  it("renames a custom model without losing its slug or capabilities", async () => {
+  it("renames a custom model without losing its slug or reported Persistent effort", async () => {
+    const capabilities = createReportedCodexModelCapabilities({
+      model: "private/model",
+      supportedReasoningEfforts: [{ reasoningEffort: "persistent" }, { reasoningEffort: "ultra" }],
+    });
     const onUpdate = vi.fn();
     const screen = await renderCard({
       instance: makeInstance({
         config: {
-          customModels: [
-            { slug: "private/model", name: "Before", capabilities: { optionDescriptors: [] } },
-          ],
+          customModels: [{ slug: "private/model", name: "Before", capabilities }],
         },
       }),
       liveProvider: makeLiveProvider({ models: [] }),
@@ -526,9 +529,7 @@ describe("ProviderInstanceCard advisory", () => {
       expect(onUpdate).toHaveBeenCalledWith(
         expect.objectContaining({
           config: {
-            customModels: [
-              { slug: "private/model", name: "Reviewer", capabilities: { optionDescriptors: [] } },
-            ],
+            customModels: [{ slug: "private/model", name: "Reviewer", capabilities }],
           },
         }),
       );

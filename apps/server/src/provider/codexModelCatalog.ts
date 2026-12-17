@@ -1,3 +1,4 @@
+import { supportsCodexRelease7 } from "@t3tools/shared/providerRuntimeCapabilities";
 import type { ModelCapabilities, ServerProviderSkill } from "@t3tools/contracts";
 import {
   createReportedCodexModelCapabilities,
@@ -27,7 +28,10 @@ function nonEmpty(value: unknown): string | undefined {
  * Normalize `model/list` entries into reported models. Hidden models are
  * dropped (they are not meant for pickers) and duplicates keep the first row.
  */
-export function parseCodexModelList(entries: ReadonlyArray<unknown>): {
+export function parseCodexModelList(
+  entries: ReadonlyArray<unknown>,
+  cliVersion?: string | null,
+): {
   models: ReadonlyArray<ReportedProviderModel>;
   presentSlugs: ReadonlyArray<string>;
 } {
@@ -47,9 +51,17 @@ export function parseCodexModelList(entries: ReadonlyArray<unknown>): {
         inputModalities: entry.inputModalities,
         model: slug,
         ...(Array.isArray(entry.supportedReasoningEfforts)
-          ? { supportedReasoningEfforts: entry.supportedReasoningEfforts.filter(isRecord) }
+          ? {
+              supportedReasoningEfforts: entry.supportedReasoningEfforts
+                .filter(isRecord)
+                .filter(
+                  (option) =>
+                    option.reasoningEffort !== "persistent" || supportsCodexRelease7(cliVersion),
+                ),
+            }
           : {}),
-        defaultReasoningEffort: entry.defaultReasoningEffort,
+        defaultReasoningEffort:
+          entry.defaultReasoningEffort === "persistent" ? undefined : entry.defaultReasoningEffort,
         ...(Array.isArray(entry.serviceTiers)
           ? { serviceTiers: entry.serviceTiers.filter(isRecord) }
           : {}),
@@ -122,11 +134,13 @@ async function readCatalogAccount(client: CodexControlClient) {
 /** Session-scoped lookup built from the session's own `model/list` response. */
 export function readCodexReportedModelCapabilities(
   response: unknown,
+  cliVersion?: string | null,
 ): ReadonlyMap<string, ModelCapabilities> {
   const data = isRecord(response) && Array.isArray(response.data) ? response.data : [];
   return new Map(
     parseCodexModelList(
       data.map((row) => (isRecord(row) ? { ...row, hidden: false } : row)),
+      cliVersion,
     ).models.map((model) => [model.slug, model.capabilities]),
   );
 }
@@ -195,7 +209,7 @@ export async function probeCodexInstanceCatalog(
         opened.listModelPages(),
         readConfiguredServiceTier(opened),
       ]);
-      const { models, presentSlugs } = parseCodexModelList(pages.entries);
+      const { models, presentSlugs } = parseCodexModelList(pages.entries, opened.cliVersion);
       const account = models.some((model) =>
         model.capabilities.optionDescriptors?.some((option) => option.id === "cyberAccessProgram"),
       )
