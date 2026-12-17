@@ -405,7 +405,15 @@ export const CODEX_DECODED_RESPONSE_FIELDS = {
   },
   "account/rateLimits/read": {
     schema: "v2/GetAccountRateLimitsResponse.json",
-    fields: ["rateLimits"],
+    fields: [
+      "rateLimits",
+      "rateLimits.normalModelSlug",
+      "rateLimits.individualLimit.unit",
+      "rateLimits.individualLimit.used",
+      "rateLimits.individualLimit.limit",
+      "rateLimits.individualLimit.resetsAt",
+      "rateLimits.spendControlReached",
+    ],
   },
   "account/usage/read": {
     schema: "v2/GetAccountTokenUsageResponse.json",
