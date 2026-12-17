@@ -14,12 +14,13 @@ import { compareVersions } from "@t3tools/shared/providerIntegrationCertificatio
 export const ANTIGRAVITY_PRIVATE_FORMAT_MIN_VERSION = "1.5.13";
 
 /**
- * Releases whose step-type numbering was read from the binary's own enum: 1.5.13, and 1.5.15,
- * which also records subagent launches as generic steps (handled in AntigravityChildWork).
+ * Releases whose step-type numbering was read from the binary's own enum.
+ * See docs/reviews/antigravity-1.6.0.md for the verified protobuf values.
  */
 export const ANTIGRAVITY_VERIFIED_STEP_LAYOUT_VERSIONS: ReadonlySet<string> = new Set([
   "1.5.13",
   "1.5.15",
+  "1.6.0",
 ]);
 
 /** Whether an error step with unrecognised text may fail a turn on this runtime. */

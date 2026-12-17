@@ -8,6 +8,8 @@
  * The `.gemini/skills`, `.agents/skills`, `.agent/skills` precedence applies to Antigravity
  * only; the shared project skill ranking does not change.
  */
+import { expandHomePath } from "../../pathExpansion.ts";
+import { compareCliVersions } from "../cliVersion.ts";
 import { constants } from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -146,10 +148,6 @@ function parseFrontmatter(contents: string, fileName: string) {
 
 const statOrUndefined = (target: string) => NodeFSP.stat(target).catch(() => undefined);
 
-/** agy does not expand `~`, so a `~/` path stays relative to the config file. */
-const resolveConfigPath = (rawPath: string, baseDir: string) =>
-  NodePath.isAbsolute(rawPath) ? NodePath.resolve(rawPath) : NodePath.resolve(baseDir, rawPath);
-
 /** Rejects a leading parent segment or an absolute result; `..local` is a valid child. */
 const isWithin = (target: string, root: string) => {
   const relative = NodePath.relative(root, target);
@@ -165,9 +163,16 @@ export async function discoverAntigravitySkills(input: {
   /** The project root; omitted for instance-level (user) discovery. */
   readonly cwd?: string | undefined;
   readonly userHome: string;
+  readonly runtimeVersion?: string | null;
   /** The instance's GEMINI_HOME, where agy loads plugins from. */
   readonly profileDirectory: string;
 }): Promise<ServerProviderSkill[]> {
+  const supports = (minimum: string) =>
+    !!input.runtimeVersion &&
+    /^\d+\.\d+\.\d+$/.test(input.runtimeVersion) &&
+    compareCliVersions(input.runtimeVersion, minimum) >= 0;
+  const resolveConfigPath = (raw: string, base: string) =>
+    NodePath.resolve(base, supports("1.5.30") ? expandHomePath(raw, input.userHome) : raw);
   const budget = { bytes: MAX_SCAN_BYTES, entries: MAX_SCAN_ENTRIES };
   // Charge configured paths before touching the filesystem, including missing paths.
   const chargeEntry = () => {
@@ -362,7 +367,24 @@ export async function discoverAntigravitySkills(input: {
         await addSkillFile(NodePath.join(directory, skillFile), scope);
       return;
     }
-    if (!scanChildren) return;
+    if (!scanChildren) {
+      if (!supports("1.5.21")) return;
+      const versions = sorted
+        .filter(
+          (name) =>
+            name === "stable" ||
+            /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[\w.-]+)?$/.test(name),
+        )
+        .toSorted((a, b) => (a === "stable" ? -1 : b === "stable" ? 1 : compareCliVersions(b, a)));
+      for (const version of versions) {
+        if (!chargeEntry()) return;
+        const file = NodePath.join(directory, version, "SKILL.md");
+        if (!(await allowed(file))) continue;
+        await addSkillFile(file, scope);
+        return;
+      }
+      return;
+    }
     const children = sorted
       .filter((entry) => matchesFilter(entry, filter))
       .map((entry) => ({ entry, key: skillPathSortKey(entry) }))
@@ -429,6 +451,9 @@ export async function discoverAntigravitySkills(input: {
       ? [{ directory: NodePath.resolve(input.cwd, ".gemini", "skills"), scope: "project" }]
       : []),
     { directory: NodePath.join(gemini, "antigravity-cli", "skills"), scope: "user" },
+    ...(supports("1.5.16")
+      ? [{ directory: NodePath.join(input.userHome, ".agents", "skills"), scope: "user" }]
+      : []),
     ...(input.cwd
       ? [
           { directory: NodePath.resolve(input.cwd, ".agents", "skills"), scope: "project" },

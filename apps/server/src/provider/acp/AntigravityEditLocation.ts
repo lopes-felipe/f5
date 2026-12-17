@@ -294,7 +294,8 @@ export function antigravityEditPatch(input: {
 }
 
 /** Antigravity's file-edit tools, matched as the whole tool name at the start of the title. */
-const EDIT_TOOL_TITLE = /^(?:replace_file_content|multi_replace_file_content|write_to_file)\b/;
+const EDIT_TOOL_TITLE =
+  /^(?:replace_file_content|multi_replace_file_content|write_to_file|edit_file)\b/;
 /** Any of these means the request may execute something, whatever its kind says. */
 const COMMAND_KEYS = [
   "CommandLine",
@@ -398,6 +399,7 @@ function workspaceTarget(target: string, root: string): string | undefined {
  */
 export function antigravityEditTargetsInWorkspace(
   toolCall: {
+    readonly name?: string | null | undefined;
     readonly kind?: string | null | undefined;
     readonly title?: string | null | undefined;
     readonly rawInput?: unknown;
@@ -409,10 +411,18 @@ export function antigravityEditTargetsInWorkspace(
   if (toolCall.kind !== "edit") return false;
   const raw = recordOf(toolCall.rawInput);
   const hasTargetField = TARGET_KEYS.some((key) => typeof raw?.[key] === "string");
-  if (!EDIT_TOOL_TITLE.test(toolCall.title?.trim() ?? "") && !hasTargetField) return false;
+  const nativeEdit = toolCall.name === "edit_file";
+  if (!nativeEdit && !EDIT_TOOL_TITLE.test(toolCall.title?.trim() ?? "") && !hasTargetField)
+    return false;
   if (raw && COMMAND_KEYS.some((key) => raw[key] !== undefined)) return false;
   if (toolCallRawInputCommand(toolCall.rawInput) !== undefined) return false;
   const targets = new Set<string>();
+  // The 1.6.0 edit_file request carries Path, Target and Replacement. Path
+  // alone does not identify an edit, but it must never escape containment.
+  if (raw && Object.hasOwn(raw, "Path")) {
+    if (typeof raw.Path !== "string") return false;
+    targets.add(raw.Path);
+  }
   for (const location of toolCall.locations ?? []) targets.add(location.path);
   for (const entry of toolCall.content ?? []) {
     const fields = recordOf(entry);
