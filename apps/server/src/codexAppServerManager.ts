@@ -77,7 +77,10 @@ import {
   SubagentActivityKind,
 } from "@t3tools/contracts";
 import { codexServerRequestDisposition } from "@t3tools/shared/codexProtocolManifest";
-import { configureCodexCyberAccess } from "@t3tools/shared/model";
+import {
+  configureCodexCyberAccess,
+  resolveCodexEffectiveReasoningEffort,
+} from "@t3tools/shared/model";
 import { readCodexModelPages } from "./codex/readCodexModelPages.ts";
 import { readCodexReportedModelCapabilities } from "./provider/codexModelCatalog.ts";
 import { normalizeCodexThreadItemType } from "./provider/codexItemPresentation.ts";
@@ -531,7 +534,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
           ...[...(input.effectiveModelCapabilities ?? [])].filter(
             ([, caps]) => caps.source === "reported",
           ),
-          ...readCodexReportedModelCapabilities(modelListResponse),
+          ...readCodexReportedModelCapabilities(modelListResponse, cliVersion),
         ]);
       } catch (error) {
         context.reportedModelCapabilities = new Map(
@@ -710,7 +713,10 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
           );
           const response = { data: pages.entries };
           context.modelContextWindowCatalog = readCodexModelContextWindowCatalog(response);
-          context.reportedModelCapabilities = readCodexReportedModelCapabilities(response);
+          context.reportedModelCapabilities = readCodexReportedModelCapabilities(
+            response,
+            context.cliVersion,
+          );
         } catch (error) {
           await Effect.logWarning("Codex native-provider model catalog unavailable", {
             threadId,
@@ -1537,9 +1543,15 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
             threadId,
             latest.id,
             command.question,
-            typeof context.requestedRuntime?.effort === "string"
-              ? context.requestedRuntime.effort
-              : undefined,
+            context.requestedRuntime?.effort === "persistent"
+              ? resolveCodexEffectiveReasoningEffort(
+                  sampleModel,
+                  undefined,
+                  sampleModel ? context.reportedModelCapabilities?.get(sampleModel) : undefined,
+                )
+              : typeof context.requestedRuntime?.effort === "string"
+                ? context.requestedRuntime.effort
+                : undefined,
           ),
         );
         const result = asObject(await context.sampleCompletion);
