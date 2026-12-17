@@ -3,9 +3,56 @@ import type { CodexControlClient } from "../codex/CodexControlClient.ts";
 import { describe, expect, it } from "vitest";
 import { quotaWindowsFromSection } from "@t3tools/shared/usageLimit";
 
-import { readCodexAccountSections } from "./codexAccountUsage.ts";
+import { normalizeRateLimits, readCodexAccountSections } from "./codexAccountUsage.ts";
 
 describe("Codex account usage", () => {
+  it.each([
+    ["unlimited", true, null, false],
+    ["0.00", false, "0.00", true],
+    ["30", true, "30", true],
+    ["30", false, "30", false],
+  ] as const)(
+    "separates %s spend from quota percentages",
+    (limit, spendControlReached, cap, reached) => {
+      const snapshot = {
+        individualLimit: {
+          limit,
+          used: "12.340",
+          unit: "usd",
+          remainingPercent: 100,
+          resetsAt: 123,
+        },
+        spendControlReached,
+      };
+      const limits = normalizeRateLimits({
+        rateLimitsByLimitId: { spark: snapshot, codex: snapshot },
+      });
+      expect(limits[0]?.spend).toBeUndefined();
+      expect(limits[1]?.spend).toEqual({
+        unit: "usd",
+        limit: cap,
+        used: "12.340",
+        resetsAt: 123,
+        reached,
+      });
+      expect(limits[1]?.individual).toBeUndefined();
+    },
+  );
+  it("treats an unavailable usage read as a failed section, not an empty snapshot", async () => {
+    const client = {
+      readAccountTokenUsage: async () => ({}),
+      readAccountRateLimits: async () => ({ usageUnavailable: true }),
+    } as unknown as CodexControlClient;
+    const [, limits] = await Effect.runPromise(readCodexAccountSections(client));
+    expect(limits).toMatchObject({ outcome: "unavailable", snapshot: null });
+  });
+  it("defaults to credits on a standalone custom bucket", () => {
+    expect(
+      normalizeRateLimits({
+        rateLimits: { limitId: "custom", individualLimit: { limit: "100", used: "1" } },
+      })[0]?.spend?.unit,
+    ).toBe("credit");
+  });
   it("normalizes token totals and all named rate-limit windows", async () => {
     const client = {
       readAccountTokenUsage: async () => ({

@@ -201,6 +201,12 @@ export function resolveAccountUsageLimit(
       }
     } else if (section.kind === "codex-limits") {
       for (const bucket of section.snapshot.data.rateLimits) {
+        if (bucket.spend?.reached)
+          windows.push({
+            id: `${bucket.id}:spend`,
+            label: bucket.spend.unit === "credit" ? "monthly credit" : "monthly spend",
+            resetsAt: resetDate(bucket.spend.resetsAt, "s"),
+          });
         for (const name of ["primary", "secondary", "individual"] as const) {
           const window = bucket[name];
           if (window && window.usedPercent >= 100)

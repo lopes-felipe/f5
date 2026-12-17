@@ -1,3 +1,4 @@
+import { codexSpend, codexSpendOwners } from "./codexSpend.ts";
 import { makeAccountUsageCapability, emptyAccountSection } from "./Layers/AccountUsageService.ts";
 import { Clock, Effect } from "effect";
 import type {
@@ -89,10 +90,15 @@ function normalizeRateLimit(value: unknown, fallbackId: string): CodexAccountRat
   if (!record) return null;
   const id = asTrimmedString(record.limitId) ?? fallbackId;
   // The credit allowance is account-wide; Spark repeats it, so only the main bucket owns it.
-  const individual = id === "codex" ? normalizeIndividualLimit(record.individualLimit) : null;
+  const spend = codexSpend(record.individualLimit, record.spendControlReached);
+  const normalModelSlug = asTrimmedString(record.normalModelSlug);
+  const individual =
+    !spend && id === "codex" ? normalizeIndividualLimit(record.individualLimit) : null;
   return {
     id,
     name: asTrimmedString(record.limitName),
+    ...(normalModelSlug ? { normalModelSlug } : {}),
+    ...(spend ? { spend } : {}),
     planType: asTrimmedString(record.planType),
     primary: normalizeRateLimitWindow(record.primary),
     secondary: normalizeRateLimitWindow(record.secondary),
@@ -106,9 +112,15 @@ export function normalizeRateLimits(value: unknown): ReadonlyArray<CodexAccountR
   if (!response) return [];
   const byLimitId = asRecord(response.rateLimitsByLimitId);
   if (byLimitId && Object.keys(byLimitId).length > 0) {
-    return Object.entries(byLimitId).flatMap(([id, snapshot]) => {
+    const limits = Object.entries(byLimitId).flatMap(([id, snapshot]) => {
       const normalized = normalizeRateLimit(snapshot, id);
       return normalized ? [normalized] : [];
+    });
+    const owners = codexSpendOwners(limits);
+    return limits.map((limit, index) => {
+      if (!limit.spend || owners.has(index)) return limit;
+      const { spend: _duplicate, ...rest } = limit;
+      return rest;
     });
   }
   const legacy = normalizeRateLimit(response.rateLimits, "codex");
@@ -168,6 +180,8 @@ export function readCodexAccountSections(client: CodexControlClient, timeoutMs =
       }).pipe(Effect.timeout(timeoutMs));
       const record = asRecord(response);
       if (!record) return yield* Effect.fail(new AccountUsageReadError("invalid-response"));
+      if (kind === "codex-limits" && record.usageUnavailable === true)
+        return yield* Effect.fail(new AccountUsageReadError("temporary-failure"));
       const data =
         kind === "codex-tokens"
           ? {

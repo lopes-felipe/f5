@@ -258,6 +258,24 @@ function CodexLimits(props: {
               </Badge>
             ) : null}
           </div>
+          {limit.spend &&
+            (() => {
+              const { used, limit: cap, unit, reached } = limit.spend;
+              const ratio = cap === null ? 0 : Number(used) / Number(cap);
+              const tone =
+                reached || ratio >= 0.85
+                  ? "text-destructive-foreground"
+                  : ratio >= 0.7
+                    ? "text-warning-foreground"
+                    : "text-muted-foreground";
+              return (
+                <p className={`text-xs tabular-nums ${tone}`}>
+                  {unit === "usd" ? "Monthly spend (USD)" : "Monthly credit"} · {used}
+                  {cap === null ? " (uncapped)" : ` / ${cap}`}
+                  {reached ? " · Limit reached" : ""}
+                </p>
+              );
+            })()}
           {(["primary", "secondary", "individual"] as const).map((slot) => {
             const window = windows.get(`${limit.id}:${slot}`);
             if (!window) return null;

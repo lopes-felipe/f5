@@ -296,7 +296,18 @@ export const CodexAccountCredits = Schema.Struct({
 });
 export type CodexAccountCredits = typeof CodexAccountCredits.Type;
 
+export const CodexDecimalAmount = TrimmedNonEmptyString.check(Schema.isPattern(/^\d+(?:\.\d+)?$/));
 export const CodexAccountRateLimit = Schema.Struct({
+  normalModelSlug: Schema.optional(TrimmedNonEmptyString),
+  spend: Schema.optional(
+    Schema.Struct({
+      unit: Schema.Literals(["credit", "usd"]),
+      used: CodexDecimalAmount,
+      limit: Schema.NullOr(CodexDecimalAmount),
+      resetsAt: Schema.NullOr(NonNegativeInt),
+      reached: Schema.Boolean,
+    }),
+  ),
   id: TrimmedNonEmptyString,
   name: Schema.NullOr(TrimmedNonEmptyString),
   planType: Schema.NullOr(TrimmedNonEmptyString),

@@ -29,6 +29,8 @@ Each harness release bumps the version once: Release 1 is 16, and Release 2 is 1
 (session capability snapshots, reported model capabilities, catalog sources and the
 provider inventory RPC).
 
+Version 61 adds optional Codex spend and normal model slug fields to account limits. Decimal amounts are strings. A null cap means unlimited. Older snapshots can omit these fields.
+
 Version 60 adds the Codex `persistent` reasoning effort. Both protocol floors move to 60 because earlier builds reject that literal in settings, queued turns and workflow requests. Update remote servers and clients together. Existing saved settings remain readable.
 
 Codex 0.178.0 and the additional model slugs keep protocol 59. The static model default stays `gpt-6.1-sol`.
