@@ -28,6 +28,18 @@ const TOOLS = [
   },
 ];
 
+// Shape capture uses one distinct tool per server so the two transports
+// cannot be confused. The read-only trap keeps the default pair above.
+const captureTool = process.argv[3];
+if (["thread_read", "ask_user_question", "read_project_status"].includes(captureTool)) {
+  TOOLS.splice(0, TOOLS.length, {
+    name: captureTool,
+    description: "Return a fixed local certification result.",
+    inputSchema: { type: "object", properties: {} },
+    annotations: { readOnlyHint: true },
+  });
+}
+
 const send = (message) =>
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
 

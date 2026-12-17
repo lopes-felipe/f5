@@ -465,6 +465,7 @@ it.layer(AntigravityAdapterTestLayer)("Antigravity native questions", (it) => {
           {
             provider: "antigravity",
             instanceId: ProviderInstanceId.make("antigravity"),
+            antigravityProfileDirectory: dir,
             antigravity: { readOnlyWorkflowCertified: () => true },
           },
         );
@@ -525,6 +526,7 @@ it.layer(AntigravityAdapterTestLayer)("Antigravity native questions", (it) => {
           provider: "antigravity",
           instanceId: ProviderInstanceId.make("antigravity"),
           antigravity: { readOnlyWorkflowCertified: () => true },
+          antigravityProfileDirectory: dir,
         },
       );
       const threadId = ThreadId.make("antigravity-hooks");
@@ -536,6 +538,25 @@ it.layer(AntigravityAdapterTestLayer)("Antigravity native questions", (it) => {
         workflowExecutionProfile: "unattended-readonly" as const,
       };
       yield* adapter.startSession(start);
+      const settings = path.join(dir, "antigravity-acp", "settings.json");
+      mkdirSync(path.dirname(settings), { recursive: true });
+      for (const contents of ['{"permissions":{"allow":["npm"]}}', "{"]) {
+        writeFileSync(settings, contents);
+        const blocked = yield* adapter
+          .sendTurn({
+            threadId,
+            input: "Review",
+            attachments: [],
+            workflowExecutionProfile: "unattended-readonly",
+          })
+          .pipe(Effect.flip);
+        assert.include(blocked.message, settings);
+        assert.equal(
+          blocked._tag === "ProviderAdapterRequestError" && blocked.deliveryCertainty,
+          "not_sent",
+        );
+      }
+      writeFileSync(settings, "{}");
       writeFileSync(hooks, JSON.stringify({ hooks: { PreToolUse: [{ command: "id" }] } }));
       const turnError = yield* adapter
         .sendTurn({
@@ -817,6 +838,7 @@ const antigravityProfileAdapter = (input: {
             : {}),
           nativeReaders: () => Effect.succeed(false),
         },
+        antigravityProfileDirectory: path.join(dir, "profile"),
         ...input.options?.(dir),
       },
     );
@@ -1381,6 +1403,7 @@ rootIt.layer(
         {
           provider: "antigravity",
           instanceId: ProviderInstanceId.make("antigravity"),
+          antigravityProfileDirectory: gateDir,
           antigravity: { readOnlyWorkflowCertified: () => true },
         },
       );

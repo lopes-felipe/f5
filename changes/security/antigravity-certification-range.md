@@ -1,0 +1,1 @@
+- Block read-only workflow stages on Antigravity 1.5.26 and later while their permissions behavior awaits certification.

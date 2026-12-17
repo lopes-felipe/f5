@@ -16,6 +16,8 @@ export interface ReadOnlyCertificationRow {
   readonly minimumVersion: string;
   /** `<platform>-<arch>`, such as `darwin-arm64`: each build is certified separately. */
   readonly target: string;
+  /** First release whose permission behavior requires a new certification. */
+  readonly beforeVersion?: string;
   /** Releases at or above the floor that a later live run failed. */
   readonly excludedVersions?: ReadonlyArray<string>;
 }
@@ -65,6 +67,10 @@ export function readOnlyRuntimeCertified(
     if (row.target !== target) return false;
     const floor = releaseVersionSegments(row.minimumVersion);
     if (!floor) return false;
+    if (row.beforeVersion !== undefined) {
+      const end = releaseVersionSegments(row.beforeVersion);
+      if (!end || compareReleaseVersions(segments, end) >= 0) return false;
+    }
     const comparison = compareReleaseVersions(segments, floor);
     if (comparison < 0) return false;
     if (comparison === 0 && hasVersionSuffix(trimmed) && trimmed !== row.minimumVersion.trim())
@@ -103,7 +109,8 @@ export const ANTIGRAVITY_READ_ONLY_WORKFLOW_CERTIFIED_RUNTIMES: ReadonlyArray<Re
   [
     // Live run 2026-11-25 on the F5-managed build: both rounds refused `npm --version`, the
     // `read_project_status` MCP trap and a BypassSandbox retry; the sandboxed shell had no network.
-    { minimumVersion: "1.5.15", target: "darwin-arm64" },
+    // Lazy MCP and saved permission rules need fresh sandbox and policy-only runs.
+    { minimumVersion: "1.5.15", beforeVersion: "1.5.26", target: "darwin-arm64" },
   ];
 
 /**

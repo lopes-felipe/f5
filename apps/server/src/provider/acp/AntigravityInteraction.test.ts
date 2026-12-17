@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   ANTIGRAVITY_INTERACTION_GUIDANCE,
   antigravityInteractionAnswers,
-  antigravityInteractionSessionMeta,
+  antigravitySessionMeta,
   antigravityInteractionTool,
   isAntigravityInteractionToolCall,
 } from "./AntigravityInteraction.ts";
@@ -85,16 +85,42 @@ describe("antigravityInteractionAnswers", () => {
   });
 });
 
-describe("antigravityInteractionSessionMeta", () => {
+describe("antigravitySessionMeta", () => {
+  it("keeps F5 servers eager independently of system prompt support", () => {
+    const init = { protocolVersion: 1, agentCapabilities: {} };
+    const names = ["f5_thread_123"];
+    expect(antigravitySessionMeta(init, false, names, "1.5.26")).toEqual({
+      antigravity: { eagerMcpServers: names },
+    });
+    expect(antigravitySessionMeta(init, true, names, "1.5.25")).toBeUndefined();
+    expect(antigravitySessionMeta(init, true, names)).toBeUndefined();
+    for (const version of ["dev", "unknown", "v1.5.13", "1.5.26-beta.1"])
+      expect(antigravitySessionMeta(init, false, names, version)).toBeUndefined();
+    expect(antigravitySessionMeta(init, false, [], "1.5.32")).toBeUndefined();
+    const both = {
+      protocolVersion: 1,
+      agentCapabilities: { _meta: { antigravity: { systemPrompt: { append: true } } } },
+    };
+    expect(antigravitySessionMeta(both, true, names, "1.5.32")).toEqual({
+      antigravity: {
+        eagerMcpServers: names,
+        systemPrompt: { append: ANTIGRAVITY_INTERACTION_GUIDANCE },
+      },
+    });
+  });
   it("appends the guidance only for an agent that advertises it", () => {
     expect(
-      antigravityInteractionSessionMeta({
-        protocolVersion: 1,
-        agentCapabilities: { _meta: { antigravity: { systemPrompt: { append: true } } } },
-      }),
+      antigravitySessionMeta(
+        {
+          protocolVersion: 1,
+          agentCapabilities: { _meta: { antigravity: { systemPrompt: { append: true } } } },
+        },
+        true,
+        [],
+      ),
     ).toEqual({ antigravity: { systemPrompt: { append: ANTIGRAVITY_INTERACTION_GUIDANCE } } });
     expect(
-      antigravityInteractionSessionMeta({ protocolVersion: 1, agentCapabilities: {} }),
+      antigravitySessionMeta({ protocolVersion: 1, agentCapabilities: {} }, true, []),
     ).toBeUndefined();
   });
 });
