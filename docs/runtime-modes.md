@@ -3,6 +3,8 @@
 A runtime mode is a thread's permission posture: what the agent may do without asking you. You
 choose it per thread from the access chip in the composer.
 
+Recent Claude versions forward more shell syntax and file moves for approval. In a read-only workflow F5 applies the same shell classifier to commands with variables, brackets, comments, assignments, newlines or non-ASCII text. An interactive Auto session can ask you when Claude cannot check an action. Unattended workflow stages cannot grant that approval. From Claude Code 2.1.351, read-only workflows use Plan without Auto. F5's mandatory hook and permission callback decide which commands may run, even when the Auto classifier is unavailable.
+
 ![Access menu with Supervised, Accept edits, Auto and Full access](images/getting-started-runtime-mode.webp)
 
 ## How to

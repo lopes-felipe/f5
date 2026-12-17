@@ -145,8 +145,10 @@ function makeHarness(config?: {
       : {}),
     ...(config?.processEnvironment ? { processEnvironment: config.processEnvironment } : {}),
     createQuery: (input) => {
-      createInput = input;
-      createInputs.push(input);
+      // The SDK snapshots the launch options. Later template edits must only
+      // appear on a new query, never retroactively on our recorded launch.
+      createInput = { ...input, options: { ...input.options } };
+      createInputs.push(createInput);
       if (config?.createQueryError) throw config.createQueryError;
       const nextQuery = queries[createInputs.length - 1] ?? new FakeClaudeQuery();
       if (!queries.includes(nextQuery)) queries.push(nextQuery);
@@ -231,8 +233,16 @@ function makeRealSdkHarness(config?: {
   const adapterOptions: ClaudeAdapterLiveOptions = {
     createQuery: (input) => {
       createInput = input;
+      for (const matchers of Object.values(input.options.hooks ?? {}))
+        assert.ok(Array.isArray(matchers));
       activeQuery = query({
-        prompt: input.prompt,
+        // The SDK writes its own control frames to the process. Only inspect F5's input.
+        prompt: (async function* () {
+          for await (const message of input.prompt) {
+            assert.equal(message.type, "user");
+            yield message;
+          }
+        })(),
         options: {
           ...input.options,
           persistSession: false,
@@ -782,6 +792,8 @@ describe("ClaudeAdapter agent browser", () => {
           yield* TestClock.adjust("500 millis");
           while (harness.getCreateQueryInputs().length < 2) yield* Effect.yieldNow;
           const recovered = harness.getLastCreateQueryInput()!.options.mcpServers!;
+          assert.ok(harness.getCreateQueryInputs()[0]?.options.mcpServers?.old);
+          assert.notStrictEqual(recovered, harness.getCreateQueryInputs()[0]?.options.mcpServers);
           assert.deepEqual(
             Object.keys(recovered).sort(),
             [...Object.keys(internal), ...Object.keys(servers)].sort(),
@@ -2838,6 +2850,11 @@ describe("ClaudeAdapterLive", () => {
         (readOnly.settings as { disableAllHooks?: boolean } | undefined)?.disableAllHooks,
         true,
       );
+      assert.deepEqual(
+        (readOnly.settings as { useAutoModeDuringPlan?: boolean }).useAutoModeDuringPlan,
+        false,
+      );
+      assert.equal(readOnly.askWhenAutoModeCannotCheck, undefined);
       assert.equal(readOnly.strictMcpConfig, hasClaudeManagedMcpConfig() ? undefined : true);
       // A skill's inline shell commands run with no tool call for F5's hook to refuse.
       assert.equal(
@@ -2862,6 +2879,10 @@ describe("ClaudeAdapterLive", () => {
       assert.equal(
         (normal.settings as { disableSkillShellExecution?: boolean } | undefined)
           ?.disableSkillShellExecution,
+        undefined,
+      );
+      assert.equal(
+        (normal.settings as { useAutoModeDuringPlan?: boolean }).useAutoModeDuringPlan,
         undefined,
       );
       assert.equal(normal.env?.GIT_OPTIONAL_LOCKS, undefined);
@@ -4569,6 +4590,10 @@ describe("ClaudeAdapterLive", () => {
         },
         { type: "system", subtype: "model_refusal_no_fallback", content: "Refused" },
         { type: "system", subtype: "informational", level: "info", content: "Quiet" },
+        ...["settings_not_in_effect", "managed_hooks_not_loaded"].flatMap((tag) => [
+          { type: "system", subtype: "informational", level: "info", tag, content: tag },
+          { type: "system", subtype: "informational", level: "notice", tag, content: tag },
+        ]),
         { type: "system", subtype: "future_notice" },
         { type: "system", subtype: "worker_shutting_down" },
         { type: "conversation_reset", new_conversation_id: "view-id" },
@@ -4590,6 +4615,8 @@ describe("ClaudeAdapterLive", () => {
           "Notice",
           "Prompt dropped by a hook: Deploys are frozen.",
           "Refused",
+          "settings_not_in_effect",
+          "managed_hooks_not_loaded",
         ],
       );
       const cursor = (yield* adapter.listSessions())[0]!.resumeCursor as {
@@ -8743,6 +8770,7 @@ describe("ClaudeAdapterLive", () => {
           attempt: 2,
           max_retries: 5,
           session_id: "sdk-session-notices",
+          usage_limit: { rate_limit_type: "five_hour", resets_at: 1800000000 },
           uuid: "notice-api-retry",
         } as unknown as SDKMessage);
         harness.query.emit({
@@ -8759,6 +8787,10 @@ describe("ClaudeAdapterLive", () => {
             event.type === "session.state.changed" && event.payload.reason === "api_retry:2/5",
         );
         assert.equal(retryState?.type, "session.state.changed");
+        assert.match(
+          retryState?.providerRetry?.status === "running" ? retryState.providerRetry.message : "",
+          /Claude 5-hour usage limit reached\. Resets at 2027-01-15T08:00:00\.000Z/,
+        );
         const warnings = runtimeEvents.filter((event) => event.type === "runtime.warning");
         assert.equal(warnings.length, 1);
         assert.equal(warnings[0]?.payload.message, "Claude switched to a fallback model");
@@ -12657,45 +12689,52 @@ describe("ClaudeAdapterLive", () => {
     },
   );
 
-  it.effect("reports the first turn after a rejected resume point as not sent", () => {
-    const harness = makeHarness({ resumeConfirmationTimeoutMs: 5_000 });
-    return Effect.gen(function* () {
-      const adapter = yield* ClaudeAdapter;
-      const attempted = "550e8400-e29b-41d4-a716-446655440000";
-      yield* adapter.startSession({
-        threadId: RESUME_THREAD_ID,
-        provider: "claudeAgent",
-        resumeCursor: { threadId: RESUME_THREAD_ID, resume: attempted },
-        runtimeMode: "full-access",
-      });
-      const send = yield* adapter
-        .sendTurn({ threadId: RESUME_THREAD_ID, input: "continue", attachments: [] })
-        .pipe(Effect.exit, Effect.forkChild);
-      yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
-      const missing = "No message found with message.uuid of: ee6d2082-0000-4000-8000-000000000000";
-      harness.query.emit({
-        type: "result",
-        subtype: "error_during_execution",
-        is_error: true,
-        errors: [missing],
-        session_id: attempted,
-        uuid: "missing-resume-point-result",
-      } as unknown as SDKMessage);
-      harness.query.fail(new Error(missing));
+  it.effect.each(["legacy", "typed"] as const)(
+    "reports the first turn after a %s rejected resume point as not sent",
+    (kind) => {
+      const harness = makeHarness({ resumeConfirmationTimeoutMs: 5_000 });
+      return Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        const attempted = "550e8400-e29b-41d4-a716-446655440000";
+        yield* adapter.startSession({
+          threadId: RESUME_THREAD_ID,
+          provider: "claudeAgent",
+          resumeCursor: { threadId: RESUME_THREAD_ID, resume: attempted },
+          runtimeMode: "full-access",
+        });
+        const send = yield* adapter
+          .sendTurn({ threadId: RESUME_THREAD_ID, input: "continue", attachments: [] })
+          .pipe(Effect.exit, Effect.forkChild);
+        yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+        const missing =
+          kind === "typed"
+            ? "Startup failed"
+            : "No message found with message.uuid of: ee6d2082-0000-4000-8000-000000000000";
+        harness.query.emit({
+          type: "result",
+          subtype: "error_during_execution",
+          ...(kind === "typed" ? { startup_failure_reason: "resume_target_not_found" } : {}),
+          is_error: true,
+          errors: [missing],
+          session_id: attempted,
+          uuid: "missing-resume-point-result",
+        } as unknown as SDKMessage);
+        harness.query.fail(new Error(missing));
 
-      const exit = yield* Fiber.join(send);
-      assert.equal(exit._tag, "Failure");
-      if (exit._tag !== "Failure") return;
-      const error = Cause.squash(exit.cause);
-      assert.isTrue(Schema.is(ProviderAdapterRequestError)(error));
-      if (!Schema.is(ProviderAdapterRequestError)(error)) return;
-      assert.equal(error.deliveryCertainty, "not_sent");
-      assert.equal(error.deliveryRetryable, false);
-    }).pipe(
-      Effect.provideService(Random.Random, makeDeterministicRandomService()),
-      Effect.provide(harness.layer),
-    );
-  });
+        const exit = yield* Fiber.join(send);
+        assert.equal(exit._tag, "Failure");
+        if (exit._tag !== "Failure") return;
+        const error = Cause.squash(exit.cause);
+        assert.isTrue(Schema.is(ProviderAdapterRequestError)(error));
+        if (!Schema.is(ProviderAdapterRequestError)(error)) return;
+        assert.equal(error.deliveryCertainty, "not_sent");
+        assert.equal(error.deliveryRetryable, false);
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(harness.layer),
+      );
+    },
+  );
 
   it.effect(
     "lets Interrupt stop a resumed session while the first turn awaits confirmation",
@@ -14093,6 +14132,55 @@ describe("ClaudeAdapterLive", () => {
     );
   });
 
+  it.effect("accepts an empty permission-mode acknowledgement", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: "claudeAgent",
+        runtimeMode: "full-access",
+      });
+      harness.query.permissionModeResponse = {};
+      yield* adapter.sendTurn({
+        threadId: THREAD_ID,
+        input: "plan",
+        interactionMode: "plan",
+        attachments: [],
+      });
+      assert.deepEqual(harness.query.setPermissionModeCalls, ["plan"]);
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("rejects a refused Plan mode before sending the prompt", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      const session = yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: "claudeAgent",
+        runtimeMode: "full-access",
+      });
+      harness.query.permissionModeResponse = { mode: "default" };
+      const failure = yield* Effect.flip(
+        adapter.sendTurn({
+          threadId: session.threadId,
+          input: "must not run",
+          interactionMode: "plan",
+          attachments: [],
+        }),
+      );
+      assert.equal("deliveryCertainty" in failure && failure.deliveryCertainty, "not_sent");
+      assert.deepEqual(harness.query.setPermissionModeCalls, ["plan"]);
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
   it.effect("restores base permission mode on sendTurn when interactionMode is default", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
@@ -14307,6 +14395,41 @@ describe("ClaudeAdapterLive", () => {
       }).pipe(
         Effect.provideService(Random.Random, makeDeterministicRandomService()),
         Effect.provide(harness.layer),
+      );
+    });
+
+    it.effect("does not reset a resolved default or retry rejected Auto on the same model", () => {
+      const h = makeAutoHarness();
+      return Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        const events = yield* collectEvents(adapter);
+        yield* adapter.startSession({
+          threadId: THREAD_ID,
+          provider: "claudeAgent",
+          model: AUTO_MODEL,
+          runtimeMode: "auto",
+          interactionMode: "plan",
+        });
+        h.query.permissionModeResponse = { mode: "default" };
+        yield* adapter.sendTurn({
+          threadId: THREAD_ID,
+          input: "run",
+          attachments: [],
+          interactionMode: "default",
+        });
+        yield* completeTurn(h, events);
+        yield* adapter.sendTurn({
+          threadId: THREAD_ID,
+          input: "continue",
+          attachments: [],
+          model: AUTO_MODEL,
+        });
+        yield* completeTurn(h, events);
+        assert.deepEqual(h.query.setPermissionModeCalls, ["auto"]);
+        assert.deepEqual(warningsIn(events), [CLAUDE_AUTO_UNAVAILABLE_WARNING]);
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(h.layer),
       );
     });
 
@@ -16541,8 +16664,17 @@ describe("Claude Release 4 launch and file checkpoint controls", () => {
       });
       const preview = yield* adapter.previewClaudeFileRewind!(THREAD_ID, "turn");
       assert.deepEqual(preview.filesChanged, ["sample.txt"]);
+      const available = h.query.rewindFilesResult;
+      const error = "File checkpointing is disabled by managed policy.";
+      h.query.rewindFilesResult = { canRewind: false, error };
+      assert.deepEqual(yield* adapter.previewClaudeFileRewind!(THREAD_ID, "turn"), {
+        canRewind: false,
+        error,
+      });
+      h.query.rewindFilesResult = available;
       yield* adapter.revertClaudeFiles!(THREAD_ID, "turn");
       assert.deepEqual(h.query.rewindFilesCalls, [
+        { uuid: "123e4567-e89b-42d3-a456-426614174002", dryRun: true },
         { uuid: "123e4567-e89b-42d3-a456-426614174002", dryRun: true },
         { uuid: "123e4567-e89b-42d3-a456-426614174002", dryRun: false },
       ]);
@@ -16883,6 +17015,10 @@ it.effect(
       };
       assert.equal(cursor.resumeSessionAt, undefined);
       assert.equal(cursor.turnBoundaries.length, 1);
+      assert.equal(
+        h.getCreateQueryInputs()[0]?.options.resumeSessionAt,
+        "123e4567-e89b-42d3-a456-426614174001",
+      );
       yield* adapter.stopSession(THREAD_ID);
       yield* adapter.startSession({
         threadId: THREAD_ID,

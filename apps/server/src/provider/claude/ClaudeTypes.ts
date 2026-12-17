@@ -109,6 +109,7 @@ export interface ClaudeTurnState {
   readonly capturedProposedPlanKeys: Set<string>;
   nextSyntheticAssistantBlockIndex: number;
   assistantStreamMessageId?: string;
+  answeredQuestionMessageId?: string;
   assistantSnapshotUuids?: Set<string>;
   /**
    * Thinking blocks seen this turn. Ids come from this counter because block
@@ -130,6 +131,7 @@ export interface ClaudeTurnState {
   rejectedUsageLimits?: Map<string, ReturnType<typeof claudeLimitState>>;
   announcedUsageLimits?: Set<string>;
   interruptRequested: boolean;
+  readonly unattended?: boolean;
   /**
    * Deferred signalled from `completeTurn` to cancel the interrupt watchdog
    * when the SDK drives completion before the 3s timeout elapses. Prevents
@@ -361,6 +363,7 @@ export interface ClaudeSessionContext {
   forkCheckFiber?: Fiber.Fiber<void>;
   forkCheckRunning?: boolean;
   /** Task notifications seen since the last fork check; only they fork the transcript. */
+  informationalWarnings?: Set<string>;
   taskNotificationsSinceForkCheck?: number;
   resumeConfirmed: boolean;
   /**
@@ -413,7 +416,9 @@ export interface ClaudeQueryRuntime extends AsyncIterable<SDKMessage> {
   ) => Promise<RewindFilesResult>;
   readonly interrupt: () => Promise<unknown>;
   readonly setModel: (model?: string) => Promise<void>;
-  readonly setPermissionMode: (mode: PermissionMode) => Promise<void>;
+  readonly setPermissionMode: (
+    mode: PermissionMode,
+  ) => Promise<{ mode?: PermissionMode } | undefined>;
   readonly applyFlagSettings: (settings: ClaudeRuntimeFlagSettings) => Promise<void>;
   readonly initializationResult?: () => Promise<unknown>;
   readonly mcpServerStatus?: () => Promise<ReadonlyArray<McpServerStatus>>;

@@ -15,6 +15,10 @@ Claude through OpenRouter or Claude Code Router.
 
 ## Work and personal accounts
 
+Claude Code 2.1.347 and later skip instructions under `~/.claude` when `CLAUDE_CONFIG_DIR` selects another directory. Put account-specific instructions in that profile’s `CLAUDE.md`. Project instructions still apply. F5 does not link the directories.
+
+Claude may begin compacting near 400,000 tokens even when the session has no explicit compaction marker.
+
 Give each account its own Claude home:
 
 ```bash
@@ -104,7 +108,7 @@ arguments**.
 
 | Topic                | Detail                                                                                                                           |
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| Bundled runtime      | Claude Code v2.1.326 (Agent SDK 0.3.326)                                                                                         |
+| Bundled runtime      | Claude Code v2.1.351 (Agent SDK 0.3.351)                                                                                         |
 | Model requirements   | Fable 5.2 needs v2.1.290+; Fable 5.1 needs v2.1.257+; Opus 5.5 needs v2.1.280+; Sonnet 5.5 and Haiku 5.5 need v2.1.299+          |
 | Default model        | Opus 5.5 with `medium` effort                                                                                                    |
 | Custom executables   | Known older versions hide models they can't run and show an upgrade notice; unknown versions list all models                     |

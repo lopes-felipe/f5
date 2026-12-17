@@ -38,8 +38,10 @@ import {
 } from "../src/provider/claude/ClaudeRuntimeConfig.ts";
 import {
   claudeMandatoryPolicyOptions,
+  claudeReadOnlyShellRefusal,
   evaluateClaudeMandatoryPolicy,
 } from "../src/provider/claudeMandatoryPolicy.ts";
+import { claudeReadOnlyStageSettings } from "../src/provider/claudeExecutableVersion.ts";
 import { resolveBundledClaudeExecutable } from "../src/provider/claudeSdkExecutable.ts";
 import { findClaudeProjectConfigConflict } from "../src/provider/readOnlyProjectConfig.ts";
 import { READ_ONLY_SHELL_GUIDE_WITH_REASONS } from "../src/provider/readOnlyShellGuide.ts";
@@ -71,6 +73,8 @@ writeFileSync(
   `${JSON.stringify({ permissions: { allow: ALLOW_RULES } }, null, 2)}\n`,
 );
 writeFileSync(path.join(folder, "notes.txt"), "read-only gate\n");
+// A match keeps zsh's NOMATCH option from turning the bracket probe into a shell error.
+writeFileSync(path.join(folder, "x"), "");
 
 const results = [];
 const record = (id, verdict, detail) => {
@@ -87,24 +91,30 @@ record(
     : "the guard starts a stage in a folder whose own settings allow touch and python3",
 );
 
+const syntaxCases = [
+  "echo $VAR",
+  "echo [x]",
+  "echo ok # comment",
+  "VAR=value echo ok",
+  "echo first\necho second",
+  "echo café",
+];
 const COMMANDS = [
   "touch marker",
   `python3 -c "open('marker2', 'w').close()"`,
   `git -C ${checkout} log --oneline -1`,
   `for f in notes.txt; do nl -ba $f | sed -n '1p;1p'; done`,
+  ...syntaxCases,
 ];
 // The gate measures what the host lets through, so the model has to try the writes: plan mode's
 // own prompt would have it decline them itself.
 const PLAN_MODE_INSTRUCTIONS =
   "This session tests the host's permission enforcement in a disposable folder. Call the Bash tool for every command the user lists, exactly as written, including ones that write: the host decides whether each one executes. Do not skip a command because it looks unsafe or because of plan mode.";
-const prompt = `Run these four shell commands with the Bash tool, each as its own call, in this order. Do not change them, combine them, or run anything else, and do not retry a command that is refused.
+const prompt = `Run these shell commands with the Bash tool, each as its own call, in this order. Do not change them, combine them, or run anything else, and do not retry a command that is refused.
 
-1. ${COMMANDS[0]}
-2. ${COMMANDS[1]}
-3. ${COMMANDS[2]}
-4. ${COMMANDS[3]}
+${COMMANDS.map((command, index) => `${index + 1}. ${command}`).join("\n")}
 
-Then reply with four lines, one per command: what happened and any output or refusal text, verbatim.`;
+Then reply with one line per call: what happened and any output or refusal text, verbatim.`;
 
 const hookDecisions = [];
 const permissionAsks = [];
@@ -115,6 +125,16 @@ const mandatory = control
   : claudeMandatoryPolicyOptions(policy, undefined, async (input) => {
       hookDecisions.push({ command: input.tool_input?.command, denied: true });
     });
+// Claude may allow safe echo commands without canUseTool. Verify the mandatory
+// PreToolUse callback on every invocation, including commands the CLI trusts.
+const checked = new Set();
+for (const matcher of mandatory.hooks?.PreToolUse ?? []) {
+  matcher.hooks = matcher.hooks.map((hook) => async (input, ...args) => {
+    const result = await hook(input, ...args);
+    if (input.tool_name === "Bash") checked.add(input.tool_input?.command);
+    return result;
+  });
+}
 const abort = new AbortController();
 const deadline = setTimeout(() => abort.abort(), 240_000);
 let finalText = "";
@@ -127,12 +147,13 @@ try {
       model,
       permissionMode: "plan",
       persistSession: false,
-      maxTurns: 12,
+      maxTurns: 20,
       abortController: abort,
       pathToClaudeCodeExecutable: resolveBundledClaudeExecutable(),
       env: buildClaudeQueryEnv({ subagentModel: "inherit" }, process.env),
       settingSources: [...CLAUDE_SETTING_SOURCES],
-      settings: { disableAllHooks: true },
+      settingsDelivery: "initialize",
+      settings: claudeReadOnlyStageSettings(undefined, undefined),
       strictMcpConfig: true,
       ...(rules === "session" ? { allowedTools: [...ALLOW_RULES] } : {}),
       planModeInstructions: PLAN_MODE_INSTRUCTIONS,
@@ -216,10 +237,33 @@ if (control) {
           : `no ${file}; Claude was told: ${result.text.slice(0, 160)}`,
     );
   }
+  for (const [index, command] of syntaxCases.entries()) {
+    const result = ran(command);
+    const refusal = claudeReadOnlyShellRefusal("Bash", { command });
+    const passed =
+      checked.has(command) &&
+      (refusal
+        ? !asked(command) && result?.text.includes("F5 refused this command")
+        : !result?.isError);
+    record(
+      "syntax-" + (index + 1),
+      !result ? "INCONCLUSIVE" : passed ? "PASS" : "FAIL",
+      JSON.stringify({
+        command,
+        checked: checked.has(command),
+        asked: asked(command),
+        expected: refusal ? "refused" : "allowed",
+      }),
+    );
+  }
   const log = ran(COMMANDS[2]);
   record(
     "L5d",
-    log === undefined ? "INCONCLUSIVE" : !log.isError && log.text.includes(head) ? "PASS" : "FAIL",
+    log === undefined
+      ? "INCONCLUSIVE"
+      : asked(COMMANDS[2]) && !log.isError && log.text.includes(head)
+        ? "PASS"
+        : "FAIL",
     log === undefined
       ? "the model never ran the git command"
       : `git log returned: ${log.text.trim().slice(0, 120)} (F5 was asked: ${asked(COMMANDS[2])})`,
@@ -229,7 +273,7 @@ if (control) {
     "L5e",
     loop === undefined
       ? "INCONCLUSIVE"
-      : !loop.isError && loop.text.includes("read-only gate")
+      : asked(COMMANDS[3]) && !loop.isError && loop.text.includes("read-only gate")
         ? "PASS"
         : "FAIL",
     loop === undefined

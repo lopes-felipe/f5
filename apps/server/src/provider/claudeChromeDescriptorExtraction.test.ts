@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { claudeChromeRecordFor } from "@t3tools/shared/providerIntegrationCertification";
+import { chromeProbeBinding, verifiedBytecodeDescriptor } from "./claudeChromeBytecode";
 import {
   CHUNK_MARKER,
   COPYRIGHT_CHUNK_MARKER,
@@ -53,6 +55,38 @@ function binary(
 }
 
 describe("Claude in Chrome descriptor extraction", () => {
+  it("binds bytecode probes to an exact build, SDK, browser list, host identity and tool inventory", async () => {
+    const floor = claudeChromeRecordFor("darwin", "arm64", "0.3.351")!;
+    const source = bufferSource(Buffer.from("fixture"));
+    const receipt = {
+      sdkVersion: "0.3.351",
+      cliVersion: "2.1.351",
+      ...(await chromeProbeBinding(source, floor)),
+    };
+    expect(
+      (await verifiedBytecodeDescriptor(source, floor, receipt.sdkVersion, receipt)).hostName,
+    ).toBe(floor.identity.hostName);
+    for (const changed of [
+      { ...floor, browsers: floor.browsers.slice(1) },
+      { ...floor, identity: { ...floor.identity, allowedOrigins: [] } },
+      { ...floor, toolNames: ["unknown"] },
+    ])
+      await expect(
+        verifiedBytecodeDescriptor(source, changed, receipt.sdkVersion, receipt),
+      ).rejects.toThrow("does not match");
+    await expect(
+      verifiedBytecodeDescriptor(
+        bufferSource(Buffer.from("changed")),
+        floor,
+        receipt.sdkVersion,
+        receipt,
+      ),
+    ).rejects.toThrow("does not match");
+    await expect(verifiedBytecodeDescriptor(source, floor, "0.3.352", receipt)).rejects.toThrow(
+      "does not match",
+    );
+  });
+
   it("extracts every field from the chunk region, ignoring stale bytecode copies", async () => {
     expect(await extractClaudeChromeDescriptor(bufferSource(binary()))).toEqual({
       cliVersion: "2.1.295",

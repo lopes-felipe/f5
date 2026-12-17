@@ -494,8 +494,15 @@ export const makeConversationRewind = Effect.fnUntraced(function* (
                       record.error ??
                         "Native file rewind needs reconciliation; files or conversation may already have changed.",
                     );
-                  const result = record.result as { skippedLinks?: number } | undefined;
-                  if (result?.skippedLinks)
+                  const result = record.result as
+                    | { skippedLinks?: number; skippedForFailedBackup?: number }
+                    | undefined;
+                  // Real rewinds include failed backups in skippedLinks. Preview counts are separate.
+                  const unsafeLinks = Math.max(
+                    0,
+                    (result?.skippedLinks ?? 0) - (result?.skippedForFailedBackup ?? 0),
+                  );
+                  if (result?.skippedLinks || result?.skippedForFailedBackup)
                     yield* engine.dispatch({
                       type: "thread.activity.append",
                       commandId: CommandId.makeUnsafe(
@@ -506,8 +513,20 @@ export const makeConversationRewind = Effect.fnUntraced(function* (
                         id: EventId.makeUnsafe(`native-files-warning:${request.operationId}`),
                         kind: "native.files.warning",
                         tone: "info",
-                        summary: `Native file rewind skipped ${result.skippedLinks} unsafe file links.`,
-                        payload: { skippedLinks: result.skippedLinks },
+                        summary: [
+                          unsafeLinks
+                            ? `Native file rewind skipped ${unsafeLinks} unsafe file link${unsafeLinks === 1 ? "" : "s"}.`
+                            : "",
+                          result.skippedForFailedBackup
+                            ? `Native file rewind skipped ${result.skippedForFailedBackup} file${result.skippedForFailedBackup === 1 ? "" : "s"} because backup failed.`
+                            : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" "),
+                        payload: {
+                          skippedLinks: result.skippedLinks,
+                          skippedForFailedBackup: result.skippedForFailedBackup,
+                        },
                         turnId: null,
                         createdAt: new Date().toISOString(),
                       },

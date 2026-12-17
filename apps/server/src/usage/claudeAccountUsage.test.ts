@@ -7,6 +7,16 @@ const payload = (rate_limits: unknown) => ({
   rate_limits,
 });
 describe("Claude account normalization", () => {
+  it.each([
+    [1.25, 1.25],
+    [0, 0],
+    [Infinity, 2],
+  ])("prefers finite precise utilization %s", (utilization_precise, expected) => {
+    expect(
+      normalizeClaudeAccountUsage(payload({ five_hour: { utilization: 2, utilization_precise } }))
+        .windows[0]?.utilization,
+    ).toBe(expected);
+  });
   it.each([null, 0, 42, 120, -1, Infinity, NaN])(
     "preserves percentage semantics for %s",
     (utilization) => {
