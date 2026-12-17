@@ -1,0 +1,1 @@
+- Show Claude’s settings warnings, interrupted replies, background task outcomes and more precise account usage.

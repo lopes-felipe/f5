@@ -1,0 +1,1 @@
+- Show how many files Claude skips during rewind because a backup failed, both in the preview and after the rewind.

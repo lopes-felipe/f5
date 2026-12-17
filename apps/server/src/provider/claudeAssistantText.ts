@@ -7,6 +7,7 @@ export interface AssistantTextBlockState {
   readonly blockIndex: number;
   readonly messageId: string | undefined;
   snapshotText?: string;
+  interrupted?: boolean;
   emittedTextDelta: boolean;
   readonly emittedTextParts: string[];
   fallbackText: string;
@@ -211,9 +212,10 @@ export function makeClaudeAssistantText<C extends { turnState: AssistantTextTurn
         payload: {
           itemType: "assistant_message",
           status: "completed",
-          title: "Assistant message",
+          title: block.interrupted ? "Interrupted reply" : "Assistant message",
           data: {
             text,
+            ...(block.interrupted ? { interrupted: true } : {}),
             ...(block.snapshotText &&
             text !== streamedText &&
             (block.emittedTextDelta || options?.correction)
@@ -264,10 +266,13 @@ export function makeClaudeAssistantText<C extends { turnState: AssistantTextTurn
           (text ? (yield* createSyntheticAssistantTextBlock(context, text))?.block : undefined);
         if (!block) continue;
         block.snapshotText = text;
+        if (message.aborted) block.interrupted = true;
         const correction =
           block.completionEmitted &&
           text.length > 0 &&
-          text !== (block.emittedTextDelta ? block.emittedTextParts.join("") : block.fallbackText);
+          (block.interrupted === true ||
+            text !==
+              (block.emittedTextDelta ? block.emittedTextParts.join("") : block.fallbackText));
         if (block.streamClosed && (!block.completionEmitted || correction)) {
           yield* completeAssistantTextBlock(context, block, {
             correction,
