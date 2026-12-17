@@ -130,7 +130,7 @@ export const CODEX_NOTIFICATION_DISPOSITIONS = {
   "thread/closed": "canonical",
   // F5 validates retained history through its own paged read-back after
   // thread/revert, so the announcement only mirrors state F5 already owns.
-  "thread/sample/textDelta": "state-only",
+  "thread/sample/textDelta": "canonical",
   "thread/search/partial": "state-only",
   "thread/reverted": "state-only",
   "skills/changed": "state-only",

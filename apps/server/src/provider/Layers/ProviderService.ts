@@ -1,3 +1,4 @@
+import { createAsidePersistence } from "../codex/asidePersistence.ts";
 import * as NodeOs from "node:os";
 import { runtimeBuildTarget } from "@t3tools/shared/workflowProviders";
 import {
@@ -413,6 +414,7 @@ function toInstructionContextFromSessionStartInput(
 
 const makeProviderService = (options?: ProviderServiceLiveOptions) =>
   Effect.gen(function* () {
+    const asidePersistence = createAsidePersistence();
     const nativeScope = yield* Effect.scope;
     const settingsOption = yield* Effect.serviceOption(ServerSettingsService);
     const requireProjectProvider = (binding: ProviderRuntimeBinding) =>
@@ -2244,6 +2246,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
       apply?: (result: unknown) => Effect.Effect<void, import("../Errors.ts").ProviderServiceError>,
       prepare?: Effect.Effect<void, import("../Errors.ts").ProviderServiceError>,
       background = false,
+      onText?: (text: string) => void,
     ) =>
       Effect.gen(function* () {
         if (!nativeCoordinator)
@@ -2331,11 +2334,21 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                 "ProviderService.nativeOperation.validate",
               ),
             ),
-            dispatch: Effect.suspend(() => routed.adapter.executeNativeOperation!(input)),
+            dispatch: Effect.suspend(() =>
+              routed.adapter.executeNativeOperation!(
+                input,
+                undefined,
+                onText,
+                asidePersistence.publish,
+              ),
+            ),
             dispatchWithReceipt: (receipt) =>
               Effect.suspend(() =>
-                routed.adapter.executeNativeOperation!(input, (value) =>
-                  Effect.runPromise(receipt(value)),
+                routed.adapter.executeNativeOperation!(
+                  input,
+                  (value) => Effect.runPromise(receipt(value)),
+                  onText,
+                  asidePersistence.publish,
                 ),
               ),
           })
@@ -2523,7 +2536,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
             return yield* routed.adapter.inspectNativeOperation(input);
           }),
         ),
-      execute: (input) => executeNativeOperation(input, undefined, undefined, true),
+      execute: (input, onText) => executeNativeOperation(input, undefined, undefined, true, onText),
       executeWithApply: (input, apply, prepare, options) =>
         executeNativeOperation(input, apply, prepare, options?.background),
     };
@@ -4790,6 +4803,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
       // Each access creates a fresh PubSub subscription so that multiple
       // consumers (ProviderRuntimeIngestion, CheckpointReactor, etc.) each
       // independently receive all runtime events.
+      asidePersistence,
       get streamEvents(): ProviderServiceShape["streamEvents"] {
         return Stream.fromPubSub(runtimeEventPubSub);
       },

@@ -25,6 +25,7 @@ import { OpenLinkAnchor } from "../OpenLinkAnchor";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { useEffect, useState } from "react";
 import type {
+  NativeAsideDelta,
   NativeOperationRecord,
   ProviderSessionCapabilities,
   ThreadId,
@@ -32,6 +33,7 @@ import type {
   ThreadBackgroundWorkEntry,
 } from "@t3tools/contracts";
 import type { ThreadSession } from "../../types";
+import { getWsConnectionState, subscribeWsConnectionState } from "../../wsConnectionState";
 import { readNativeApi } from "../../nativeApi";
 import { describeBackgroundTask } from "./NativeRuntimeTray.logic";
 import { recentRuntimeNotices, resolveRuntimeModelReport } from "./runtimePresentation";
@@ -83,6 +85,7 @@ export function NativeRuntimePanel(props: NativeRuntimePanelProps) {
 function NativeRuntimePanelContent(props: NativeRuntimePanelProps) {
   const [open, setOpen] = useState(false);
   const { threadId, capabilities, activities } = props;
+  const [provisional, setProvisional] = useState<NativeAsideDelta | null>(null);
   const [records, setRecords] = useState<readonly NativeOperationRecord[]>([]);
   const [tasks, setTasks] = useState<readonly ThreadBackgroundWorkEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -92,6 +95,7 @@ function NativeRuntimePanelContent(props: NativeRuntimePanelProps) {
     nextCursor: string | null;
   } | null>(null);
   const [reading, setReading] = useState(false);
+  const [refreshVersion, setRefreshVersion] = useState(0);
   useEffect(() => {
     let alive = true;
     let refreshing = false;
@@ -124,7 +128,36 @@ function NativeRuntimePanelContent(props: NativeRuntimePanelProps) {
       alive = false;
       window.clearInterval(timer);
     };
-  }, [threadId, capabilities?.generation, open]);
+  }, [threadId, capabilities?.generation, open, refreshVersion]);
+
+  useEffect(() => {
+    let alive = true;
+    let latest: NativeAsideDelta | undefined;
+    const retired = new Set<string>();
+    setProvisional(null);
+    const unsubscribe = readNativeApi()?.nativeOperations?.onAsideDelta?.((delta) => {
+      if (delta.threadId !== threadId || delta.sessionGeneration !== capabilities?.generation)
+        return;
+      if (!alive || retired.has(delta.operationId)) return;
+      if (latest?.operationId === delta.operationId && latest.sequence >= delta.sequence) return;
+      if (latest && latest.operationId !== delta.operationId) retired.add(latest.operationId);
+      if (!delta.text) retired.add(delta.operationId);
+      if (latest?.operationId !== delta.operationId || !delta.text) setRefreshVersion((v) => v + 1);
+      latest = delta;
+      setProvisional(delta.text ? delta : null);
+    });
+    const disconnect = subscribeWsConnectionState(() => {
+      if (getWsConnectionState().phase !== "connected") {
+        if (latest) retired.add(latest.operationId);
+        setProvisional(null);
+      }
+    });
+    return () => {
+      alive = false;
+      unsubscribe?.();
+      disconnect();
+    };
+  }, [threadId, capabilities?.generation]);
   const supported = (action: string) =>
     capabilities?.actions.some((entry) => entry.action === action && entry.supported) === true;
   const inspect = async (nativeId: string, cursor?: string) => {
@@ -456,11 +489,22 @@ function NativeRuntimePanelContent(props: NativeRuntimePanelProps) {
                       <p className="break-words text-muted-foreground">{record.error}</p>
                     )}
                     {record.command.kind === "aside" && (
-                      <details>
+                      <details
+                        open={
+                          record.operationId === provisional?.operationId && !!provisional.text
+                            ? true
+                            : undefined
+                        }
+                      >
                         <summary>Aside: {record.command.question}</summary>
                         <p className="whitespace-pre-wrap">
                           {String(
                             object(record.result).text ??
+                              (record.operationId === provisional?.operationId &&
+                              record.generation === provisional.sessionGeneration &&
+                              ["requested", "dispatched", "running"].includes(record.state)
+                                ? provisional.text
+                                : undefined) ??
                               "No text answer; ask as a normal message instead.",
                           )}
                         </p>

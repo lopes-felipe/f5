@@ -70,8 +70,15 @@ export function buildCodexSampleParams(
   expectedTurnId: string,
   prompt: string,
   effort?: string,
+  stream = false,
 ) {
-  return { threadId, expectedTurnId, prompt, ...(effort ? { effort } : {}) };
+  return {
+    threadId,
+    expectedTurnId,
+    prompt,
+    ...(stream ? { stream: true } : {}),
+    ...(effort && effort !== "persistent" ? { effort } : {}),
+  };
 }
 
 export function buildCodexReadMarkParams(threadId: string, expectedRevision: string) {
@@ -207,6 +214,7 @@ export interface CodexSessionContext {
   readState?: { firstUnread: unknown; revision: string } | null;
   readMarkInFlight?: boolean;
   sampleRequestId?: number;
+  sampleStream?: ReturnType<typeof import("./CodexSampleStream.ts").codexSampleStream>;
   sampleCompletion?: Promise<unknown>;
   sampleCancellation?: Promise<void>;
   samplePreparing?: boolean;
