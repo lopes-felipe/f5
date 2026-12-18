@@ -1,0 +1,1 @@
+- Show Claude background task durations and distinguish stopped work when a session resumes.

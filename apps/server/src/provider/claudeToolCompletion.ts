@@ -53,6 +53,17 @@ function readSemanticFailure(output: unknown): { readonly error?: string } | und
     : {};
 }
 
+export function claudeToolResultMeta(
+  message: unknown,
+  toolUseId: string,
+): Record<string, unknown> | undefined {
+  const meta = (message as { readonly tool_result_meta?: unknown } | null)?.tool_result_meta;
+  if (!Array.isArray(meta)) return undefined;
+  return meta.find(
+    (entry) => entry !== null && typeof entry === "object" && entry.id === toolUseId,
+  );
+}
+
 /**
  * `tool_result_meta[].non_execution_kind` for one result, such as "cancelled":
  * the call never ran, even when its result is not an error and its text reads
@@ -62,17 +73,8 @@ export function readClaudeToolNonExecutionKind(
   message: unknown,
   toolUseId: string,
 ): string | undefined {
-  const meta = (message as { readonly tool_result_meta?: unknown } | null)?.tool_result_meta;
-  if (!Array.isArray(meta)) return undefined;
-  for (const entry of meta) {
-    if (entry === null || typeof entry !== "object") continue;
-    const record = entry as Record<string, unknown>;
-    if (record.id !== toolUseId) continue;
-    return typeof record.non_execution_kind === "string" && record.non_execution_kind.length > 0
-      ? record.non_execution_kind
-      : undefined;
-  }
-  return undefined;
+  const kind = claudeToolResultMeta(message, toolUseId)?.non_execution_kind;
+  return typeof kind === "string" && kind.length > 0 ? kind : undefined;
 }
 
 /** Task tools whose subagent calls change the session's shared task list. */
