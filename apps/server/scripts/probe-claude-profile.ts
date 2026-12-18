@@ -64,6 +64,7 @@ try {
           USERPROFILE: root,
           PATH: process.env.PATH,
           CLAUDE_CONFIG_DIR: join(root, "profile"),
+          CLAUDE_SECURESTORAGE_CONFIG_DIR: join(root, "profile"),
           ANTHROPIC_BASE_URL: `http://127.0.0.1:${address.port}`,
           ANTHROPIC_API_KEY: "local-probe",
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",

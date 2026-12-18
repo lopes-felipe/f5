@@ -14,7 +14,7 @@ export const CLAUDE_HOOK_ON_FAILURE_MIN_VERSION = "2.1.317";
 /** First CLI releases accepting the respective inline initialize fields. */
 export const CLAUDE_MCP_INITIALIZE_DELIVERY_MIN_VERSION = "2.1.326";
 export const CLAUDE_SETTINGS_INITIALIZE_DELIVERY_MIN_VERSION = "2.1.327";
-const VERSION_TIMEOUT_MS = 10_000;
+const VERSION_TIMEOUT_MS = 2_000;
 /** A wrapper can start another binary without changing itself, so answers expire. */
 const VERSION_TTL_MS = 10 * 60_000;
 /** Failed or hung probes are cached briefly so they cannot add the timeout to every launch. */
@@ -132,12 +132,7 @@ export function claudeReadOnlyStageRuntimeConflict(
   return `Claude can't run read-only workflow stages with the custom executable \`${binaryPath}\`: ${found}, and a stage needs Claude Code ${CLAUDE_HOOK_ON_FAILURE_MIN_VERSION} or later, which blocks a tool when F5's check doesn't answer. Update it, or clear the executable path in the Claude provider settings to use the bundled runtime.`;
 }
 
-/**
- * How the SDK hands launch MCP servers to Claude Code. `initialize` keeps server `env` and
- * `headers` off the command line; only the bundled runtime or a custom executable reporting
- * 2.1.326+ accepts it. Others (unknown versions included) get an explicit `argv`, which also
- * silences the SDK's deprecation warning, and keep F5's private startup path.
- */
+/** Inline settings travel over initialize from Claude Code 2.1.327. */
 export async function claudeSettingsDelivery(
   binaryPath: string | undefined,
   environment: NodeJS.ProcessEnv,
@@ -181,6 +176,7 @@ export function claudeReadOnlyStageSettings(
   };
 }
 
+/** Keep inline values off argv when supported. MCP delivery starts at 2.1.326. */
 export function claudeInitializeDelivery(
   binaryPath: string | null | undefined,
   executableVersion: string | undefined,

@@ -4,17 +4,7 @@
  * This can confirm an existing descriptor. It cannot certify a new one.
  */
 import assert from "node:assert/strict";
-import {
-  access,
-  mkdir,
-  mkdtemp,
-  open,
-  readFile,
-  readdir,
-  realpath,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -97,6 +87,11 @@ try {
         assert.equal(servers.length, 1);
         const status = servers[0]!;
         assert(status.config && status.tools?.length);
+        assert.deepEqual(
+          status.tools.map((tool) => (typeof tool === "string" ? tool : tool.name)).sort(),
+          [...record.toolNames].sort(),
+          "Chrome tool inventory changed",
+        );
         assert(
           await descriptor.verifyServer!(status, {
             executableRealpath: binary,
@@ -110,10 +105,9 @@ try {
           locations.map(
             (location) =>
               location.kind === "file" &&
-              access(location.path).then(
-                () => true,
-                () => false,
-              ),
+              readFile(location.path, "utf8")
+                .then((body) => Boolean(JSON.parse(body)))
+                .catch(() => false),
           ),
         );
         if (written.every(Boolean)) break;

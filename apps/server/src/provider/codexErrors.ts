@@ -15,7 +15,7 @@ export function isUnsupportedCodexModelError(reason: string): boolean {
 }
 
 export function formatCodexUnsupportedModelError(message: string, errorInfo?: unknown): string {
-  return errorInfo === "modelNotFound" || isUnsupportedCodexModelError(message)
+  return codexErrorInfoCode(errorInfo) === "modelNotFound" || isUnsupportedCodexModelError(message)
     ? `${message} ${UNSUPPORTED_MODEL_RECOVERY_HINT}`
     : message;
 }
@@ -33,8 +33,8 @@ export interface CodexLimitSnapshot {
     resetsAt?: number | null;
     windowDurationMins?: number | null;
   } | null;
-  /** Enterprise monthly credit allowance; an update replaces it whole and null clears it. */
   spendControlReached?: boolean | null;
+  /** Sparse notifications leave this allowance unchanged. Explicit null removes it. */
   individualLimit?: {
     unit?: string;
     used?: string;
@@ -50,11 +50,7 @@ export function mergeCodexLimitSnapshot(
 ): CodexLimitSnapshot | undefined {
   return {
     ...previous,
-    // A successful snapshot replaces spend. Legacy percent-only updates are patches.
-    ...(codexSpend(previous?.individualLimit, previous?.spendControlReached)
-      ? { individualLimit: null }
-      : {}),
-    ...(previous?.spendControlReached !== undefined ? { spendControlReached: null } : {}),
+    ...(update.individualLimit !== undefined ? { spendControlReached: null } : {}),
     ...Object.fromEntries(Object.entries(update).filter(([, value]) => value !== undefined)),
     ...(update.primary ? { primary: { ...previous?.primary, ...update.primary } } : {}),
     ...(update.secondary ? { secondary: { ...previous?.secondary, ...update.secondary } } : {}),
@@ -66,8 +62,17 @@ export function formatCodexUsageError(
   snapshot: CodexLimitSnapshot | undefined,
   at: string,
   errorInfo?: unknown,
+  detected?: RuntimeUsageLimit | null,
 ): string {
-  const exhausted = (snapshot ? exhaustedCodexWindows(snapshot) : [])
+  const exhausted = (
+    detected === undefined
+      ? snapshot
+        ? exhaustedCodexWindows(snapshot)
+        : []
+      : detected?.resetsAt
+        ? detected.windows
+        : []
+  )
     .filter((window) => window.resetsAt !== null && Date.parse(window.resetsAt) > Date.parse(at))
     .sort((left, right) => Date.parse(right.resetsAt!) - Date.parse(left.resetsAt!))[0];
   const code = codexErrorInfoCode(errorInfo);
@@ -245,7 +250,8 @@ export function detectCodexUsageLimit(input: {
   message: string;
   errorInfo?: unknown;
   snapshots?: ReadonlyArray<
-    CodexLimitSnapshot | { snapshot: CodexLimitSnapshot; observedAt: string }
+    | CodexLimitSnapshot
+    | { snapshot: CodexLimitSnapshot; observedAt: string; spendObservedAt?: string }
   >;
   at: string;
   deferMessageReset?: boolean;
@@ -254,13 +260,33 @@ export function detectCodexUsageLimit(input: {
 }): RuntimeUsageLimit | null {
   if (/\b(?:warning|retrying|will retry|authentication|unauthorized)\b/i.test(input.message))
     return null;
+  const info = codexErrorInfoCode(input.errorInfo);
+  if (
+    info &&
+    [
+      "apiKeySpendLimitExceeded",
+      "projectSpendLimitExceeded",
+      "organizationSpendLimitExceeded",
+      "gatewaySpendLimitExceeded",
+    ].includes(info)
+  )
+    return null;
   const freshSnapshots = (input.snapshots ?? [])
     .filter(
       (entry) =>
         !("snapshot" in entry) ||
         Date.parse(entry.observedAt) >= Date.parse(input.snapshotNotBefore ?? input.at),
     )
-    .map((entry) => ("snapshot" in entry ? entry.snapshot : entry));
+    .map((entry) => {
+      if (!("snapshot" in entry)) return entry;
+      if (
+        entry.spendObservedAt &&
+        Date.parse(entry.spendObservedAt) < Date.parse(input.snapshotNotBefore ?? input.at) &&
+        codexSpend(entry.snapshot.individualLimit, entry.snapshot.spendControlReached)
+      )
+        return { ...entry.snapshot, individualLimit: null, spendControlReached: null };
+      return entry.snapshot;
+    });
   if (
     freshSnapshots.some((entry) =>
       /credits_depleted|usage_limit_reached/.test(entry.rateLimitReachedType ?? ""),
