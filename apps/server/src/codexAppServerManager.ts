@@ -410,11 +410,14 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         ...(input.disablePlugins ? { disablePlugins: true } : {}),
         // File credentials and pinned project markers keep the home's sign-in and the project
         // rules guard exact (CodexReadOnlyHome.ts).
-        extraConfigArgs: [
-          ...(readOnlySourceHome
-            ? await codexReadOnlyStageConfigArgs(readOnlySourceHome, childEnvironment)
-            : []),
-        ],
+        ...(readOnlySourceHome
+          ? {
+              extraConfigArgs: await codexReadOnlyStageConfigArgs(
+                readOnlySourceHome,
+                childEnvironment,
+              ),
+            }
+          : {}),
       });
       if (appServerCommand.dropped.length > 0) {
         await this.runPromise(
