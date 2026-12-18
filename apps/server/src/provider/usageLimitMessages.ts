@@ -201,6 +201,12 @@ export function resolveAccountUsageLimit(
       }
     } else if (section.kind === "codex-limits") {
       for (const bucket of section.snapshot.data.rateLimits) {
+        if (bucket.spend?.reached)
+          windows.push({
+            id: `${bucket.id}:spend`,
+            label: bucket.spend.unit === "credit" ? "monthly credit" : "monthly spend",
+            resetsAt: resetDate(bucket.spend.resetsAt, "s"),
+          });
         for (const name of ["primary", "secondary", "individual"] as const) {
           const window = bucket[name];
           if (window && window.usedPercent >= 100)
@@ -224,7 +230,12 @@ export function resolveAccountUsageLimit(
   if (!windows.length) return limit;
   // Preserve unknown exhausted windows reported by the provider; a missing
   // account bucket cannot prove that a window has reset.
-  const byId = new Map(limit.windows.map((window) => [window.id, window]));
+  const reassignedSpend = windows.some((window) => window.id.endsWith(":spend"));
+  const byId = new Map(
+    limit.windows
+      .filter((window) => !reassignedSpend || !window.id.endsWith(":spend"))
+      .map((window) => [window.id, window]),
+  );
   for (const window of windows)
     byId.set(window.id, { ...window, label: window.label ?? byId.get(window.id)?.label ?? null });
   const merged = [...byId.values()];

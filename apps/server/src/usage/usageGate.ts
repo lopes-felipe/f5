@@ -23,6 +23,11 @@ export function hasFreshUsageCapacity(
     if (account.providerInstanceId !== selection.instanceId) continue;
     for (const section of account.sections) {
       if (!fresh(section, now)) return false;
+      if (section.kind === "codex-limits")
+        for (const { spend } of section.snapshot?.data.rateLimits ?? []) {
+          if (spend?.reached) return false;
+          if (spend) known = true;
+        }
       for (const window of quotaWindowsFromSection(section)) {
         if (!applies(section, window.windowKey, selection.model)) continue;
         if (window.usedPercent == null || window.usedPercent >= 100) return false;
@@ -44,6 +49,13 @@ export function scheduledUsageRetryAt(
     if (account.providerInstanceId !== selection.instanceId) continue;
     for (const section of account.sections) {
       if (!fresh(section, now)) continue;
+      if (section.kind === "codex-limits")
+        for (const { spend } of section.snapshot?.data.rateLimits ?? []) {
+          if (!spend?.reached) continue;
+          const reset = (spend.resetsAt ?? 0) * 1000;
+          if (reset <= now || reset > now + MAX_HORIZON_MS) return null;
+          target = Math.max(target, reset + BUFFER_MS);
+        }
       for (const window of quotaWindowsFromSection(section)) {
         if (
           (window.usedPercent ?? 0) < 100 ||
