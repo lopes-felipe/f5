@@ -484,6 +484,23 @@ it.each(["individual", "spend"])(
         },
       ],
     };
+    if (kind === "spend") {
+      const stopped = detectCodexUsageLimit({
+        message: "usage limit reached",
+        at: "2026-10-01T00:00:00Z",
+        snapshots: [
+          {
+            limitId: "spark",
+            individualLimit: { unit: "credit", used: "1", limit: "1" },
+            spendControlReached: true,
+          },
+        ],
+      });
+      expect(stopped?.windows[0]?.id).toBe("spark:spend");
+      const resolved = resolveAccountUsageLimit(stopped!, account, "2026-10-01T00:00:00Z");
+      expect(resolved.windows.map((w) => w.id)).toEqual(["codex:spend"]);
+      expect(resolved.resetsAt).toBe("2026-11-01T00:00:00.000Z");
+    }
     expect(resolveAccountUsageLimit(limit, account, "2026-10-01T00:00:00Z").windows).toEqual([
       { id: `codex:${kind}`, label: "monthly credit", resetsAt: "2026-11-01T00:00:00.000Z" },
     ]);
