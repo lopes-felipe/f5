@@ -1132,7 +1132,9 @@ export function resolveModelCapabilities(
     const reportedDefault = effortDescriptor ? descriptorDefault(effortDescriptor) : undefined;
     const builtInDefault = getDefaultReasoningEffort("codex", slug);
     const defaultEffort =
-      reportedDefault && effortOptions.includes(reportedDefault as CodexReasoningEffort)
+      reportedDefault &&
+      reportedDefault !== "persistent" &&
+      effortOptions.includes(reportedDefault as CodexReasoningEffort)
         ? (reportedDefault as CodexReasoningEffort)
         : effortOptions.includes(builtInDefault)
           ? builtInDefault
