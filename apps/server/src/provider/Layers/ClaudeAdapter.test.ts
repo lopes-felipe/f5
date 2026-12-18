@@ -1248,6 +1248,57 @@ describe("ClaudeAdapter agent browser", () => {
     },
   );
 
+  it.effect("does not request interactive Auto escalation on an unattended session", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: "claudeAgent",
+        runtimeMode: "full-access",
+        unattended: true,
+      });
+      assert.equal(
+        harness.getLastCreateQueryInput()!.options.askWhenAutoModeCannotCheck,
+        undefined,
+      );
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  for (const ending of ["interrupt", "stop"] as const)
+    it.effect("denies a pending unchecked Plan approval on " + ending, () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        yield* adapter.startSession({
+          threadId: THREAD_ID,
+          provider: "claudeAgent",
+          runtimeMode: "full-access",
+        });
+        const turn = yield* adapter.sendTurn({
+          threadId: THREAD_ID,
+          input: "plan",
+          interactionMode: "plan",
+          attachments: [],
+        });
+        const result = harness.getLastCreateQueryInput()!.options.canUseTool!(
+          "Read",
+          { file_path: "example" },
+          { ...permissionOptions("late"), autoModeUnchecked: true },
+        );
+        const opened = yield* Stream.runHead(
+          adapter.streamEvents.pipe(Stream.filter((event) => event.type === "request.opened")),
+        );
+        assert.equal(opened._tag, "Some");
+        if (ending === "interrupt") yield* adapter.interruptTurn(THREAD_ID, turn.turnId);
+        else yield* adapter.stopSession(THREAD_ID);
+        assert.equal((yield* Effect.promise(() => result))?.behavior, "deny");
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(harness.layer),
+      );
+    });
+
   for (const approvalPolicy of ["never", undefined] as const)
     it.effect(
       `checks an unchecked Full access call exactly once with policy ${approvalPolicy ?? "interactive"}`,
@@ -8014,8 +8065,17 @@ describe("ClaudeAdapterLive", () => {
         const received = Array.from(yield* Fiber.join(events));
         const last = received.at(-1);
         assert.equal(last?.type === "turn.completed" && last.payload.state, state);
-        if (state === "failed" && last?.type === "turn.completed")
+        if (state === "failed" && last?.type === "turn.completed") {
           assert.match(last.payload.errorMessage ?? "", /API connection failed/);
+          assert.equal(
+            received.filter(
+              (e) =>
+                e.type === "runtime.warning" &&
+                e.payload.message.includes("Auto mode could not check 1 action"),
+            ).length,
+            1,
+          );
+        }
         assert.equal(
           received.filter(
             (e) => e.type === "item.completed" && e.payload.title === "Interrupted reply",
