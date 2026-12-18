@@ -436,6 +436,42 @@ describe("Antigravity status-first error steps", () => {
 });
 
 describe("Antigravity quota notice", () => {
+  it("distinguishes terminal prepaid and retryable quota notices from prose", () => {
+    assert.isUndefined(
+      parseAntigravityQuotaNotice(
+        "⚠ If your prepaid balance is depleted, contact support.",
+        NOTICE_AT,
+      ),
+    );
+    assert.isUndefined(
+      parseAntigravityQuotaNotice("⚠ Example third-party quota exceeded. Resets in 1h.", NOTICE_AT),
+    );
+    const prepaid = "⚠ Prepaid balance is depleted.";
+    const third = "⚠ Third-party model quota exceeded.";
+    const short = "⚠ 5-hour usage limit reached. Resets in 1h.";
+    assert.equal(parseAntigravityQuotaNotice(prepaid, NOTICE_AT)?.class, "provider_error");
+    assert.equal(parseAntigravityQuotaNotice(prepaid, NOTICE_AT)?.retryable, false);
+    assert.equal(parseAntigravityQuotaNotice(third, NOTICE_AT)?.retryable, true);
+    for (const notice of [
+      parseAntigravityQuotaNotice(short, "invalid"),
+      parseAntigravityQuotaNotice(short.replace("1h", "0s"), NOTICE_AT),
+    ]) {
+      assert.equal(notice?.class, "usage_limit");
+      assert.equal(notice?.retryable, true);
+      assert.isUndefined(notice?.resetAt);
+    }
+    assert.equal(
+      parseAntigravityQuotaNotice(short, NOTICE_AT)?.resetAt,
+      new Date(Date.parse(NOTICE_AT) + 3600000).toISOString(),
+    );
+    for (const message of [prepaid, third, short]) {
+      assert.isUndefined(parseAntigravityQuotaNotice("Tool output: " + message, NOTICE_AT));
+      assert.isUndefined(parseAntigravityQuotaNotice("> " + message, NOTICE_AT));
+      assert.isUndefined(
+        parseAntigravityQuotaNotice(message + "\nThis was an example.", NOTICE_AT),
+      );
+    }
+  });
   it("parses only the harness notice shape", () => {
     assert.deepEqual(parseAntigravityQuotaNotice(NOTICE_TEXT, NOTICE_AT), {
       class: "usage_limit",

@@ -650,6 +650,30 @@ describe("Antigravity approval policy", () => {
   });
 
   it("requires every edit target to be inside the canonical workspace", () => {
+    const path = NodePath.join(root, "a.ts");
+    const editFile = (Path: unknown) => ({
+      kind: "edit",
+      title: "edit_file",
+      rawInput: { Path, Target: "a", Replacement: "b" },
+      locations: [{ path }],
+    });
+    expect(antigravityEditTargetsInWorkspace(editFile(path), root)).toBe(true);
+    expect(antigravityEditTargetsInWorkspace({ ...editFile(path), title: "Edit" }, root)).toBe(
+      true,
+    );
+    for (const key of ["path", "file_path", "FilePath"])
+      for (const value of [42, NodePath.join(outside, "a.ts")]) {
+        expect(
+          antigravityEditTargetsInWorkspace(
+            { ...editFile(path), rawInput: { ...editFile(path).rawInput, [key]: value } },
+            root,
+          ),
+        ).toBe(false);
+      }
+    expect(antigravityEditTargetsInWorkspace(editFile(NodePath.join(outside, "a.ts")), root)).toBe(
+      false,
+    );
+    expect(antigravityEditTargetsInWorkspace(editFile(42), root)).toBe(false);
     const edit = (...paths: string[]) => ({
       kind: "edit",
       title: "write_to_file",

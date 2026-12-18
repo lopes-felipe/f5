@@ -65,7 +65,7 @@ interface DiffResolution {
 const editKind = (tool: AcpToolCallState) => {
   if (tool.kind !== "other" && tool.kind) return tool.kind;
   const title = tool.title ?? "";
-  return /(?:replace_file_content|write_to_file)/.test(title)
+  return /(?:replace_file_content|write_to_file|\bedit_file\b)/.test(title)
     ? "edit"
     : /(?:view_file|read_file)/.test(title)
       ? "read"
