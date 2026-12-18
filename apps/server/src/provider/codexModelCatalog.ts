@@ -1,3 +1,4 @@
+import { supportsCodexRelease7 } from "@t3tools/shared/providerRuntimeCapabilities";
 import type { ModelCapabilities, ServerProviderSkill } from "@t3tools/contracts";
 import {
   createReportedCodexModelCapabilities,
@@ -15,6 +16,31 @@ import type { ReportedProviderModel } from "./providerSnapshot.ts";
 /** Wall-clock budget for one instance model probe, process start included. */
 export const CODEX_MODEL_PROBE_TIMEOUT_MS = 8_000;
 
+export function retainedCodexCapabilities(
+  entries: ReadonlyMap<string, ModelCapabilities> | undefined,
+  version: string | null | undefined,
+) {
+  const retained = new Map<string, ModelCapabilities>();
+  for (const [slug, caps] of entries ?? []) {
+    if (caps.source !== "reported") continue;
+    if (supportsCodexRelease7(version) || !caps.optionDescriptors) {
+      retained.set(slug, caps);
+      continue;
+    }
+    const optionDescriptors = caps.optionDescriptors.map((entry) => {
+      if (entry.id !== "reasoningEffort" || entry.type !== "select") return entry;
+      const { currentValue, ...rest } = entry;
+      return {
+        ...rest,
+        options: entry.options.filter((option) => option.id.trim() !== "persistent"),
+        ...(currentValue && currentValue.trim() !== "persistent" ? { currentValue } : {}),
+      };
+    });
+    retained.set(slug, { ...caps, optionDescriptors });
+  }
+  return retained;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -27,7 +53,10 @@ function nonEmpty(value: unknown): string | undefined {
  * Normalize `model/list` entries into reported models. Hidden models are
  * dropped (they are not meant for pickers) and duplicates keep the first row.
  */
-export function parseCodexModelList(entries: ReadonlyArray<unknown>): {
+export function parseCodexModelList(
+  entries: ReadonlyArray<unknown>,
+  cliVersion?: string | null,
+): {
   models: ReadonlyArray<ReportedProviderModel>;
   presentSlugs: ReadonlyArray<string>;
 } {
@@ -47,9 +76,20 @@ export function parseCodexModelList(entries: ReadonlyArray<unknown>): {
         inputModalities: entry.inputModalities,
         model: slug,
         ...(Array.isArray(entry.supportedReasoningEfforts)
-          ? { supportedReasoningEfforts: entry.supportedReasoningEfforts.filter(isRecord) }
+          ? {
+              supportedReasoningEfforts: entry.supportedReasoningEfforts
+                .filter(isRecord)
+                .filter(
+                  (option) =>
+                    nonEmpty(option.reasoningEffort) !== "persistent" ||
+                    supportsCodexRelease7(cliVersion),
+                ),
+            }
           : {}),
-        defaultReasoningEffort: entry.defaultReasoningEffort,
+        defaultReasoningEffort:
+          nonEmpty(entry.defaultReasoningEffort) === "persistent"
+            ? undefined
+            : entry.defaultReasoningEffort,
         ...(Array.isArray(entry.serviceTiers)
           ? { serviceTiers: entry.serviceTiers.filter(isRecord) }
           : {}),
@@ -122,11 +162,13 @@ async function readCatalogAccount(client: CodexControlClient) {
 /** Session-scoped lookup built from the session's own `model/list` response. */
 export function readCodexReportedModelCapabilities(
   response: unknown,
+  cliVersion?: string | null,
 ): ReadonlyMap<string, ModelCapabilities> {
   const data = isRecord(response) && Array.isArray(response.data) ? response.data : [];
   return new Map(
     parseCodexModelList(
       data.map((row) => (isRecord(row) ? { ...row, hidden: false } : row)),
+      cliVersion,
     ).models.map((model) => [model.slug, model.capabilities]),
   );
 }
@@ -195,7 +237,7 @@ export async function probeCodexInstanceCatalog(
         opened.listModelPages(),
         readConfiguredServiceTier(opened),
       ]);
-      const { models, presentSlugs } = parseCodexModelList(pages.entries);
+      const { models, presentSlugs } = parseCodexModelList(pages.entries, opened.cliVersion);
       const account = models.some((model) =>
         model.capabilities.optionDescriptors?.some((option) => option.id === "cyberAccessProgram"),
       )

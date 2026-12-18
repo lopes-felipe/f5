@@ -2,6 +2,7 @@ import {
   formatModelDisplayName,
   createReportedClaudeModelCapabilities,
   createReportedCodexModelCapabilities,
+  resolveCodexEffectiveReasoningEffort,
   resolveModelCapabilities,
 } from "./model";
 import { describe, expect, it } from "vitest";
@@ -312,6 +313,44 @@ describe("resolveModelSlug", () => {
       "gpt-5.2",
     ]);
   });
+});
+
+it("only resolves persistent for an explicit catalog option", () => {
+  for (const slug of [
+    ...getModelOptions("codex").map((model) => model.slug),
+    "openai.gpt-6.3-astra",
+    "unknown",
+  ]) {
+    expect(getReasoningEffortOptions("codex", slug)).not.toContain("persistent");
+  }
+  const capabilities = (efforts: string[]) =>
+    createReportedCodexModelCapabilities({
+      model: "gpt-6.3-astra",
+      defaultReasoningEffort: "persistent",
+      supportedReasoningEfforts: efforts.map((reasoningEffort) => ({ reasoningEffort })),
+    });
+  expect(resolveCodexEffectiveReasoningEffort("gpt-6.3-astra", "persistent")).toBe("ultra");
+  expect(
+    resolveCodexEffectiveReasoningEffort("gpt-6.3-astra", "persistent", capabilities(["ultra"])),
+  ).toBe("ultra");
+  const reported = capabilities(["persistent", "ultra"]);
+  expect(resolveCodexEffectiveReasoningEffort("gpt-6.3-astra", "persistent", reported)).toBe(
+    "persistent",
+  );
+  expect(resolveCodexEffectiveReasoningEffort("gpt-6.3-astra", undefined, reported)).toBe("ultra");
+  // A restored descriptor may predate the catalog parser's default normalization.
+  const restored = {
+    ...reported,
+    optionDescriptors: reported.optionDescriptors?.map((descriptor) =>
+      descriptor.type === "select" && descriptor.id === "reasoningEffort"
+        ? { ...descriptor, currentValue: "persistent" }
+        : descriptor,
+    ),
+  };
+  expect(resolveCodexEffectiveReasoningEffort("gpt-6.3-astra", undefined, restored)).toBe("ultra");
+  expect(resolveCodexEffectiveReasoningEffort("gpt-6.3-astra", "persistent", restored)).toBe(
+    "persistent",
+  );
 });
 
 describe("resolveSelectableModel", () => {

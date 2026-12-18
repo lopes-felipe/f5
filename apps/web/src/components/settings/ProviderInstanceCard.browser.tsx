@@ -1,4 +1,5 @@
 import "../../index.css";
+import { createReportedCodexModelCapabilities } from "@t3tools/shared/model";
 
 import {
   ProviderDriverKind,
@@ -505,14 +506,16 @@ describe("ProviderInstanceCard advisory", () => {
       await screen.unmount();
     }
   });
-  it("renames a custom model without losing its slug or capabilities", async () => {
+  it("renames a custom model without losing its slug or reported Persistent effort", async () => {
+    const capabilities = createReportedCodexModelCapabilities({
+      model: "private/model",
+      supportedReasoningEfforts: [{ reasoningEffort: "persistent" }, { reasoningEffort: "ultra" }],
+    });
     const onUpdate = vi.fn();
     const screen = await renderCard({
       instance: makeInstance({
         config: {
-          customModels: [
-            { slug: "private/model", name: "Before", capabilities: { optionDescriptors: [] } },
-          ],
+          customModels: [{ slug: "private/model", name: "Before", capabilities }],
         },
       }),
       liveProvider: makeLiveProvider({ models: [] }),
@@ -526,9 +529,7 @@ describe("ProviderInstanceCard advisory", () => {
       expect(onUpdate).toHaveBeenCalledWith(
         expect.objectContaining({
           config: {
-            customModels: [
-              { slug: "private/model", name: "Reviewer", capabilities: { optionDescriptors: [] } },
-            ],
+            customModels: [{ slug: "private/model", name: "Reviewer", capabilities }],
           },
         }),
       );

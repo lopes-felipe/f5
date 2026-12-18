@@ -84,6 +84,7 @@ const DEEPEST: Omit<EffortLevelPresentation, "rank"> = {
 const ALL_EFFORT_LEVELS: Readonly<Record<string, EffortLevelPresentation>> = {
   ...EFFORT_LEVELS,
   // Codex's top tier and Claude's prompt-injected keyword share the warmest colour.
+  persistent: { rank: 6, ...DEEPEST },
   ultra: { rank: 5, ...DEEPEST },
   ultrathink: { rank: 6, ...DEEPEST },
 };
@@ -179,7 +180,11 @@ export function stepEffortOptions(
   let position = options.findIndex((option) => option.id === current);
   if (position < 0) position = options.findIndex((option) => option.isDefault);
   if (position < 0) position = direction > 0 ? -1 : 0;
-  const next = options[(position + direction + options.length) % options.length]!;
+  const index = (position + direction + options.length) % options.length;
+  const next =
+    options[
+      direction < 0 && position === 0 && options[index]?.id === "persistent" ? index - 1 : index
+    ]!;
   return (
     buildProviderOptionSelectionsFromDescriptors(
       descriptors.map((entry) =>

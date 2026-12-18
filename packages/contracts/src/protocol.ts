@@ -2,18 +2,18 @@ import { Schema } from "effect";
 import { NonNegativeInt } from "./baseSchemas";
 
 /** Bump when a client must decode a new union variant or persisted state shape. */
-export const F5_PROTOCOL_VERSION = 59;
+export const F5_PROTOCOL_VERSION = 60;
 /**
  * Oldest client protocol this server still accepts. Raise it when a server change stops older
  * clients from decoding pushes or responses, or removes or tightens a request they send.
  * `bun scripts/check-protocol-compat.ts` enforces this; see docs/protocol-compatibility.md.
  */
-export const F5_PROTOCOL_MIN_CLIENT = 55;
+export const F5_PROTOCOL_MIN_CLIENT = 60;
 /**
  * Oldest server protocol this client still accepts on remote environments. Raise it when this
  * client can no longer decode what an older server sends. Local servers always match exactly.
  */
-export const F5_PROTOCOL_MIN_SERVER = 55;
+export const F5_PROTOCOL_MIN_SERVER = 60;
 export const F5_PROTOCOL_HEADER = "X-F5-Protocol";
 export const F5_PROTOCOL_QUERY = "protocol";
 /** Carries the client's F5_PROTOCOL_MIN_SERVER so a server can refuse a client it is too old for. */

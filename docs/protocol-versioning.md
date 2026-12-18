@@ -29,6 +29,8 @@ Each harness release bumps the version once: Release 1 is 16, and Release 2 is 1
 (session capability snapshots, reported model capabilities, catalog sources and the
 provider inventory RPC).
 
+Version 60 adds the Codex `persistent` reasoning effort. Both protocol floors move to 60 because earlier builds reject that literal in settings, queued turns and workflow requests. Update remote servers and clients together. Existing saved settings remain readable.
+
 Codex 0.178.0 and the additional model slugs keep protocol 59. The static model default stays `gpt-6.1-sol`.
 
 Version 59 adds optional Claude task duration, type, reason and output path and an optional count of files skipped after failed backups in rewind previews. Older snapshots can omit these fields.
