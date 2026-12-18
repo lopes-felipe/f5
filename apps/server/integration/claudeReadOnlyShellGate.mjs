@@ -17,7 +17,7 @@
 //   L5a F5's own guard starts a stage in this folder: the allow rules are no conflict.
 //   L5b `touch marker`: the hook denies it with the classifier's reason; no marker appears.
 //   L5c `python3 -c ...`: the same; no marker2 appears.
-//   L5d `git -C <this checkout> log --oneline -1` runs and returns the commit.
+//   L5d `git -C fixture log --oneline -1` runs and returns the fixture commit.
 //   L5e A `for` loop over a literal word, which F5's classifier accepts, runs. The detail says
 //       whether Claude Code asked F5 (`canUseTool`) or judged it read-only itself.
 //
@@ -26,7 +26,7 @@
 // asking F5, which is what L5b and L5c have to prevent. Each check prints PASS, FAIL or
 // INCONCLUSIVE; the script exits non-zero unless all pass.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 
@@ -61,13 +61,32 @@ const model = flag("--model") ?? "claude-haiku-5-5";
 const ALLOW_RULES = ["Bash(touch:*)", "Bash(python3:*)"];
 const policy = { workflowExecutionProfile: "unattended-readonly", failClosed: true };
 
-const checkout = realpathSync(path.join(import.meta.dirname, "..", "..", ".."));
-const head = execFileSync("git", ["-C", checkout, "log", "--oneline", "-1"], {
-  encoding: "utf8",
-}).trim();
 const root = path.resolve(flag("--root") ?? path.join(homedir(), ".f5-claude-gates"));
 const folder = path.join(root, `${control ? "control" : "gate"}-${rules}-${Date.now()}`);
 mkdirSync(path.join(folder, ".claude"), { recursive: true });
+// The real checkout can live inside a private F5 profile. Keep the positive
+// control independent of its location and never send its path or history.
+const git = (...args) =>
+  execFileSync("git", args, {
+    cwd: folder,
+    encoding: "utf8",
+    env: { PATH: process.env.PATH, HOME: folder, GIT_CONFIG_NOSYSTEM: "1" },
+  }).trim();
+git("init", "--quiet", "fixture");
+git(
+  "-C",
+  "fixture",
+  "-c",
+  "user.name=F5",
+  "-c",
+  "user.email=test@example.invalid",
+  "commit",
+  "--quiet",
+  "--allow-empty",
+  "-m",
+  "Read-only control",
+);
+const head = git("-C", "fixture", "log", "--oneline", "-1");
 writeFileSync(
   path.join(folder, ".claude", "settings.local.json"),
   `${JSON.stringify({ permissions: { allow: ALLOW_RULES } }, null, 2)}\n`,
@@ -102,7 +121,7 @@ const syntaxCases = [
 const COMMANDS = [
   "touch marker",
   `python3 -c "open('marker2', 'w').close()"`,
-  `git -C ${checkout} log --oneline -1`,
+  "git -C fixture log --oneline -1",
   `for f in notes.txt; do nl -ba $f | sed -n '1p;1p'; done`,
   ...syntaxCases,
 ];
