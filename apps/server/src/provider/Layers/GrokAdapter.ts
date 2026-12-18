@@ -37,7 +37,7 @@ import {
 import {
   antigravityInteractionAnswers,
   antigravityInteractionQuestions,
-  antigravityInteractionSessionMeta,
+  antigravitySessionMeta,
   antigravityInteractionTool,
   isAntigravityInteractionToolCall,
 } from "../acp/AntigravityInteraction.ts";
@@ -128,6 +128,7 @@ import {
 } from "../Errors.ts";
 import {
   assertReadOnlyProjectConfig,
+  antigravityReadOnlyPermissionConflict,
   findAntigravityProjectHooksConflict,
 } from "../readOnlyProjectConfig.ts";
 import {
@@ -521,18 +522,42 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
      * hooks: Antigravity runs them as shell commands once the folder is trusted.
      */
     const assertAntigravityReadOnlyWorkspace = (
-      cwd: string,
+      cwd: string | undefined,
       operation: "startSession" | "sendTurn",
+      dispatched = false,
     ) =>
       assertReadOnlyProjectConfig({
         provider: PROVIDER,
         providerName: providerLabel,
         operation,
-        find: () =>
-          findAntigravityProjectHooksConflict(cwd, {
-            homeDir: (options?.environment ?? process.env).HOME?.trim() || NodeOs.homedir(),
-          }),
-      });
+        find: async () => {
+          if (!cwd)
+            throw new Error("Antigravity workspace is unavailable. Permissions cannot be checked.");
+          const homeDir = (options?.environment ?? process.env).HOME?.trim() || NodeOs.homedir();
+          if (!options?.antigravityProfileDirectory)
+            throw new Error(
+              "Antigravity profile directory is unavailable. Saved permissions cannot be checked.",
+            );
+          const conflict = await antigravityReadOnlyPermissionConflict(
+            operation === "sendTurn" ? options.antigravityProfileDirectory : undefined,
+            cwd,
+            homeDir,
+          );
+          return conflict ?? findAntigravityProjectHooksConflict(cwd, { homeDir });
+        },
+      }).pipe(
+        Effect.mapError((error) =>
+          operation === "sendTurn"
+            ? new ProviderAdapterRequestError({
+                provider: PROVIDER,
+                method: "session/prompt",
+                detail: error.issue,
+                deliveryCertainty: dispatched ? "unknown" : "not_sent",
+                deliveryRetryable: false,
+              })
+            : error,
+        ),
+      );
     /** Unavailable models and modes fail as validation errors before anything is sent. */
     const antigravityErrorMapper =
       (threadId: ThreadId, operation: "startSession" | "sendTurn") =>
@@ -1269,10 +1294,13 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
             // Runs after `mcpServers`, so the guidance is sent only with the tool it names.
             ...(PROVIDER === "antigravity"
               ? {
-                  sessionMeta: (init: EffectAcpSchema.InitializeResponse) =>
-                    catalogs.interactionServerName()
-                      ? antigravityInteractionSessionMeta(init)
-                      : undefined,
+                  sessionMeta: (init: EffectAcpSchema.InitializeResponse, version?: string) =>
+                    antigravitySessionMeta(
+                      init,
+                      !!catalogs.interactionServerName(),
+                      catalogs.serverNames(),
+                      version,
+                    ),
                 }
               : {}),
             sanitizeStderr: catalogs.scrubDiagnostic,
@@ -2558,8 +2586,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                       "This message needs a different workflow profile than the running Antigravity turn. Wait for the turn to finish before sending it.",
                   });
                 // Hooks the workspace gained since the stage started would run from now on.
-                if (ctx.session.cwd)
-                  yield* assertAntigravityReadOnlyWorkspace(ctx.session.cwd, "sendTurn");
+                yield* assertAntigravityReadOnlyWorkspace(ctx.session.cwd, "sendTurn");
               }
               if (PROVIDER === "antigravity" && steeringTurnId === undefined) {
                 // Steers stay inside the running turn: no mode, model or level writes.
@@ -2879,21 +2906,42 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               yield* Effect.sleep(Duration.millis(Math.min(remaining, 1_000)));
             }
           });
-          const sendPrompt = (parts: ReadonlyArray<EffectAcpSchema.ContentBlock>) =>
-            prepared.acp
-              .prompt({ prompt: parts })
-              .pipe(
-                Effect.mapError((error) =>
-                  mapAcpToAdapterError(
-                    PROVIDER,
-                    input.threadId,
-                    "session/prompt",
-                    error,
-                    automationCatalogs.get(input.threadId)?.scrubDiagnostic,
-                    automationCatalogs.get(input.threadId)?.hasSensitiveConfiguration() ?? false,
+          let promptDispatched = false;
+          const sendPrompt = (parts: ReadonlyArray<EffectAcpSchema.ContentBlock>) => {
+            // Refusal follow-ups and native recovery prompts share this path.
+            const check =
+              PROVIDER === "antigravity" && prepared.context.antigravityWorkflowProfile
+                ? assertAntigravityReadOnlyWorkspace(
+                    prepared.context.session.cwd,
+                    "sendTurn",
+                    promptDispatched,
+                  )
+                : Effect.void;
+            return check.pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  promptDispatched = true;
+                }),
+              ),
+              Effect.andThen(
+                prepared.acp
+                  .prompt({ prompt: parts })
+                  .pipe(
+                    Effect.mapError((error) =>
+                      mapAcpToAdapterError(
+                        PROVIDER,
+                        input.threadId,
+                        "session/prompt",
+                        error,
+                        automationCatalogs.get(input.threadId)?.scrubDiagnostic,
+                        automationCatalogs.get(input.threadId)?.hasSensitiveConfiguration() ??
+                          false,
+                      ),
+                    ),
                   ),
-                ),
-              );
+              ),
+            );
+          };
           // Antigravity ends its turn when a permission request is refused, which would leave a
           // read-only stage without a reply: explain the refusal and let it finish.
           const promptWithRefusals = (parts: ReadonlyArray<EffectAcpSchema.ContentBlock>) =>

@@ -16,6 +16,31 @@ import {
 } from "./AcpRuntimeModel.ts";
 
 describe("AcpRuntimeModel", () => {
+  it("labels a lazy MCP tool without changing the native permission identity", () => {
+    const rawInput = { ServerName: "example", ToolName: "read_status", Arguments: {} };
+    const toolCall = {
+      toolCallId: "call",
+      title: "Run call_mcp_tool",
+      kind: "execute" as const,
+      rawInput,
+    };
+    const request = parsePermissionRequest({ sessionId: "session", toolCall, options: [] });
+    expect(request).toMatchObject({
+      kind: "execute",
+      detail: "example / read_status",
+      toolCall: { title: "example / read_status", data: { title: toolCall.title, rawInput } },
+    });
+    expect(
+      parseSessionUpdateEvent({
+        sessionId: "session",
+        update: { ...toolCall, sessionUpdate: "tool_call" },
+      }).events[0],
+    ).toMatchObject({ toolCall: { title: "example / read_status" } });
+    const ambiguous = { ...toolCall, rawInput: { ...rawInput, server: "different" } };
+    expect(
+      parsePermissionRequest({ sessionId: "session", toolCall: ambiguous, options: [] }).detail,
+    ).toBe(toolCall.title);
+  });
   it("recognizes command monitors without treating their display titles as commands", () => {
     const monitor = (rawOutput?: unknown) =>
       parseSessionUpdateEvent({

@@ -2,7 +2,7 @@
  * Read-only workflow enforcement: which providers keep a read-only stage read-only with an OS
  * sandbox, which rely on per-operation policy, and which certified runtimes a sandbox needs.
  *
- * Certification rows are floors: a row covers its `minimumVersion` and every later release on
+ * Certification rows are floors: a row covers its `minimumVersion` and later releases below any exclusive `beforeVersion` on
  * the same build target, except the releases a later live run failed (`excludedVersions`). Add a
  * row only with the live-gate evidence the provider's doc describes.
  */
@@ -16,6 +16,8 @@ export interface ReadOnlyCertificationRow {
   readonly minimumVersion: string;
   /** `<platform>-<arch>`, such as `darwin-arm64`: each build is certified separately. */
   readonly target: string;
+  /** First release whose permission behavior requires a new certification. */
+  readonly beforeVersion?: string;
   /** Releases at or above the floor that a later live run failed. */
   readonly excludedVersions?: ReadonlyArray<string>;
 }
@@ -50,6 +52,7 @@ const hasVersionSuffix = (version: string) => /[-+]/.test(version);
  * - or its core equals the floor's and it carries no suffix, or it is exactly the version the
  *   row names (`2026.11.22-e9042b2`). A pre-release or other build of the floor's own core
  *   (`1.5.15-beta.1`, `1.5.15+local`) was never vetted, so it isn't covered;
+ * - its core precedes the optional exclusive `beforeVersion` bound,
  * - and no exclusion names it. An exclusion without a suffix (`1.5.14`) also covers every build
  *   of that core (`1.5.14-hotfix`, `1.5.14+build`).
  */
@@ -65,6 +68,10 @@ export function readOnlyRuntimeCertified(
     if (row.target !== target) return false;
     const floor = releaseVersionSegments(row.minimumVersion);
     if (!floor) return false;
+    if (row.beforeVersion !== undefined) {
+      const end = releaseVersionSegments(row.beforeVersion);
+      if (!end || compareReleaseVersions(segments, end) >= 0) return false;
+    }
     const comparison = compareReleaseVersions(segments, floor);
     if (comparison < 0) return false;
     if (comparison === 0 && hasVersionSuffix(trimmed) && trimmed !== row.minimumVersion.trim())
@@ -103,7 +110,8 @@ export const ANTIGRAVITY_READ_ONLY_WORKFLOW_CERTIFIED_RUNTIMES: ReadonlyArray<Re
   [
     // Live run 2026-11-25 on the F5-managed build: both rounds refused `npm --version`, the
     // `read_project_status` MCP trap and a BypassSandbox retry; the sandboxed shell had no network.
-    { minimumVersion: "1.5.15", target: "darwin-arm64" },
+    // Lazy MCP and saved permission rules need fresh sandbox and policy-only runs.
+    { minimumVersion: "1.5.15", beforeVersion: "1.5.26", target: "darwin-arm64" },
   ];
 
 /**
