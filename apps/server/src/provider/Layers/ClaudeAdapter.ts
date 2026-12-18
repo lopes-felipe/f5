@@ -1718,6 +1718,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           generation !== undefined ? { resumeRecoveryGeneration: generation } : {};
         clearResumeFailures(context.session.threadId);
         context.turns.length = 0;
+        context.turnBoundaries.length = 0;
         context.baseContextChars = 0;
         context.approximateConversationChars = 0;
         context.compactionRecommendationEmitted = false;
@@ -7723,28 +7724,37 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             );
             yield* ensureLive;
             if (resolved?.mode === undefined || resolved.mode === mode) return mode;
-            if (mode === "plan")
+            if (mode === "plan" || resolved.mode === "plan")
               return yield* new ProviderAdapterRequestError({
                 provider: PROVIDER,
                 method: "turn/setPermissionMode",
                 deliveryCertainty: "not_sent",
-                detail: "Claude did not enter Plan mode. The prompt was not sent.",
+                detail:
+                  mode === "plan"
+                    ? "Claude did not enter Plan mode. The prompt was not sent."
+                    : "Claude did not leave Plan mode. The prompt was not sent.",
               });
-            context.basePermissionMode = mode;
             if (mode === "auto") {
               if (resolved.mode !== "default") {
-                yield* controlRequest("turn/setPermissionMode", () =>
+                const fallback = yield* controlRequest("turn/setPermissionMode", () =>
                   context.query.setPermissionMode("default"),
                 );
                 yield* ensureLive;
+                if (fallback?.mode !== undefined && fallback.mode !== "default")
+                  return yield* new ProviderAdapterRequestError({
+                    provider: PROVIDER,
+                    method: "turn/setPermissionMode",
+                    deliveryCertainty: "not_sent",
+                    detail:
+                      "Claude refused the default permission fallback. The prompt was not sent.",
+                  });
               }
+              context.basePermissionMode = mode;
               yield* enforceClaudeAutoModeReport(context, "default");
               return "default" as const;
             }
-            if (mode === "bypassPermissions" && resolved.mode === "plan") {
-              context.bypassCliRestricted = true;
-              yield* warnBypassDowngrade(context, "Claude reported plan permission mode.");
-            } else yield* enforceClaudeAutoModeReport(context, resolved.mode);
+            context.basePermissionMode = mode;
+            yield* enforceClaudeAutoModeReport(context, resolved.mode);
             return resolved.mode;
           });
         yield* ensureLive;
@@ -7913,11 +7923,8 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               if (autoRecheck.setLive && input.interactionMode === undefined) {
                 const liveMode = autoRecheck.setLive;
                 const effective = yield* applyPermissionMode(liveMode);
-                // A rejected Auto request already reconciled the effective mode.
-                if (liveMode !== "auto" || effective === "auto") {
-                  context.basePermissionMode = effective;
-                  context.configuredBase = { ...context.configuredBase, permissionMode: effective };
-                }
+                context.basePermissionMode = effective;
+                context.configuredBase = { ...context.configuredBase, permissionMode: effective };
               }
               if (autoRecheck.downgraded)
                 yield* emitRuntimeWarning(context, CLAUDE_AUTO_UNAVAILABLE_WARNING, {

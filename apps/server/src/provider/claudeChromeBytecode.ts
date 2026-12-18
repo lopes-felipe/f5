@@ -45,6 +45,8 @@ export async function verifiedBytecodeDescriptor(
 ): Promise<ExtractedClaudeChromeDescriptor> {
   const binding = await chromeProbeBinding(source, record);
   if (
+    !receipt ||
+    typeof receipt !== "object" ||
     receipt.sdkVersion !== sdkVersion ||
     !/^\d+\.\d+\.\d+$/.test(receipt.cliVersion) ||
     receipt.binarySha256 !== binding.binarySha256 ||

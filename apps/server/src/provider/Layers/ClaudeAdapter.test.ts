@@ -14398,6 +14398,38 @@ describe("ClaudeAdapterLive", () => {
       );
     });
 
+    for (const mode of ["plan", "acceptEdits", "dontAsk"] as const)
+      it.effect("does not send when Auto or its fallback stays in " + mode, () => {
+        const h = makeAutoHarness();
+        return Effect.gen(function* () {
+          const adapter = yield* ClaudeAdapter;
+          yield* adapter.startSession({
+            threadId: THREAD_ID,
+            provider: "claudeAgent",
+            model: AUTO_MODEL,
+            runtimeMode: "auto",
+            interactionMode: "plan",
+          });
+          h.query.permissionModeResponse = { mode };
+          const error = yield* Effect.flip(
+            adapter.sendTurn({
+              threadId: THREAD_ID,
+              input: "leave plan",
+              attachments: [],
+              interactionMode: "default",
+            }),
+          );
+          assert.equal("deliveryCertainty" in error && error.deliveryCertainty, "not_sent");
+          assert.deepEqual(
+            h.query.setPermissionModeCalls,
+            mode === "plan" ? ["auto"] : ["auto", "default"],
+          );
+        }).pipe(
+          Effect.provideService(Random.Random, makeDeterministicRandomService()),
+          Effect.provide(h.layer),
+        );
+      });
+
     it.effect("does not reset a resolved default or retry rejected Auto on the same model", () => {
       const h = makeAutoHarness();
       return Effect.gen(function* () {
