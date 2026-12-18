@@ -3,13 +3,17 @@ import {
   CodexNativeProvider,
   type CodexConfigurationAction,
 } from "@t3tools/contracts";
-import { supportsCodexRelease6 } from "@t3tools/shared/providerRuntimeCapabilities";
+import {
+  supportsCodexRelease6,
+  supportsCodexRelease7,
+} from "@t3tools/shared/providerRuntimeCapabilities";
 import { Schema } from "effect";
 import { randomUUID } from "node:crypto";
 import { CodexControlClient, type CodexControlEnvironmentConfig } from "./CodexControlClient";
 import {
   buildCodexGatewayLoginParams,
   buildCodexGatewayReadParams,
+  buildCodexProviderDefaultSetParams,
   buildCodexProviderWriteParams,
 } from "./codexConfigurationRequests";
 
@@ -282,10 +286,22 @@ export class CodexConfigurationService {
         !providers.data.some((provider) => provider.id === action.providerId)
       )
         throw new Error("This default provider cannot be selected.");
-      await client.batchWriteConfig({
-        edits: [{ keyPath: "model_provider", value: action.providerId, mergeStrategy: "replace" }],
-        reloadUserConfig: true,
-      });
+      if (supportsCodexRelease7(client.cliVersion)) {
+        await request(
+          "modelProvider/default/set",
+          buildCodexProviderDefaultSetParams(action.providerId),
+        );
+      } else
+        await client.batchWriteConfig({
+          edits: [
+            { keyPath: "model_provider", value: action.providerId, mergeStrategy: "replace" },
+          ],
+          reloadUserConfig: true,
+        });
+      if (record(await request("modelProvider/list")).defaultProviderId !== action.providerId)
+        throw new Error(
+          "Codex accepted the write, but the effective default provider differs. Check policy overrides.",
+        );
       return {};
     }
     if (action.type === "setFeature") {

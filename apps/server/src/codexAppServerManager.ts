@@ -400,6 +400,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         threadId,
       );
       const appServerCommand = buildCodexAppServerCommand({
+        cliVersion,
         ...(codexOptions.modelProvider ? { modelProvider: codexOptions.modelProvider } : {}),
         ...(codexOptions.launchArgs ? { providerLaunchArgs: codexOptions.launchArgs } : {}),
         environment: childEnvironment,

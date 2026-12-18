@@ -9,6 +9,24 @@ import { Schema } from "effect";
 import { ModelSelection } from "@t3tools/contracts";
 import { createModelCapabilities, getProviderOptionDescriptors } from "./model";
 
+it.each([
+  ["gpt-6.3-astra", 272000],
+  ["gpt-6.2-sol", 500000],
+  ["gpt-6.2-astra", 272000],
+  ["gpt-6.1-terra", 500000],
+] as const)("keeps the tagged static settings for %s", (slug, size) => {
+  expect(estimateModelContextWindowTokens(slug)).toBe(size);
+  expect(getReasoningEffortOptions("codex", slug)).toEqual([
+    "ultra",
+    "max",
+    "xhigh",
+    "high",
+    "medium",
+    "low",
+  ]);
+  expect(getDefaultReasoningEffort("codex", slug)).toBe("low");
+});
+
 it("accepts imported legacy Ultracode selections and translates them into effort plus a toggle", () => {
   const selection = Schema.decodeUnknownSync(ModelSelection)({
     instanceId: "claudeAgent",
@@ -275,6 +293,10 @@ describe("resolveModelSlug", () => {
     expect(DEFAULT_MODEL_BY_PROVIDER.codex).toBe("gpt-6.1-sol");
     expect(getModelOptions("codex").map((option) => option.slug)).toEqual([
       "gpt-6.1-sol",
+      "gpt-6.3-astra",
+      "gpt-6.2-sol",
+      "gpt-6.2-astra",
+      "gpt-6.1-terra",
       "gpt-6-astra",
       "gpt-6-sol",
       "gpt-6-luna",
