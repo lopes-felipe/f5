@@ -524,6 +524,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
     const assertAntigravityReadOnlyWorkspace = (
       cwd: string | undefined,
       operation: "startSession" | "sendTurn",
+      dispatched = false,
     ) =>
       assertReadOnlyProjectConfig({
         provider: PROVIDER,
@@ -532,20 +533,17 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
         find: async () => {
           if (!cwd)
             throw new Error("Antigravity workspace is unavailable. Permissions cannot be checked.");
-          if (operation === "sendTurn") {
-            if (!options?.antigravityProfileDirectory)
-              throw new Error(
-                "Antigravity profile directory is unavailable. Saved permissions cannot be checked.",
-              );
-            const conflict = await antigravityReadOnlyPermissionConflict(
-              options.antigravityProfileDirectory,
-              cwd,
+          const homeDir = (options?.environment ?? process.env).HOME?.trim() || NodeOs.homedir();
+          if (!options?.antigravityProfileDirectory)
+            throw new Error(
+              "Antigravity profile directory is unavailable. Saved permissions cannot be checked.",
             );
-            if (conflict) return conflict;
-          }
-          return findAntigravityProjectHooksConflict(cwd, {
-            homeDir: (options?.environment ?? process.env).HOME?.trim() || NodeOs.homedir(),
-          });
+          const conflict = await antigravityReadOnlyPermissionConflict(
+            operation === "sendTurn" ? options.antigravityProfileDirectory : undefined,
+            cwd,
+            homeDir,
+          );
+          return conflict ?? findAntigravityProjectHooksConflict(cwd, { homeDir });
         },
       }).pipe(
         Effect.mapError((error) =>
@@ -554,7 +552,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                 provider: PROVIDER,
                 method: "session/prompt",
                 detail: error.issue,
-                deliveryCertainty: "not_sent",
+                deliveryCertainty: dispatched ? "unknown" : "not_sent",
                 deliveryRetryable: false,
               })
             : error,
@@ -2908,13 +2906,23 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               yield* Effect.sleep(Duration.millis(Math.min(remaining, 1_000)));
             }
           });
+          let promptDispatched = false;
           const sendPrompt = (parts: ReadonlyArray<EffectAcpSchema.ContentBlock>) => {
             // Refusal follow-ups and native recovery prompts share this path.
             const check =
               PROVIDER === "antigravity" && prepared.context.antigravityWorkflowProfile
-                ? assertAntigravityReadOnlyWorkspace(prepared.context.session.cwd, "sendTurn")
+                ? assertAntigravityReadOnlyWorkspace(
+                    prepared.context.session.cwd,
+                    "sendTurn",
+                    promptDispatched,
+                  )
                 : Effect.void;
             return check.pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  promptDispatched = true;
+                }),
+              ),
               Effect.andThen(
                 prepared.acp
                   .prompt({ prompt: parts })

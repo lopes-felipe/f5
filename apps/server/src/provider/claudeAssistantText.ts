@@ -254,19 +254,32 @@ export function makeClaudeAssistantText<C extends { turnState: AssistantTextTurn
       const snapshots = (turnState.assistantSnapshotUuids ??= new Set());
       if (snapshots.has(message.uuid)) return;
       snapshots.add(message.uuid);
-      const orderedBlocks = turnState.assistantTextBlockOrder.filter(
-        (block) =>
-          block.snapshotText === undefined &&
-          (block.messageId === undefined || block.messageId === message.message.id),
+      const remaining = turnState.assistantTextBlockOrder.filter(
+        (block) => block.messageId === message.message.id,
       );
+      const cumulative =
+        message.aborted &&
+        remaining.length === snapshotTextBlocks.length &&
+        remaining.some((block) => block.snapshotText !== undefined);
+      const orderedBlocks = cumulative
+        ? remaining
+        : turnState.assistantTextBlockOrder.filter(
+            (block) =>
+              block.snapshotText === undefined &&
+              (block.messageId === undefined || block.messageId === message.message.id),
+          );
 
       for (const [position, text] of snapshotTextBlocks.entries()) {
         const block =
           orderedBlocks[position] ??
           (text ? (yield* createSyntheticAssistantTextBlock(context, text))?.block : undefined);
         if (!block) continue;
+        if (cumulative && block.snapshotText !== undefined) continue;
         block.snapshotText = text;
-        if (message.aborted) block.interrupted = true;
+        if (message.aborted) {
+          block.interrupted = true;
+          block.streamClosed = true;
+        }
         const correction =
           block.completionEmitted &&
           text.length > 0 &&

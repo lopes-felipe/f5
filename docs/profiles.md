@@ -126,7 +126,7 @@ Browser authentication cookies include the stable profile ID because cookies are
 
 ### Codex version mismatch
 
-Isolated profiles require Codex 0.144.3 or newer. This minimum is independent of the protocol audit baseline: auditing a newer release does not automatically raise the minimum. Versions older than the audited baseline (0.178.0) show a notice that managed profiles may lack newer protocol features; newer versions show an informational notice. Sign-in and sessions remain available in both cases. Global Codex updates no longer require downgrading or installing a separate executable. Missing executables, failed or unreadable version probes, and versions below the minimum still produce actionable errors.
+Isolated profiles require Codex 0.144.3 or newer. This minimum is independent of the protocol audit baseline: auditing a newer release does not automatically raise the minimum. Versions older than the audited baseline show a notice that managed profiles may lack newer protocol features; newer versions show an informational notice. Sign-in and sessions remain available in both cases. Global Codex updates no longer require downgrading or installing a separate executable. Missing executables, failed or unreadable version probes, and versions below the minimum still produce actionable errors.
 
 Managed homes, file-backed credentials, environment filtering and protection against account-home overrides remain mandatory. Startup and protocol failures retain their cause; F5 never falls back to a host account. Version checks and successful startup do not prove credential isolation: the real-provider release gate above still applies.
 

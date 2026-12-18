@@ -362,8 +362,8 @@ export interface ClaudeSessionContext {
   /** A background transcript fork check, interrupted when the session stops. */
   forkCheckFiber?: Fiber.Fiber<void>;
   forkCheckRunning?: boolean;
-  /** Task notifications seen since the last fork check; only they fork the transcript. */
   informationalWarnings?: Set<string>;
+  /** Task notifications seen since the last fork check; only they fork the transcript. */
   taskNotificationsSinceForkCheck?: number;
   resumeConfirmed: boolean;
   /**
