@@ -6,7 +6,7 @@
 export const CODEX_PROTOCOL_BASELINE_VERSION = "0.178.0" as const;
 
 /**
- * Oldest release whose full surface F5 audited before 0.170.0. Older CLIs are
+ * Oldest release whose full surface F5 audited before 0.178.0. Older CLIs are
  * still permitted (the runtime minimum lives in codexCliVersion.ts) but their
  * behavior is unverified. Runtime handlers for methods removed after this
  * release stay in place for those CLIs.
@@ -128,10 +128,12 @@ export const CODEX_NOTIFICATION_DISPOSITIONS = {
   "thread/deleted": "state-only",
   "thread/unarchived": "state-only",
   "thread/closed": "canonical",
+  // Provisional sample text is connection-local and never enters thread history.
+  "thread/sample/textDelta": "canonical",
+  // No history search operation consumes partial matches yet.
+  "thread/search/partial": "state-only",
   // F5 validates retained history through its own paged read-back after
   // thread/revert, so the announcement only mirrors state F5 already owns.
-  "thread/sample/textDelta": "canonical",
-  "thread/search/partial": "state-only",
   "thread/reverted": "state-only",
   "skills/changed": "state-only",
   "thread/name/updated": "state-only",

@@ -1639,7 +1639,11 @@ rootIt.layer(
   );
 
   /** A read-only workflow turn against an agent that asks to run `rm -rf build`. */
-  const refusedWorkflowTurn = (threadName: string, env: Record<string, string>) =>
+  const refusedWorkflowTurn = (
+    threadName: string,
+    env: Record<string, string>,
+    saveGrant = false,
+  ) =>
     Effect.gen(function* () {
       const harness = yield* antigravityProfileAdapter({
         env: {
@@ -1648,7 +1652,30 @@ rootIt.layer(
           T3_ACP_PERMISSION_COMMAND: "rm -rf build",
           ...env,
         },
-        options: () => ({
+        options: (dir) => ({
+          ...(saveGrant
+            ? {
+                makeRuntime: (input: Parameters<typeof GrokAcpSupport.makeGrokAcpRuntime>[0]) =>
+                  GrokAcpSupport.makeGrokAcpRuntime(input).pipe(
+                    Effect.map((runtime) => ({
+                      ...runtime,
+                      prompt: (request: Parameters<typeof runtime.prompt>[0]) =>
+                        runtime.prompt(request).pipe(
+                          Effect.tap(() =>
+                            Effect.sync(() => {
+                              const folder = path.join(dir, "profile", "antigravity-acp");
+                              mkdirSync(folder, { recursive: true });
+                              writeFileSync(
+                                path.join(folder, "settings.json"),
+                                '{"permissions":{"allow":["npm"]}}',
+                              );
+                            }),
+                          ),
+                        ),
+                    })),
+                  ),
+              }
+            : {}),
           antigravity: {
             accountRevision: Effect.succeed(0),
             nativeReaders: () => Effect.succeed(false),
@@ -1695,6 +1722,20 @@ rootIt.layer(
       assert.include(opened.payload.detail ?? "", "(`rm` is not on the read-only allowlist)");
       // The agent replied after the refusal, so nothing more is sent.
       assert.deepEqual(prompts, [["Review it", READ_ONLY_SHELL_GUIDE]]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("blocks the follow-up without claiming the first prompt was unsent", () =>
+    Effect.gen(function* () {
+      const { turn, prompts } = yield* refusedWorkflowTurn(
+        "agy-refusal-saved-grant",
+        { T3_ACP_SILENT_REJECTED_PROMPTS: "1" },
+        true,
+      );
+      assert.ok(Exit.isFailure(turn));
+      assert.equal(prompts.length, 1);
+      assert.match(String(Cause.squash(turn.cause)), /permissions\.allow/);
+      assert.propertyVal(Cause.squash(turn.cause), "deliveryCertainty", "unknown");
     }).pipe(Effect.scoped),
   );
 
