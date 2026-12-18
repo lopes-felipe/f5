@@ -5,6 +5,7 @@ import { render } from "vitest-browser-react";
 import {
   EventId,
   ThreadId,
+  type NativeAsideDelta,
   type NativeOperationRecord,
   type OrchestrationThreadActivity,
 } from "@t3tools/contracts";
@@ -15,6 +16,7 @@ import { ComposerDock, ComposerDockColumn } from "./composer/ComposerDock";
 
 const mocks = vi.hoisted(() => ({
   available: true,
+  onAsideDelta: vi.fn<(_: (delta: NativeAsideDelta) => void) => () => void>(() => () => {}),
   list: vi.fn(async (): Promise<readonly NativeOperationRecord[]> => []),
   snapshot: vi.fn(async () => ({ entries: [] })),
   execute: vi.fn(),
@@ -22,7 +24,12 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("../../nativeApi", () => {
   const api = {
-    nativeOperations: { list: mocks.list, execute: mocks.execute, inspect: mocks.inspect },
+    nativeOperations: {
+      onAsideDelta: mocks.onAsideDelta,
+      list: mocks.list,
+      execute: mocks.execute,
+      inspect: mocks.inspect,
+    },
     agents: { getSnapshot: mocks.snapshot },
   };
   return { readNativeApi: () => (mocks.available ? api : undefined), ensureNativeApi: () => api };
@@ -79,6 +86,59 @@ describe("NativeRuntimePanel", () => {
       await screen.unmount();
     }
   });
+  it("shows only current provisional text and discards it on settlement", async () => {
+    const threadId = fixture().threadId;
+    mocks.list.mockResolvedValue([
+      {
+        operationId: "aside",
+        threadId,
+        generation: 1,
+        command: { kind: "aside", question: "Why?" },
+        state: "running",
+        createdAt: at,
+        updatedAt: at,
+      },
+    ]);
+    const screen = await render(<NativeRuntimePanel {...fixture()} />);
+    try {
+      const receive = mocks.onAsideDelta.mock.calls.at(-1)![0];
+      const delta = {
+        threadId,
+        operationId: "aside",
+        sessionGeneration: 1,
+        sequence: 2,
+        text: "Provisional",
+      };
+      receive(delta);
+      await page.getByRole("button", { name: /Runtime details/ }).click();
+      await expect.element(page.getByText("Provisional")).toBeVisible();
+      await page.getByRole("button", { name: "Close", exact: true }).click();
+      await page.getByRole("button", { name: /Runtime details/ }).click();
+      receive({ ...delta, sequence: 1, text: "Older" });
+      receive({ ...delta, sessionGeneration: 0, sequence: 3, text: "Stale" });
+      await expect.element(page.getByText("Provisional")).toBeVisible();
+      mocks.list.mockResolvedValue([
+        {
+          threadId,
+          operationId: "aside",
+          generation: 1,
+          command: { kind: "aside", question: "Why?" },
+          state: "completed",
+          result: { text: "Saved answer" },
+          createdAt: at,
+          updatedAt: at,
+        },
+      ]);
+      receive({ ...delta, sequence: 3, text: "" });
+      receive({ ...delta, sequence: 4, text: "Too late" });
+      await expect.element(page.getByText("Provisional")).not.toBeInTheDocument();
+      await expect.element(page.getByText("Saved answer")).toBeVisible();
+      expect(page.getByText("Too late").all()).toHaveLength(0);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it("shows a persisted aside answer in the operation history", async () => {
     mocks.list.mockResolvedValue([
       {

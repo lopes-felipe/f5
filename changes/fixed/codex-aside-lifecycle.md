@@ -1,0 +1,1 @@
+- Keep live Ask aside text visible when reopening Runtime details and release the request promptly if its thread disappears.

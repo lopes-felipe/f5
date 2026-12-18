@@ -129,7 +129,7 @@ export const CODEX_NOTIFICATION_DISPOSITIONS = {
   "thread/unarchived": "state-only",
   "thread/closed": "canonical",
   // Provisional sample text is connection-local and never enters thread history.
-  "thread/sample/textDelta": "state-only",
+  "thread/sample/textDelta": "canonical",
   // No history search operation consumes partial matches yet.
   "thread/search/partial": "state-only",
   // F5 validates retained history through its own paged read-back after

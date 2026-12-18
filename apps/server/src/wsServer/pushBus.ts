@@ -359,7 +359,15 @@ export const makeServerPushBus = (input: {
       let recipientCount = 0;
 
       for (const client of recipients) {
-        if (yield* sendClient(client, message, job.channel === WS_CHANNELS.gitStatusProgress)) {
+        if (
+          yield* sendClient(
+            client,
+            message,
+            job.channel === WS_CHANNELS.gitStatusProgress ||
+              (job.channel === WS_CHANNELS.nativeAsideDelta &&
+                !!(job.data as WsPushData<typeof WS_CHANNELS.nativeAsideDelta>).text),
+          )
+        ) {
           recipientCount += 1;
         }
       }

@@ -172,6 +172,8 @@ export interface ProviderAdapterShape<TError> {
   readonly executeNativeOperation?: (
     input: import("@t3tools/contracts").NativeOperationInput,
     onReceipt?: (receipt: unknown) => Promise<void>,
+    onText?: (text: string) => void,
+    asidePersistence?: import("../codex/asidePersistence.ts").AsidePersistence,
   ) => Effect.Effect<unknown, TError>;
   readonly inspectNativeOperation?: (
     input: import("@t3tools/contracts").NativeOperationInspectInput,

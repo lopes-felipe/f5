@@ -4623,6 +4623,7 @@ const make = Effect.gen(function* () {
           },
           createdAt: now,
         });
+        if (aside) providerService.asidePersistence?.settle(event.eventId, true);
       }
       if (event.type === "thread.metadata.updated" && event.payload.metadata?.promptSuggestion) {
         const suggestion = event.payload.metadata.promptSuggestion;
@@ -5104,6 +5105,17 @@ const make = Effect.gen(function* () {
     process: ReturnType<typeof processInput> = processInput(input),
   ) =>
     process.pipe(
+      // Success already removed the waiter. Also release it on ignored or interrupted inputs.
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (
+            input.source === "runtime" &&
+            input.event.type === "thread.metadata.updated" &&
+            input.event.payload.metadata?.nativeAside
+          )
+            providerService.asidePersistence?.settle(input.event.eventId, false);
+        }),
+      ),
       Effect.catchCause((cause) => {
         if (Cause.hasInterruptsOnly(cause)) {
           return Effect.failCause(cause);
@@ -5474,6 +5486,10 @@ const make = Effect.gen(function* () {
         profiledFailureStopTimers.clear();
       }),
     );
+    if (providerService.asidePersistence) {
+      const deactivate = providerService.asidePersistence.activate();
+      yield* Effect.addFinalizer(() => Effect.sync(deactivate));
+    }
     yield* Effect.forkScoped(
       Stream.runForEach(providerService.streamEvents, (event) => enqueueRuntimeEvent(event)),
     );

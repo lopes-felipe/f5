@@ -1,3 +1,4 @@
+import { codexSampleStream } from "./provider/codex/CodexSampleStream.ts";
 import { timeOrderedUuid } from "@t3tools/shared/ids";
 import { compareCodexCliVersions } from "@t3tools/shared/codexCliVersion";
 import { CODEX_ONE_OFF_PROMPT_TIMEOUT_MS } from "./provider/oneOffPromptTimeouts.ts";
@@ -27,6 +28,7 @@ import {
   supportsCodexNativeOperations,
   supportsCodexRelease5,
   supportsCodexRelease6,
+  supportsCodexRelease7,
 } from "@t3tools/shared/providerRuntimeCapabilities";
 import { normalizeProviderRuntimeInfo } from "@t3tools/shared/runtimeInfo";
 import type {
@@ -1460,12 +1462,21 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     input: NativeOperationInput,
     onReceipt?: (receipt: unknown) => Promise<void>,
     signal?: AbortSignal,
+    onText?: (text: string) => void,
+    publishAside?: (id: EventId, publish: () => void, signal?: AbortSignal) => Promise<void>,
   ): Promise<unknown> {
     let dispatched = false;
     try {
-      return await this.executeNativeOperationImpl(input, onReceipt, signal, () => {
-        dispatched = true;
-      });
+      return await this.executeNativeOperationImpl(
+        input,
+        onReceipt,
+        signal,
+        () => {
+          dispatched = true;
+        },
+        onText,
+        publishAside,
+      );
     } catch (cause) {
       if (!dispatched)
         throw Object.assign(
@@ -1486,6 +1497,8 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     onReceipt: ((receipt: unknown) => Promise<void>) | undefined,
     signal: AbortSignal | undefined,
     onDispatch: () => void,
+    onText?: (text: string) => void,
+    publishAside?: (id: EventId, publish: () => void, signal?: AbortSignal) => Promise<void>,
   ): Promise<unknown> {
     const context = this.requireSession(input.threadId);
     const threadId = this.nativeThreadId(context);
@@ -1497,6 +1510,8 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     if (command.kind === "aside") {
       if (!supportsCodexRelease5(context.cliVersion) || context.session.activeTurnId)
         throw new Error("Ask aside requires an idle Codex 0.166.0 session.");
+      if (context.samplePreparing || context.sampleCompletion)
+        throw new Error("Another aside is still in progress.");
       context.samplePreparing = true;
       context.sampleCancelled = false;
       let history: Record<string, unknown> | undefined;
@@ -1529,6 +1544,11 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       const requestId = context.nextRequestId;
       const sampleModel = context.session.model ?? null;
       context.sampleRequestId = requestId;
+      const stream = supportsCodexRelease7(context.cliVersion);
+      if (stream && onText)
+        context.sampleStream = codexSampleStream((text) => {
+          if (!context.sampleCancelled && context.sampleRequestId === requestId) onText(text);
+        });
       const cancel = () => {
         void this.cancelSample(context).catch(() => undefined);
       };
@@ -1549,6 +1569,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
               : typeof context.requestedRuntime?.effort === "string"
                 ? context.requestedRuntime.effort
                 : undefined,
+            stream,
           ),
         );
         const result = asObject(await context.sampleCompletion);
@@ -1568,16 +1589,34 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
           outputTokens: result?.outputTokens,
           model: sampleModel,
         };
-        this.emitEvent({
-          ...context.mcpEventIdentity,
-          id: EventId.makeUnsafe(timeOrderedUuid()),
-          kind: "notification",
-          provider: "codex",
-          threadId: input.threadId,
-          createdAt: new Date().toISOString(),
-          method: "f5/aside/completed",
-          payload: aside,
-        });
+        // The RPC settled. Late cancellation or deltas must not affect the write.
+        context.sampleStream?.close();
+        delete context.sampleRequestId;
+        const id = EventId.makeUnsafe(timeOrderedUuid());
+        const publish = () =>
+          this.emitEvent({
+            ...context.mcpEventIdentity,
+            id,
+            kind: "notification",
+            provider: "codex",
+            threadId: input.threadId,
+            createdAt: new Date().toISOString(),
+            method: "f5/aside/completed",
+            payload: aside,
+          });
+        if (publishAside) {
+          try {
+            await publishAside(id, publish);
+          } catch {
+            await Effect.logWarning("Could not confirm persistence of the Codex aside and usage", {
+              eventId: id,
+            }).pipe(this.runPromise);
+            return {
+              ...aside,
+              persistenceWarning: "Could not confirm that the aside and its usage were saved.",
+            };
+          }
+        } else publish();
         return aside;
       } catch (cause) {
         if (context.sampleCancelled)
@@ -1586,6 +1625,8 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
           });
         throw cause;
       } finally {
+        context.sampleStream?.close();
+        delete context.sampleStream;
         delete context.sampleRequestId;
         delete context.sampleCompletion;
         delete context.sampleCancellation;
@@ -1947,6 +1988,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       await this.cancelSample(context);
       return;
     }
+    if (context.sampleCompletion) return;
     if (context.nativeGoalActive) {
       try {
         await this.sendRequest(context, "thread/goal/set", {
@@ -3158,6 +3200,17 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     context: CodexSessionContext,
     notification: JsonRpcNotification,
   ): void {
+    if (notification.method === "thread/sample/textDelta") {
+      const params = asObject(notification.params);
+      if (
+        !context.sampleCancelled &&
+        context.sampleRequestId !== undefined &&
+        params?.requestId === context.sampleRequestId &&
+        typeof params.delta === "string"
+      )
+        context.sampleStream?.append(params.delta);
+      return;
+    }
     if (notification.method === "item/started" || notification.method === "item/completed") {
       const params = asObject(notification.params);
       const item = asObject(params?.item);
