@@ -8003,7 +8003,10 @@ describe("ClaudeAdapterLive", () => {
             session_id: BACKGROUND_SESSION_ID,
             uuid: "terminal",
             is_error: state === "failed",
-            errors: [state === "failed" ? "API connection failed" : "Error: Request was aborted."],
+            errors:
+              state === "failed"
+                ? ["[auto_mode_unchecked] no verdict", "API connection failed"]
+                : ["Error: Request was aborted."],
             ...(state === "failed"
               ? {
                   terminal_reason: "api_error",
@@ -8066,8 +8069,8 @@ describe("ClaudeAdapterLive", () => {
           subtype: "task_notification",
           task_id: "old",
           task_type: "local_bash",
-          duration_ms: 4200,
-          output_file: "task.txt",
+          duration_ms: 4200.3,
+          output_file: " task.txt ",
           reason: "unfinished_at_resume",
           status: "failed",
           uuid: crypto.randomUUID(),
@@ -14632,6 +14635,38 @@ describe("ClaudeAdapterLive", () => {
       );
     });
 
+    for (const mode of ["plan", "acceptEdits", "dontAsk"] as const)
+      it.effect("does not send when Auto or its fallback stays in " + mode, () => {
+        const h = makeAutoHarness();
+        return Effect.gen(function* () {
+          const adapter = yield* ClaudeAdapter;
+          yield* adapter.startSession({
+            threadId: THREAD_ID,
+            provider: "claudeAgent",
+            model: AUTO_MODEL,
+            runtimeMode: "auto",
+            interactionMode: "plan",
+          });
+          h.query.permissionModeResponse = { mode };
+          const error = yield* Effect.flip(
+            adapter.sendTurn({
+              threadId: THREAD_ID,
+              input: "leave plan",
+              attachments: [],
+              interactionMode: "default",
+            }),
+          );
+          assert.equal("deliveryCertainty" in error && error.deliveryCertainty, "not_sent");
+          assert.deepEqual(
+            h.query.setPermissionModeCalls,
+            mode === "plan" ? ["auto"] : ["auto", "default"],
+          );
+        }).pipe(
+          Effect.provideService(Random.Random, makeDeterministicRandomService()),
+          Effect.provide(h.layer),
+        );
+      });
+
     it.effect("does not reset a resolved default or retry rejected Auto on the same model", () => {
       const h = makeAutoHarness();
       return Effect.gen(function* () {
@@ -15287,7 +15322,10 @@ describe("ClaudeAdapterLive", () => {
         if (id === "skipped") {
           assert.equal(event.value.payload.title, "Skipped: question answered");
           assert.equal(event.value.payload.completion?.semanticSuccess, false);
-          assert.deepEqual(event.value.payload.data, { toolName: "Write" });
+          assert.deepEqual(event.value.payload.data, {
+            toolName: "Write",
+            skippedAfterQuestion: true,
+          });
         }
       }
     }).pipe(

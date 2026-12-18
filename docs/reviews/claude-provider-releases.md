@@ -753,7 +753,7 @@ are **unverified here**.
 
 ## Release 7 — SDK 0.3.351 and Claude Code 2.1.351
 
-Review range from the [SDK changelog](https://github.com/anthropics/claude-agent-sdk-typescript/blob/main/CHANGELOG.md) and [Claude Code changelog](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md). The [entry index](harness-release-index.md) lists dispositions by source bullet. Suffixes below refer to SDK 0.3.x and CLI 2.1.x. The CLI changelog has no individual headings for 338 or 342–344.
+Review range from the [SDK changelog](https://github.com/anthropics/claude-agent-sdk-typescript/blob/main/CHANGELOG.md) and [Claude Code changelog](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md). The table covers the pin and its separate protocol 59 adoption. Task details, unchecked Auto approvals, interrupted replies, tool notes and backup previews require that adoption. Suffixes below refer to SDK 0.3.x and CLI 2.1.x. The CLI changelog has no individual headings for 338 or 342–344.
 
 | Suffix  | Disposition and verification                                                                                                                                 |
 | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
