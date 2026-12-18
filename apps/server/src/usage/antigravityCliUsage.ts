@@ -208,6 +208,26 @@ export function parseAntigravityUsageReport(
       ];
     });
   });
+  if (
+    !windows.length &&
+    !groups.every((value) => {
+      const buckets = asRecord(value)?.buckets;
+      return (
+        Array.isArray(buckets) &&
+        buckets.length > 0 &&
+        buckets.every((entry) => {
+          const bucket = asRecord(entry);
+          return (
+            !!asTrimmedString(bucket?.id) &&
+            (bucket?.disabled === true ||
+              bucket?.informational === true ||
+              (typeof bucket?.window === "string" && bucket.remaining_fraction === undefined))
+          );
+        })
+      );
+    })
+  )
+    return failed("invalid-response");
   return { kind: "windows", windows: mergeProviderUsageWindows([windows]) };
 }
 

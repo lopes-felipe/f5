@@ -180,7 +180,11 @@ export function stepEffortOptions(
   let position = options.findIndex((option) => option.id === current);
   if (position < 0) position = options.findIndex((option) => option.isDefault);
   if (position < 0) position = direction > 0 ? -1 : 0;
-  const next = options[(position + direction + options.length) % options.length]!;
+  const index = (position + direction + options.length) % options.length;
+  const next =
+    options[
+      direction < 0 && position === 0 && options[index]?.id === "persistent" ? index - 1 : index
+    ]!;
   return (
     buildProviderOptionSelectionsFromDescriptors(
       descriptors.map((entry) =>

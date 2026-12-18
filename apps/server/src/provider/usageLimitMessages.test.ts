@@ -16,7 +16,7 @@ import {
 } from "./codexErrors.ts";
 
 describe("provider usage-limit messages", () => {
-  it("replaces spend on a successful update and preserves distinct monthly limits", () => {
+  it("retains spend on sparse updates and preserves distinct monthly limits", () => {
     const snapshot = {
       individualLimit: { used: "3", limit: "4", unit: "usd", remainingPercent: 100 },
       spendControlReached: true,
@@ -26,7 +26,11 @@ describe("provider usage-limit messages", () => {
       errorInfo: "usageLimitReached",
       at: "2026-09-28T00:00:00Z",
       snapshots: [
-        { ...snapshot, limitId: "spark" },
+        {
+          ...snapshot,
+          individualLimit: { ...snapshot.individualLimit, used: "2" },
+          limitId: "spark",
+        },
         { ...snapshot, limitId: "codex" },
         { limitId: "team", individualLimit: { used: "0", limit: "0" } },
       ],
@@ -35,7 +39,10 @@ describe("provider usage-limit messages", () => {
       { id: "codex:spend", label: "monthly spend", resetsAt: null },
       { id: "team:spend", label: "monthly credit", resetsAt: null },
     ]);
-    expect(mergeCodexLimitSnapshot(snapshot, { primary: { usedPercent: 1 } })).toMatchObject({
+    expect(mergeCodexLimitSnapshot(snapshot, { primary: { usedPercent: 1 } })).toMatchObject(
+      snapshot,
+    );
+    expect(mergeCodexLimitSnapshot(snapshot, { individualLimit: null })).toMatchObject({
       individualLimit: null,
       spendControlReached: null,
     });
@@ -44,12 +51,24 @@ describe("provider usage-limit messages", () => {
     "recognizes tagged and literal %s spend errors",
     (scope) => {
       const code = scope + "SpendLimitExceeded";
+      expect(
+        detectCodexUsageLimit({
+          message: "usage limit reached",
+          errorInfo: { [code]: {} },
+          at: "2026-10-01T00:00:00Z",
+        }),
+      ).toBeNull();
       for (const info of [code, { [code]: {} }])
         expect(formatCodexUsageError("blocked", undefined, "2026-10-01T00:00:00Z", info)).toContain(
           "spend limit was reached",
         );
     },
   );
+  it("shows recovery for tagged model errors", () => {
+    expect(
+      formatCodexUsageError("blocked", undefined, "2026-10-01T00:00:00Z", { modelNotFound: {} }),
+    ).toContain("Choose another model");
+  });
   it("retains Claude plan limits through OpenCode and ignores unrelated reset text", () => {
     expect(
       openCodeClaudeUsageLimit(

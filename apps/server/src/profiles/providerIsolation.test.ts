@@ -1,3 +1,4 @@
+import { CODEX_PROTOCOL_BASELINE_VERSION } from "@t3tools/shared/codexProtocolManifest";
 import { Effect } from "effect";
 import { afterEach, expect, it, vi } from "vitest";
 import { dependencies } from "../../package.json" with { type: "json" };
@@ -103,12 +104,12 @@ it.each(["0.144.3", "0.147.0", "0.160.0", "0.160.1", "0.162.0-alpha.1"])(
   (version) => {
     expect(codexIsolationCompatibility(version)).toEqual({
       supported: true,
-      message: `Codex ${version} is older than the audited 0.178.0; managed profiles may lack newer protocol features.`,
+      message: `Codex ${version} is older than the audited ${CODEX_PROTOCOL_BASELINE_VERSION}; managed profiles may lack newer protocol features.`,
     });
   },
 );
 it("accepts the baseline without a notice", () => {
-  expect(codexIsolationCompatibility("0.178.0")).toEqual({ supported: true });
+  expect(codexIsolationCompatibility(CODEX_PROTOCOL_BASELINE_VERSION)).toEqual({ supported: true });
 });
 it.each(["0.144.2", "0.144.3-alpha.1", "unknown", null])(
   "rejects below-floor or unknown versions: %s",

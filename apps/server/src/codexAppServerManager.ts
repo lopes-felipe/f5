@@ -84,7 +84,10 @@ import {
   resolveCodexEffectiveReasoningEffort,
 } from "@t3tools/shared/model";
 import { readCodexModelPages } from "./codex/readCodexModelPages.ts";
-import { readCodexReportedModelCapabilities } from "./provider/codexModelCatalog.ts";
+import {
+  retainedCodexCapabilities,
+  readCodexReportedModelCapabilities,
+} from "./provider/codexModelCatalog.ts";
 import { normalizeCodexThreadItemType } from "./provider/codexItemPresentation.ts";
 import { Effect, Schema, ServiceMap } from "effect";
 
@@ -525,6 +528,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       const savedModelProvider = supportsCodexRelease6(cliVersion)
         ? asString(asObject(input.resumeCursor)?.f5ModelProvider)
         : undefined;
+      const retained = retainedCodexCapabilities(input.effectiveModelCapabilities, cliVersion);
       try {
         const pages = await readCodexModelPages(
           (params) => this.sendRequest(context!, "model/list", params),
@@ -533,17 +537,11 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         const modelListResponse = { data: pages.entries };
         context.modelContextWindowCatalog = readCodexModelContextWindowCatalog(modelListResponse);
         context.reportedModelCapabilities = new Map([
-          ...[...(input.effectiveModelCapabilities ?? [])].filter(
-            ([, caps]) => caps.source === "reported",
-          ),
+          ...retained,
           ...readCodexReportedModelCapabilities(modelListResponse, cliVersion),
         ]);
       } catch (error) {
-        context.reportedModelCapabilities = new Map(
-          [...(input.effectiveModelCapabilities ?? [])].filter(
-            ([, caps]) => caps.source === "reported",
-          ),
-        );
+        context.reportedModelCapabilities = new Map(retained);
         await Effect.logWarning("codex model/list did not expose context window metadata", {
           threadId,
           cause: error instanceof Error ? error.message : String(error),
@@ -703,11 +701,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         // Older F5 cursors predate native-provider bindings. Refresh from the
         // resumed thread's provider, never from a newly selected default.
         context.modelContextWindowCatalog = new Map();
-        context.reportedModelCapabilities = new Map(
-          [...(input.effectiveModelCapabilities ?? [])].filter(
-            ([, caps]) => caps.source === "reported",
-          ),
-        );
+        context.reportedModelCapabilities = new Map(retained);
         try {
           const pages = await readCodexModelPages(
             (params) => this.sendRequest(context!, "model/list", params),
@@ -1607,8 +1601,19 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
             method: "f5/aside/completed",
             payload: aside,
           });
-        if (publishAside) await publishAside(id, publish, signal);
-        else publish();
+        if (publishAside) {
+          try {
+            await publishAside(id, publish);
+          } catch {
+            await Effect.logWarning("Could not confirm persistence of the Codex aside and usage", {
+              eventId: id,
+            }).pipe(this.runPromise);
+            return {
+              ...aside,
+              persistenceWarning: "Could not confirm that the aside and its usage were saved.",
+            };
+          }
+        } else publish();
         return aside;
       } catch (cause) {
         if (context.sampleCancelled)
@@ -1619,7 +1624,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       } finally {
         context.sampleStream?.close();
         delete context.sampleStream;
-        onText?.("");
         delete context.sampleRequestId;
         delete context.sampleCompletion;
         delete context.sampleCancellation;
@@ -1981,6 +1985,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       await this.cancelSample(context);
       return;
     }
+    if (context.sampleCompletion) return;
     if (context.nativeGoalActive) {
       try {
         await this.sendRequest(context, "thread/goal/set", {

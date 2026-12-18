@@ -230,7 +230,12 @@ export function resolveAccountUsageLimit(
   if (!windows.length) return limit;
   // Preserve unknown exhausted windows reported by the provider; a missing
   // account bucket cannot prove that a window has reset.
-  const byId = new Map(limit.windows.map((window) => [window.id, window]));
+  const reassignedSpend = windows.some((window) => window.id.endsWith(":spend"));
+  const byId = new Map(
+    limit.windows
+      .filter((window) => !reassignedSpend || !window.id.endsWith(":spend"))
+      .map((window) => [window.id, window]),
+  );
   for (const window of windows)
     byId.set(window.id, { ...window, label: window.label ?? byId.get(window.id)?.label ?? null });
   const merged = [...byId.values()];

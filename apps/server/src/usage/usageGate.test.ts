@@ -1,3 +1,4 @@
+import { usageResumeTargetAfterCredit } from "./usageResumeAfterCredit.ts";
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { ProviderInstanceId, UsageAccount } from "@t3tools/contracts";
@@ -43,6 +44,45 @@ describe("usage gate with monthly allowances", () => {
   const selection = { instanceId: ProviderInstanceId.makeUnsafe("codex"), model: "gpt-5" };
   const inTwoDays = Date.parse("2026-10-22T12:00:00.000Z") / 1000;
   const nextMonth = Date.parse("2026-11-01T00:00:00.000Z") / 1000;
+
+  it("gates and resumes monthly spend without manufacturing percentages", () => {
+    const snapshot = (reached: boolean) =>
+      account("codex", [
+        section("codex-limits", {
+          rateLimits: [
+            {
+              id: "codex",
+              name: null,
+              planType: null,
+              primary: null,
+              secondary: null,
+              credits: null,
+              spend: {
+                used: "3",
+                limit: reached ? "3" : null,
+                unit: "usd",
+                reached,
+                resetsAt: inTwoDays,
+              },
+            },
+          ],
+        }),
+      ]);
+    const limit = {
+      windows: [{ id: "codex:spend", label: "monthly spend", resetsAt: null }],
+      evidence: "typed",
+      resetsAt: null,
+      resetSource: "provider",
+    } as const;
+    expect(hasFreshUsageCapacity([snapshot(true)], selection, now)).toBe(false);
+    expect(hasFreshUsageCapacity([snapshot(false)], selection, now)).toBe(true);
+    expect(scheduledUsageRetryAt([snapshot(true)], selection, now)).toBe(
+      "2026-10-22T12:01:00.000Z",
+    );
+    expect(
+      usageResumeTargetAfterCredit(limit, snapshot(false), new Date(now - 1).toISOString(), now),
+    ).toBe(at);
+  });
 
   it("treats a Codex monthly credit allowance as capacity evidence", () => {
     expect(hasFreshUsageCapacity([codex(40, nextMonth)], selection, now)).toBe(true);

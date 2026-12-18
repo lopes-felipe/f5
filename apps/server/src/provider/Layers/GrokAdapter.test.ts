@@ -536,6 +536,12 @@ it.layer(AntigravityAdapterTestLayer)("Antigravity native questions", (it) => {
         runtimeMode: "full-access" as const,
         workflowExecutionProfile: "unattended-readonly" as const,
       };
+      const workspaceSettings = path.join(workspace, ".agents", "settings.json");
+      writeFileSync(workspaceSettings, '{"permissions":{"allow":["npm"]}}');
+      const conflict = yield* adapter.startSession(start).pipe(Effect.flip);
+      assert.equal(conflict._tag, "ProviderAdapterValidationError");
+      assert.include(conflict.message, workspaceSettings);
+      writeFileSync(workspaceSettings, "{}");
       yield* adapter.startSession(start);
       const settings = path.join(dir, "antigravity-acp", "settings.json");
       mkdirSync(path.dirname(settings), { recursive: true });
@@ -593,6 +599,7 @@ it.layer(AntigravityAdapterTestLayer)("Antigravity native questions", (it) => {
           provider: "antigravity",
           instanceId: ProviderInstanceId.make("antigravity"),
           antigravity: { readOnlyWorkflowCertified: () => true },
+          antigravityProfileDirectory: dir,
           makeRuntime: (input) => {
             sandboxed.push(input.readOnlySandbox);
             readOnly.push(input.readOnlyWorkflow);
@@ -652,6 +659,7 @@ it.layer(AntigravityAdapterTestLayer)("Antigravity native questions", (it) => {
       // No launched version is known here and the allowlist is empty: uncertified.
       const defaultAdapter = yield* makeGrokAdapter(settings, {
         provider: "antigravity",
+        antigravityProfileDirectory: dir,
         instanceId: ProviderInstanceId.make("antigravity"),
       });
       const refused = yield* Effect.flip(startWorkflowSession(defaultAdapter, "uncertified"));
@@ -660,6 +668,7 @@ it.layer(AntigravityAdapterTestLayer)("Antigravity native questions", (it) => {
       const seenVersions: Array<string | undefined> = [];
       const rejectingAdapter = yield* makeGrokAdapter(settings, {
         provider: "antigravity",
+        antigravityProfileDirectory: dir,
         instanceId: ProviderInstanceId.make("antigravity"),
         antigravity: {
           readOnlyWorkflowCertified: (version) => {
@@ -811,6 +820,7 @@ const antigravityProfileAdapter = (input: {
       Effect.promise(() => mkdtemp(path.join(os.tmpdir(), "agy-profile-"))),
       (directory) => Effect.promise(() => rm(directory, { recursive: true, force: true })),
     );
+    mkdirSync(path.join(dir, "profile"), { recursive: true });
     const requestLogPath = path.join(dir, "requests.ndjson");
     const wrapperPath = writeAcpWrapper(path.join(dir, "agent"), mockAgentPath, {
       env: {

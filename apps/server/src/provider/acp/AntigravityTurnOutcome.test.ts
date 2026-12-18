@@ -437,6 +437,15 @@ describe("Antigravity status-first error steps", () => {
 
 describe("Antigravity quota notice", () => {
   it("distinguishes terminal prepaid and retryable quota notices from prose", () => {
+    assert.isUndefined(
+      parseAntigravityQuotaNotice(
+        "⚠ If your prepaid balance is depleted, contact support.",
+        NOTICE_AT,
+      ),
+    );
+    assert.isUndefined(
+      parseAntigravityQuotaNotice("⚠ Example third-party quota exceeded. Resets in 1h.", NOTICE_AT),
+    );
     const prepaid = "⚠ Prepaid balance is depleted.";
     const third = "⚠ Third-party model quota exceeded.";
     const short = "⚠ 5-hour usage limit reached. Resets in 1h.";
