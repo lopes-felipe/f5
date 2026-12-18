@@ -320,6 +320,19 @@ it("only resolves persistent for an explicit catalog option", () => {
     "persistent",
   );
   expect(resolveCodexEffectiveReasoningEffort("gpt-6.3-astra", undefined, reported)).toBe("ultra");
+  // A restored descriptor may predate the catalog parser's default normalization.
+  const restored = {
+    ...reported,
+    optionDescriptors: reported.optionDescriptors?.map((descriptor) =>
+      descriptor.type === "select" && descriptor.id === "reasoningEffort"
+        ? { ...descriptor, currentValue: "persistent" }
+        : descriptor,
+    ),
+  };
+  expect(resolveCodexEffectiveReasoningEffort("gpt-6.3-astra", undefined, restored)).toBe("ultra");
+  expect(resolveCodexEffectiveReasoningEffort("gpt-6.3-astra", "persistent", restored)).toBe(
+    "persistent",
+  );
 });
 
 describe("resolveSelectableModel", () => {
