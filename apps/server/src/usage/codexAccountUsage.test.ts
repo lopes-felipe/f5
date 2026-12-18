@@ -15,6 +15,7 @@ describe("Codex account usage", () => {
     "separates %s spend from quota percentages",
     (limit, spendControlReached, cap, reached) => {
       const snapshot = {
+        normalModelSlug: "gpt-6.1-sol",
         individualLimit: {
           limit,
           used: "12.340",
@@ -27,6 +28,7 @@ describe("Codex account usage", () => {
       const limits = normalizeRateLimits({
         rateLimitsByLimitId: { spark: snapshot, codex: snapshot },
       });
+      expect(limits[1]?.normalModelSlug).toBe("gpt-6.1-sol");
       expect(limits[0]?.spend).toBeUndefined();
       expect(limits[1]?.spend).toEqual({
         unit: "usd",
