@@ -29,6 +29,8 @@ Each harness release bumps the version once: Release 1 is 16, and Release 2 is 1
 (session capability snapshots, reported model capabilities, catalog sources and the
 provider inventory RPC).
 
+The Claude Agent SDK 0.3.351 and Claude Code 2.1.351 update keeps protocol 58. The effective permission mode, settings delivery, resume handling and rewind warnings use existing messages.
+
 Version 55 gives each next-turn queue snapshot an array of holds with server-computed actions
 and a separate transient wait. Queue summaries include hold reasons, and
 `nextTurnQueue.diagnostics` returns queue metadata, hold history, and gate inputs with

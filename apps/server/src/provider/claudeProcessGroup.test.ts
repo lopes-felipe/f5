@@ -37,6 +37,31 @@ describe.skipIf(process.platform === "win32")("makeClaudeProcessGroupSpawner", (
     expect(stderr).toContain("diagnostics");
   });
 
+  it("preserves the final newline and honors the SDK abort signal", async () => {
+    const abort = new AbortController();
+    const child = makeClaudeProcessGroupSpawner(() => {})!({
+      command: "/bin/cat",
+      args: [],
+      env: {},
+      signal: abort.signal,
+    }) as ChildProcess;
+    const done = new Promise<NodeJS.Signals | null>((resolve) =>
+      child.once("exit", (_, signal) => resolve(signal)),
+    );
+    const error = new Promise<Error>((resolve) => child.once("error", resolve));
+    const line = new Promise<string>((resolve) =>
+      child.stdout!.once("data", (bytes: Buffer) => resolve(bytes.toString())),
+    );
+    child.stdin!.write("message\n");
+    try {
+      expect(await line).toBe("message\n");
+    } finally {
+      abort.abort();
+    }
+    expect((await error).name).toBe("AbortError");
+    expect(await done).toBe("SIGTERM");
+  });
+
   it("leaves Windows on the SDK's own spawn", () => {
     expect(makeClaudeProcessGroupSpawner(() => {}, "win32")).toBeUndefined();
   });

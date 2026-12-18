@@ -11,12 +11,10 @@ import { parseGenericCliVersion } from "./providerSnapshot.ts";
 
 /** First Claude Code release that honors `onFailure` on SDK hook matchers. */
 export const CLAUDE_HOOK_ON_FAILURE_MIN_VERSION = "2.1.317";
-/**
- * The SDK sends `mcpServers` in initialize only to a Claude Code at least as new as the one
- * it bundles (0.3.326 bundles 2.1.326); an older one exits or has its session ended.
- */
+/** First CLI releases accepting the respective inline initialize fields. */
 export const CLAUDE_MCP_INITIALIZE_DELIVERY_MIN_VERSION = "2.1.326";
-const VERSION_TIMEOUT_MS = 10_000;
+export const CLAUDE_SETTINGS_INITIALIZE_DELIVERY_MIN_VERSION = "2.1.327";
+const VERSION_TIMEOUT_MS = 2_000;
 /** A wrapper can start another binary without changing itself, so answers expire. */
 const VERSION_TTL_MS = 10 * 60_000;
 /** Failed or hung probes are cached briefly so they cannot add the timeout to every launch. */
@@ -134,19 +132,55 @@ export function claudeReadOnlyStageRuntimeConflict(
   return `Claude can't run read-only workflow stages with the custom executable \`${binaryPath}\`: ${found}, and a stage needs Claude Code ${CLAUDE_HOOK_ON_FAILURE_MIN_VERSION} or later, which blocks a tool when F5's check doesn't answer. Update it, or clear the executable path in the Claude provider settings to use the bundled runtime.`;
 }
 
-/**
- * How the SDK hands launch MCP servers to Claude Code. `initialize` keeps server `env` and
- * `headers` off the command line; only the bundled runtime or a custom executable reporting
- * 2.1.326+ accepts it. Others (unknown versions included) get an explicit `argv`, which also
- * silences the SDK's deprecation warning, and keep F5's private startup path.
- */
-export function claudeMcpServersDelivery(
+/** Inline settings travel over initialize from Claude Code 2.1.327. */
+export async function claudeSettingsDelivery(
+  binaryPath: string | undefined,
+  environment: NodeJS.ProcessEnv,
+  cwd?: string,
+) {
+  const version =
+    binaryPath && !isDefaultClaudeBinary(binaryPath)
+      ? await readClaudeExecutableVersion(binaryPath, environment, cwd)
+      : undefined;
+  return claudeInitializeDelivery(
+    binaryPath,
+    version,
+    CLAUDE_SETTINGS_INITIALIZE_DELIVERY_MIN_VERSION,
+  );
+}
+
+export function supportsClaudeVersion(
   binaryPath: string | null | undefined,
   executableVersion: string | undefined,
+  minimum: string,
+): boolean {
+  return (
+    isDefaultClaudeBinary(binaryPath) ||
+    (executableVersion !== undefined && compareCliVersions(executableVersion, minimum) >= 0)
+  );
+}
+
+// Read-only stages rely on the mandatory hook and F5's classifier. In 2.1.351
+// Plan otherwise invokes Auto, which can discard safe reads before canUseTool
+// when there is no classifier verdict. Never opt a workflow into unchecked asks.
+export function claudeReadOnlyStageSettings(
+  binaryPath: string | undefined,
+  version: string | undefined,
+) {
+  return {
+    disableAllHooks: true,
+    disableSkillShellExecution: true,
+    ...(supportsClaudeVersion(binaryPath, version, "2.1.351")
+      ? { useAutoModeDuringPlan: false }
+      : {}),
+  };
+}
+
+/** Keep inline values off argv when supported. MCP delivery starts at 2.1.326. */
+export function claudeInitializeDelivery(
+  binaryPath: string | null | undefined,
+  executableVersion: string | undefined,
+  minimum = CLAUDE_MCP_INITIALIZE_DELIVERY_MIN_VERSION,
 ): "initialize" | "argv" {
-  if (isDefaultClaudeBinary(binaryPath)) return "initialize";
-  return executableVersion !== undefined &&
-    compareCliVersions(executableVersion, CLAUDE_MCP_INITIALIZE_DELIVERY_MIN_VERSION) >= 0
-    ? "initialize"
-    : "argv";
+  return supportsClaudeVersion(binaryPath, executableVersion, minimum) ? "initialize" : "argv";
 }

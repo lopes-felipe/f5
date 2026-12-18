@@ -1,0 +1,1 @@
+- Update bundled Claude Code to 2.1.351 (Agent SDK 0.3.351). Claude profiles now load user instructions from the selected configuration directory. Copy any shared instructions you need into that profile.

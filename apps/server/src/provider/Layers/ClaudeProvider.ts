@@ -46,6 +46,7 @@ import {
   spawnAndCollect,
   type ServerProviderDraft,
 } from "../providerSnapshot.ts";
+import { claudeSettingsDelivery } from "../claudeExecutableVersion.ts";
 import { compareCliVersions } from "../cliVersion.ts";
 import {
   makeClaudeEnvironment,
@@ -498,6 +499,11 @@ export function withClaudeProbeQuery<A>(
             process.platform,
             cwd,
           );
+          const settingsDelivery = await claudeSettingsDelivery(
+            claudeSettings.binaryPath,
+            claudeEnvironment,
+            cwd,
+          );
           signal.throwIfAborted();
           const q = (options.createQuery ?? claudeQuery)({
             // Never yield: closing stdin before the control request can terminate the CLI.
@@ -512,6 +518,7 @@ export function withClaudeProbeQuery<A>(
               abortController: abort,
               settingSources: ["user", "project", "local"],
               allowedTools: [],
+              settingsDelivery,
               settings: { disableAllHooks: true },
               mcpServers: {},
               // Claude refuses the strict flag next to a managed-mcp.json,

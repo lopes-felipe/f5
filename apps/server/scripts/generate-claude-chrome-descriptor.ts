@@ -10,21 +10,26 @@
  * whose versions match. Records are floors: a CLI whose descriptor equals the newest
  * record's is covered by it and adds nothing, so a Claude bump needs no new live run
  * unless its Chrome setup changed. `--check` fails on drift without writing. Never
- * launches the CLI.
+ * launches the CLI. Bytecode-only builds require a matching registration probe
+ * from capture-claude-chrome-bytecode.ts.
  */
 import { execFileSync } from "node:child_process";
 import { open, readFile, realpath, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { readCodeSignature } from "@t3tools/shared/codeSignature";
 import {
+  recordForVersion,
   type ClaudeChromeRecord,
   type IntegrationEvidenceReport,
 } from "@t3tools/shared/providerIntegrationCertification";
 import {
   CLAUDE_CHROME_BROWSER_BUNDLE_IDS,
+  CHUNK_MARKER,
+  DescriptorAnchorError,
   extractClaudeChromeDescriptor,
   type DescriptorSource,
 } from "../src/provider/claudeChromeDescriptorExtraction";
+import { verifiedBytecodeDescriptor } from "../src/provider/claudeChromeBytecode";
 import {
   claudeRecordWithFloors,
   coveringClaudeChromeRecord,
@@ -58,6 +63,9 @@ if (sdkVersion !== pinned)
     `Bundled ${platformPackage} ${sdkVersion} does not match the pinned SDK ${pinned}.`,
   );
 
+const existing = (
+  JSON.parse(await readFile(outputPath, "utf8").catch(() => "[]")) as ClaudeChromeRecord[]
+).map(claudeRecordWithFloors);
 const handle = await open(binary, "r");
 let descriptor;
 try {
@@ -70,7 +78,34 @@ try {
       return buffer.subarray(0, bytesRead);
     },
   };
-  descriptor = await extractClaudeChromeDescriptor(source);
+  descriptor = await extractClaudeChromeDescriptor(source).catch(async (error: unknown) => {
+    if (
+      !(error instanceof DescriptorAnchorError) ||
+      error.problem !== "missing" ||
+      error.anchor !== CHUNK_MARKER
+    )
+      throw error;
+    const floor = recordForVersion(
+      existing.filter((r) => r.platform === platform && r.arch === arch),
+      sdkVersion,
+    );
+    if (!floor) throw error;
+    const receipt = await readFile(
+      join(
+        import.meta.dirname,
+        "fixtures",
+        "claude-chrome",
+        platform + "-" + arch + "-" + sdkVersion + ".json",
+      ),
+      "utf8",
+    ).catch(() => {
+      throw new Error(
+        "Bytecode-only Claude build needs an isolated capture-claude-chrome-bytecode.ts run.",
+        { cause: error },
+      );
+    });
+    return verifiedBytecodeDescriptor(source, floor, sdkVersion, JSON.parse(receipt));
+  });
 } finally {
   await handle.close();
 }
@@ -106,9 +141,6 @@ let record: ClaudeChromeRecord = {
 };
 
 const evidencePath = argument("--evidence");
-const existing = (
-  JSON.parse(await readFile(outputPath, "utf8").catch(() => "[]")) as ClaudeChromeRecord[]
-).map(claudeRecordWithFloors);
 // Retiring a record is explicit (`--withdraw <id> --reason <note>`), with its CHANGELOG note.
 const withdrawId = argument("--withdraw");
 const withdrawReason = argument("--reason");
