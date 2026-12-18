@@ -1890,6 +1890,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
     const enforceClaudeAutoModeReport = (
       context: ClaudeSessionContext,
       reported: unknown,
+      bypassReason?: string,
     ): Effect.Effect<void> =>
       Effect.gen(function* () {
         if (
@@ -1903,7 +1904,10 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           context.basePermissionMode = reported;
           context.bypassCliRestricted = true;
           context.configuredBase = { ...context.configuredBase, permissionMode: reported };
-          yield* warnBypassDowngrade(context, "Claude reported " + reported + " permission mode.");
+          yield* warnBypassDowngrade(
+            context,
+            bypassReason ?? "Claude reported " + reported + " permission mode.",
+          );
           return;
         }
         if (
@@ -7713,12 +7717,36 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                 ? new ClaudeQueryEndedBeforePrompt(context, cause)
                 : toRequestError(input.threadId, method, cause),
           });
+        const confirmAutoFallback = Effect.gen(function* () {
+          const fallback = yield* controlRequest("turn/setPermissionMode", () =>
+            context.query.setPermissionMode("default"),
+          ).pipe(
+            Effect.mapError((error) =>
+              "_tag" in error && error._tag === "ProviderAdapterRequestError"
+                ? new ProviderAdapterRequestError({ ...error, deliveryCertainty: "not_sent" })
+                : error,
+            ),
+          );
+          yield* ensureLive;
+          if (fallback?.mode !== undefined && fallback.mode !== "default")
+            return yield* new ProviderAdapterRequestError({
+              provider: PROVIDER,
+              method: "turn/setPermissionMode",
+              deliveryCertainty: "not_sent",
+              detail: "Claude refused the default permission fallback. The prompt was not sent.",
+            });
+          context.autoFallbackPending = false;
+          context.configuredBase = { ...context.configuredBase, permissionMode: "default" };
+        });
         const applyPermissionMode = (mode: PermissionMode) =>
           Effect.gen(function* () {
+            let bypassReason: string | undefined;
             const resolved = yield* controlRequest("turn/setPermissionMode", () =>
               context.query.setPermissionMode(mode).catch(async (error) => {
                 if (mode !== "bypassPermissions") throw error;
                 const fallback = await context.query.setPermissionMode("default");
+                if (fallback?.mode === undefined)
+                  bypassReason = "Claude refused to restore bypass permissions.";
                 return { mode: fallback?.mode ?? ("default" as const) };
               }),
             );
@@ -7735,26 +7763,16 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                     : "Claude did not leave Plan mode. The prompt was not sent.",
               });
             if (mode === "auto") {
-              if (resolved.mode !== "default") {
-                const fallback = yield* controlRequest("turn/setPermissionMode", () =>
-                  context.query.setPermissionMode("default"),
-                );
-                yield* ensureLive;
-                if (fallback?.mode !== undefined && fallback.mode !== "default")
-                  return yield* new ProviderAdapterRequestError({
-                    provider: PROVIDER,
-                    method: "turn/setPermissionMode",
-                    deliveryCertainty: "not_sent",
-                    detail:
-                      "Claude refused the default permission fallback. The prompt was not sent.",
-                  });
-              }
+              // Revoke Auto locally before the second control request can fail.
+              // The default is not safe to use for a prompt until the CLI accepts it.
+              context.autoFallbackPending = resolved.mode !== "default";
               context.basePermissionMode = mode;
               yield* enforceClaudeAutoModeReport(context, "default");
+              if (context.autoFallbackPending) yield* confirmAutoFallback;
               return "default" as const;
             }
             context.basePermissionMode = mode;
-            yield* enforceClaudeAutoModeReport(context, resolved.mode);
+            yield* enforceClaudeAutoModeReport(context, resolved.mode, bypassReason);
             return resolved.mode;
           });
         yield* ensureLive;
@@ -7776,6 +7794,8 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             detail: "A Claude turn is already active. Use steering to add a prompt.",
           });
         }
+        const retryingAutoFallback = context.autoFallbackPending === true;
+        if (retryingAutoFallback) yield* confirmAutoFallback;
         if (
           context.session.runtimeMode === "full-access" &&
           !context.workflowExecutionProfile &&
@@ -7944,7 +7964,10 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             ...context.configuredBase,
             permissionMode: "plan",
           };
-        } else if (input.interactionMode === "default") {
+        } else if (
+          input.interactionMode === "default" &&
+          !(retryingAutoFallback && context.basePermissionMode === "default")
+        ) {
           context.basePermissionMode = yield* applyPermissionMode(
             context.basePermissionMode ?? "default",
           );

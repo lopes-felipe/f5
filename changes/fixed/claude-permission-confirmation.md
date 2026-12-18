@@ -1,1 +1,1 @@
-- Honor Claude’s effective permission mode. If Claude refuses Plan mode, F5 stops before sending the prompt.
+- Honor Claude’s effective permission mode. F5 stops before sending a prompt if Claude refuses Plan mode or cannot restore approval checks after rejecting Auto.

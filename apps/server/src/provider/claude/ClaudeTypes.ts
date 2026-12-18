@@ -258,6 +258,8 @@ export interface ClaudeSessionContext {
   streamUsageInvalidated?: boolean;
   /** Selected base model whose CLI rejected auto; independent of raw init model spelling. */
   autoRejectedForModel?: string | undefined;
+  /** A rejected Auto switch left the CLI outside the safe default. Block prompts until reset. */
+  autoFallbackPending?: boolean;
   /** Last `credential_expires_at` value already warned about in this session. */
   credentialExpiryWarned?: string;
   requestedRuntime?: Record<string, unknown>;

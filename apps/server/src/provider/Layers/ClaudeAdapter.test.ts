@@ -14430,6 +14430,50 @@ describe("ClaudeAdapterLive", () => {
         );
       });
 
+    for (const failure of ["refused", "threw"] as const)
+      it.effect("requires a confirmed default after the Auto fallback " + failure, () => {
+        const h = makeAutoHarness();
+        return Effect.gen(function* () {
+          const adapter = yield* ClaudeAdapter;
+          const events = yield* collectEvents(adapter);
+          yield* adapter.startSession({
+            threadId: THREAD_ID,
+            provider: "claudeAgent",
+            model: AUTO_MODEL,
+            runtimeMode: "auto",
+            interactionMode: "plan",
+          });
+          const setMode = vi
+            .spyOn(h.query, "setPermissionMode")
+            .mockResolvedValueOnce({ mode: "acceptEdits" });
+          if (failure === "threw") setMode.mockRejectedValueOnce(new Error("reset refused"));
+          else setMode.mockResolvedValueOnce({ mode: "dontAsk" });
+          setMode.mockResolvedValueOnce({ mode: "acceptEdits" });
+          const turn = { threadId: THREAD_ID, input: "continue", attachments: [] };
+          try {
+            const first = yield* Effect.flip(
+              adapter.sendTurn({ ...turn, interactionMode: "default" }),
+            );
+            assert.equal("deliveryCertainty" in first && first.deliveryCertainty, "not_sent");
+            const implicit = yield* Effect.flip(adapter.sendTurn(turn));
+            assert.equal("deliveryCertainty" in implicit && implicit.deliveryCertainty, "not_sent");
+            yield* adapter.sendTurn({ ...turn, model: AUTO_MODEL, interactionMode: "default" });
+            yield* completeTurn(h, events);
+            yield* adapter.sendTurn(turn);
+            assert.deepEqual(
+              setMode.mock.calls.map(([mode]) => mode),
+              ["auto", "default", "default", "default"],
+            );
+            assert.deepEqual(warningsIn(events), [CLAUDE_AUTO_UNAVAILABLE_WARNING]);
+          } finally {
+            setMode.mockRestore();
+          }
+        }).pipe(
+          Effect.provideService(Random.Random, makeDeterministicRandomService()),
+          Effect.provide(h.layer),
+        );
+      });
+
     it.effect("does not reset a resolved default or retry rejected Auto on the same model", () => {
       const h = makeAutoHarness();
       return Effect.gen(function* () {
@@ -15400,6 +15444,12 @@ describe("ClaudeAdapterLive", () => {
         .spyOn(harness.query, "setPermissionMode")
         .mockRejectedValueOnce(new Error("bypass disabled"));
       try {
+        const warning = yield* adapter.streamEvents.pipe(
+          Stream.filter((event) => event.type === "runtime.warning"),
+          Stream.runHead,
+          Effect.forkChild,
+        );
+        yield* Effect.yieldNow;
         yield* adapter.sendTurn({
           threadId: THREAD_ID,
           input: "continue",
@@ -15409,6 +15459,13 @@ describe("ClaudeAdapterLive", () => {
         assert.deepEqual(
           restore.mock.calls.map(([mode]) => mode),
           ["bypassPermissions", "default"],
+        );
+        const event = yield* Fiber.join(warning);
+        assert.equal(
+          event._tag === "Some" &&
+            event.value.type === "runtime.warning" &&
+            event.value.payload.message,
+          "Full access is running with approval checks. Claude refused to restore bypass permissions.",
         );
         assert.equal(harness.getLastCreateQueryInput()?.options.canUseTool !== undefined, true);
       } finally {
