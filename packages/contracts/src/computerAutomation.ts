@@ -845,6 +845,7 @@ export const ChromeReadiness = Schema.Struct({
   providerInstanceId: Id,
   provider: Schema.Literals(["claude", "codex"]),
   eligibility: ChromeReadinessEligibility,
+  certificationUnavailable: Schema.optionalKey(Schema.Boolean),
   reason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(500))),
   recordId: Schema.optionalKey(Id),
   checkedAt: Schema.String,

@@ -4,6 +4,7 @@
  *   bun apps/server/scripts/generate-claude-chrome-descriptor.ts [--check] [--binary <path>]
  *     [--evidence docs/computer-certification/<id>.json [--reinstate]]
  *     [--withdraw <id> --reason <note>]
+ *   bun apps/server/scripts/generate-claude-chrome-descriptor.ts --windows-probe [--binary <path>]
  *
  * Static facts come from the shipped executable; `toolNames`, `evidenceId` and
  * `evidenceCommit` are stamped only from a live report (run outside F5, on a clean commit)
@@ -23,7 +24,8 @@ import {
 import {
   CLAUDE_CHROME_BROWSER_BUNDLE_IDS,
   extractClaudeChromeDescriptor,
-  type DescriptorSource,
+  fileDescriptorSource,
+  measureClaudeChromeWindowsArtifact,
 } from "../src/provider/claudeChromeDescriptorExtraction";
 import {
   claudeRecordWithFloors,
@@ -39,20 +41,54 @@ const argument = (name: string) => {
   return index < 0 ? undefined : process.argv[index + 1];
 };
 const check = process.argv.includes("--check");
-const platform = "darwin" as const;
-const arch = argument("--arch") ?? "arm64";
+const windowsProbe = process.argv.includes("--windows-probe");
+const platform = windowsProbe ? "win32" : "darwin";
+const arch = argument("--arch") ?? (windowsProbe ? "x64" : "arm64");
+if (
+  windowsProbe &&
+  (arch !== "x64" ||
+    ["--evidence", "--reinstate", "--withdraw", "--reason", "--team", "--check"].some((flag) =>
+      process.argv.includes(flag),
+    ))
+)
+  throw new Error(
+    "--windows-probe only measures a Windows x64 artifact and cannot change records.",
+  );
+const binaryOverride = argument("--binary");
 const binary = await realpath(
-  argument("--binary") ?? resolveBundledClaudeExecutable(platform, arch as NodeJS.Architecture),
+  binaryOverride ?? resolveBundledClaudeExecutable(platform, arch as NodeJS.Architecture),
 );
 const platformPackage = `@anthropic-ai/claude-agent-sdk-${platform}-${arch}`;
-const sdkVersion = (
-  JSON.parse(await readFile(join(dirname(binary), "package.json"), "utf8")) as { version: string }
-).version;
 const pinned = (
   JSON.parse(await readFile(join(root, "apps/server/package.json"), "utf8")) as {
     dependencies: Record<string, string>;
   }
 ).dependencies["@anthropic-ai/claude-agent-sdk"];
+
+if (windowsProbe) {
+  const handle = await open(binary, "r");
+  try {
+    console.log(
+      JSON.stringify(
+        {
+          source: binaryOverride === undefined ? "bundled-sdk-resolution" : "explicit-file",
+          expectedTarget: { platform, arch, platformPackage, sdkVersion: pinned },
+          identityVerification: "unverified",
+          ...(await measureClaudeChromeWindowsArtifact(handle)),
+        },
+        null,
+        2,
+      ),
+    );
+  } finally {
+    await handle.close();
+  }
+  process.exit(0);
+}
+
+const { version: sdkVersion } = JSON.parse(
+  await readFile(join(dirname(binary), "package.json"), "utf8"),
+) as { version: string };
 if (sdkVersion !== pinned)
   throw new Error(
     `Bundled ${platformPackage} ${sdkVersion} does not match the pinned SDK ${pinned}.`,
@@ -61,16 +97,7 @@ if (sdkVersion !== pinned)
 const handle = await open(binary, "r");
 let descriptor;
 try {
-  const size = (await handle.stat()).size;
-  const source: DescriptorSource = {
-    size,
-    read: async (offset, length) => {
-      const buffer = Buffer.alloc(Math.max(0, Math.min(length, size - offset)));
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset);
-      return buffer.subarray(0, bytesRead);
-    },
-  };
-  descriptor = await extractClaudeChromeDescriptor(source);
+  descriptor = await extractClaudeChromeDescriptor(await fileDescriptorSource(handle));
 } finally {
   await handle.close();
 }
@@ -86,7 +113,7 @@ const browsers = descriptor.browsers.map((browser) => {
 let record: ClaudeChromeRecord = {
   integration: "claude-chrome",
   id: `claude-chrome-${platform}-${arch}-${descriptor.cliVersion}`,
-  platform,
+  platform: "darwin",
   arch,
   versions: { sdkMin: sdkVersion, cliMin: descriptor.cliVersion },
   identity: {

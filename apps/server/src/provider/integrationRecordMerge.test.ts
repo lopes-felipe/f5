@@ -45,6 +45,30 @@ const current = <R extends { id: string }>(records: ReadonlyArray<R>, id = recor
   records.find((entry) => entry.id === id)!;
 
 describe("Claude in Chrome record merge", () => {
+  it.each(["claude-chrome", "codex-chrome"] as const)(
+    "refuses to merge a Windows %s record before its runtime exists",
+    (integration) => {
+      const candidate = {
+        ...PROVIDER_INTEGRATION_RECORDS[integration][0]!,
+        platform: "win32" as const,
+        arch: "x64",
+      };
+      const evidence = {
+        ...report,
+        integration,
+        platform: candidate.platform,
+        arch: candidate.arch,
+      };
+      expect(() => mergeIntegrationRecords({ existing: [], record: candidate })).toThrow(
+        `F5 has no ${integration} runtime on win32`,
+      );
+      expect(() =>
+        mergeIntegrationRecords({ existing: [], record: candidate, report: evidence }),
+      ).toThrow(`F5 has no ${integration} runtime on win32`);
+      expect(evidenceMismatches(candidate, evidence)).toContain("runtime platform");
+    },
+  );
+
   it("stamps supported evidence with its commit and keeps older records", () => {
     expect(stamped.map((entry) => entry.id)).toEqual([older.id, record.id]);
     expect(current(stamped)).toMatchObject({

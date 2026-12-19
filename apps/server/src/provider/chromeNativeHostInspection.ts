@@ -1,13 +1,7 @@
-import { createHash } from "node:crypto";
-import { execFile } from "node:child_process";
 import { open } from "node:fs/promises";
-import { promisify } from "node:util";
+import { win32 } from "node:path";
 import type { ChromeNativeHostRegistration } from "./chromeNativeHost";
-import {
-  effectiveChromeRegistrations,
-  parseChromeRegistryQuery,
-  parseNativeHostManifest,
-} from "./chromeNativeHost";
+import { effectiveChromeRegistrations, parseNativeHostManifest, sha256 } from "./chromeNativeHost";
 
 /** Certification supplies exact browser roots and registry views in Chrome lookup order. */
 export type ChromeNativeHostLocation = {
@@ -17,14 +11,31 @@ export type ChromeNativeHostLocation = {
   | { readonly kind: "file"; readonly path: string }
   | { readonly kind: "registry"; readonly key: string; readonly view: "32" | "64" }
 );
+
+export type ChromeRegistryDefault =
+  | { readonly state: "key-absent" | "default-absent" | "too-large" }
+  | { readonly state: "error"; readonly operation: "open" | "query"; readonly code: number }
+  | {
+      readonly state: "invalid-value";
+      readonly reason: string;
+      readonly valueType: number;
+      readonly rawBase64: string;
+    }
+  | {
+      readonly state: "value";
+      readonly valueType: number;
+      readonly rawBase64: string;
+      readonly path: string;
+    };
+
 export interface ChromeNativeHostInspectionIo {
   /** null means positively absent; all permission and unknown errors throw. */
   readonly readManifest: (path: string) => Promise<string | null>;
-  /** null means positively absent; unreadable roots must not be treated as absence. */
-  readonly queryRegistry: (key: string, view: "32" | "64") => Promise<string | null>;
+  /** Windows callers must supply the typed result from a trusted desktop helper. */
+  readonly queryRegistry?: (key: string, view: "32" | "64") => Promise<ChromeRegistryDefault>;
 }
-const exec = promisify(execFile);
-/** Queries never interpret a generic exit code 1 as absence (it can mean access denied). */
+
+const MAX_MANIFEST_BYTES = 1024 * 1024;
 export const nativeHostInspectionIo: ChromeNativeHostInspectionIo = {
   readManifest: async (path) => {
     let file;
@@ -35,39 +46,20 @@ export const nativeHostInspectionIo: ChromeNativeHostInspectionIo = {
       throw error;
     }
     try {
-      const buffer = Buffer.alloc(1024 * 1024 + 1);
+      const buffer = Buffer.alloc(MAX_MANIFEST_BYTES + 1);
       const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
-      if (bytesRead > 1024 * 1024) throw new Error("Native-host manifest exceeds the size limit.");
+      if (bytesRead > MAX_MANIFEST_BYTES)
+        throw new Error("Native-host manifest exceeds the size limit.");
       return buffer.subarray(0, bytesRead).toString("utf8");
     } finally {
       await file.close();
     }
   },
-  queryRegistry: async (key, view) => {
-    if (process.platform !== "win32" || !/^(?:HKCU|HKLM)\\[^\r\n]+$/i.test(key))
-      throw new Error("Unsupported native-host registry location.");
-    try {
-      return (
-        await exec("reg", ["query", key, `/reg:${view}`], {
-          windowsHide: true,
-          timeout: 10000,
-          maxBuffer: 1024 * 1024,
-        })
-      ).stdout;
-    } catch (error) {
-      const failure = error as { code?: unknown; stderr?: unknown };
-      if (
-        failure.code === 1 &&
-        typeof failure.stderr === "string" &&
-        /ERROR: The system was unable to find the specified registry key or value\./i.test(
-          failure.stderr,
-        )
-      )
-        return null;
-      throw error;
-    }
-  },
 };
+
+const localAbsoluteWindowsPath = (path: string) =>
+  /^[A-Za-z]:[\\/]/.test(path) && !path.slice(3).includes(":") && !path.includes("\0");
+
 /** Read-only and fail closed. No provider is launched and no registration is written. */
 export async function inspectChromeNativeHosts(
   locations: ReadonlyArray<ChromeNativeHostLocation>,
@@ -78,37 +70,51 @@ export async function inspectChromeNativeHosts(
       const location = slot.kind === "file" ? slot.path : `${slot.view}:${slot.key}`;
       const base = { browser: slot.browser, hostName: slot.hostName, location };
       try {
-        let registrationPath = slot.kind === "file" ? slot.path : undefined;
-        let registry: string | null = null;
-        if (slot.kind === "registry") {
-          registry = await io.queryRegistry(slot.key, slot.view);
-          if (registry === null) return { ...base, state: "absent" };
-          registrationPath = parseChromeRegistryQuery(registry) ?? undefined;
-          if (!registrationPath) return { ...base, state: "malformed" };
+        let manifestPath: string;
+        let registry: Extract<ChromeRegistryDefault, { state: "value" }> | undefined;
+        if (slot.kind === "file") {
+          manifestPath = slot.path;
+        } else {
+          const value = await io.queryRegistry?.(slot.key, slot.view);
+          if (!value || value.state === "error" || value.state === "too-large")
+            return { ...base, state: "unreadable" };
+          if (value.state === "key-absent" || value.state === "default-absent")
+            return { ...base, state: "absent" };
+          if (value.state !== "value" || !localAbsoluteWindowsPath(value.path))
+            return { ...base, state: "malformed" };
+          registry = value;
+          manifestPath = win32.normalize(value.path);
         }
-        const bytes = await io.readManifest(registrationPath!);
-        if (bytes !== null && Buffer.byteLength(bytes) > 1024 * 1024)
+
+        const manifestBytes = await io.readManifest(manifestPath);
+        if (manifestBytes !== null && Buffer.byteLength(manifestBytes) > MAX_MANIFEST_BYTES)
           return { ...base, state: "malformed" };
-        const entry = parseNativeHostManifest(slot.browser, location, bytes);
-        // A registry entry pointing to a missing manifest is malformed, not absent.
-        if (slot.kind === "registry" && entry.state === "absent")
+        const entry = parseNativeHostManifest(slot.browser, location, manifestBytes);
+        if (entry.state === "ok" && JSON.parse(manifestBytes!).name !== slot.hostName)
           return { ...base, state: "malformed" };
-        if (entry.state === "ok" && JSON.parse(bytes!).name !== slot.hostName)
+        if (!registry) return { ...entry, ...base };
+        // A selected registry default with a missing manifest stops fallback.
+        if (entry.state !== "ok") return { ...base, state: "malformed" };
+
+        const target = entry.targetPath!;
+        if (
+          target.includes("\0") ||
+          (!localAbsoluteWindowsPath(target) && (win32.isAbsolute(target) || target.includes(":")))
+        )
           return { ...base, state: "malformed" };
-        if (slot.kind === "registry" && entry.state === "ok") {
-          const original = JSON.stringify({
-            registry,
-            manifestPath: registrationPath,
-            manifestBytes: bytes,
-          });
-          return {
-            ...entry,
-            ...base,
-            bytes: original,
-            sha256: createHash("sha256").update(original).digest("hex"),
-          };
-        }
-        return { ...entry, ...base };
+        const bytes = JSON.stringify({
+          valueType: registry.valueType,
+          rawBase64: registry.rawBase64,
+          manifestPath,
+          manifestBytes,
+        });
+        return {
+          ...entry,
+          ...base,
+          targetPath: win32.resolve(win32.dirname(manifestPath), target),
+          bytes,
+          sha256: sha256(bytes),
+        };
       } catch {
         return { ...base, state: "unreadable" };
       }

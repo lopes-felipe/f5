@@ -159,8 +159,17 @@ export const PROVIDER_INTEGRATION_RECORDS: {
 const SHA256 = /^[a-f0-9]{64}$/;
 const COMMIT = /^[a-f0-9]{40}$/;
 
+/** Chrome records require the macOS signature, registration and process runtime. */
+export function integrationRuntimeSupportsPlatform(
+  integration: ProviderIntegration,
+  platform: string,
+): boolean {
+  return integration === "codex-computer" || platform === "darwin";
+}
+
 /** What each integration's runtime needs from a record to actually work once certified. */
 function runtimeComplete(record: ProviderIntegrationRecord): boolean {
+  if (!integrationRuntimeSupportsPlatform(record.integration, record.platform)) return false;
   switch (record.integration) {
     case "claude-chrome":
       // Admission checks the live server's tools against the stamped names.
@@ -352,6 +361,13 @@ export function integrationUnavailableDetail(
     )
   )
     return undefined;
+  if (platform === "win32" && integration !== "codex-computer") {
+    if (arch !== "x64")
+      return `${label} is unavailable in this Windows build. F5's planned validation covers Windows 11 x64.`;
+    return integration === "claude-chrome"
+      ? "Claude in Chrome is unavailable in F5 on Windows. Use the official Claude in Chrome extension with Claude Code for now."
+      : "Codex Chrome control is unavailable in F5 on Windows. Use the official ChatGPT extension with the ChatGPT app for now.";
+  }
   if (platform !== "darwin") return `${label} isn't supported on this operating system yet.`;
   const certifiedElsewhere = matching.some(
     (record) => record.platform === platform && recordCertifies(record),
@@ -483,6 +499,8 @@ export function evidenceMismatches(
   report: IntegrationEvidenceReport,
 ): string[] {
   const problems: string[] = [];
+  if (!integrationRuntimeSupportsPlatform(record.integration, record.platform))
+    problems.push("runtime platform");
   if (report.integration !== record.integration) problems.push("integration");
   if (report.evidenceId !== record.evidenceId) problems.push("evidenceId");
   if (report.platform !== record.platform || report.arch !== record.arch) problems.push("target");
