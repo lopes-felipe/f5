@@ -180,8 +180,6 @@ export function readCodexAccountSections(client: CodexControlClient, timeoutMs =
       }).pipe(Effect.timeout(timeoutMs));
       const record = asRecord(response);
       if (!record) return yield* Effect.fail(new AccountUsageReadError("invalid-response"));
-      if (kind === "codex-limits" && record.usageUnavailable === true)
-        return yield* Effect.fail(new AccountUsageReadError("temporary-failure"));
       const data =
         kind === "codex-tokens"
           ? {

@@ -388,6 +388,12 @@ export function resultUserFacingError(result: SDKResultMessage): string | undefi
   }
   return (
     claudeStartupFailureMessage(result) ??
+    result.errors.find(
+      (error) =>
+        error.trim() &&
+        !error.startsWith("[ede_diagnostic]") &&
+        !error.includes("[auto_mode_unchecked]"),
+    ) ??
     result.errors.find((error) => !error.startsWith("[ede_diagnostic]"))
   );
 }

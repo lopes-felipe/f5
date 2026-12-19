@@ -27,6 +27,18 @@ import {
 import { TextGenerationError } from "../Errors.ts";
 import { TextGeneration } from "../Services/TextGeneration.ts";
 
+it("uses the model default for persistent one-shot generation", () => {
+  const model = "gpt-6.3-astra";
+  const caps = createReportedCodexModelCapabilities({
+    model,
+    supportedReasoningEfforts: [{ reasoningEffort: "persistent" }, { reasoningEffort: "low" }],
+    defaultReasoningEffort: "low",
+  });
+  expect(resolveCodexTextGenerationReasoningEffort(model, undefined, "persistent", caps)).toBe(
+    "low",
+  );
+});
+
 const makeCodexTextGenerationTestLayer = (stateDir: string) =>
   CodexTextGenerationLive.pipe(
     Layer.provideMerge(ServerConfig.layerTest(process.cwd(), stateDir)),
