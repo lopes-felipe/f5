@@ -36,6 +36,20 @@ describe("Antigravity native tools", () => {
     ]);
   });
 
+  it.each([
+    ["Running edit_file", "edit"],
+    ["not_edit_file", "other"],
+  ])("classifies %s by its full name", (title, kind) => {
+    expect(
+      makeAntigravityToolNormalizer(() => undefined)({
+        toolCallId: "title",
+        title,
+        kind: "other",
+        status: "pending",
+        data: {},
+      }).kind,
+    ).toBe(kind);
+  });
   it("decodes the short Target/Replacement argument names on the snippet path", () => {
     const tool = makeAntigravityToolNormalizer(() => Array(19).fill("line").join("\n") + "\nold")({
       toolCallId: "edit-short",

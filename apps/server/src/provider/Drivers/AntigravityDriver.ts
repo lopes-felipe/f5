@@ -568,8 +568,9 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
           },
           // Project and user skills join the session command catalog.
           discoverSkillCommands: (cwd: string) =>
-            Effect.tryPromise(() =>
+            Effect.tryPromise(async () =>
               discoverAntigravitySkills({
+                runtimeVersion: await runtimeVersion(),
                 cwd,
                 userHome: processEnv.HOME?.trim() || NodeOS.homedir(),
                 profileDirectory,
@@ -684,16 +685,22 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
       const homeDir = processEnv.HOME?.trim() || NodeOS.homedir();
       // The Antigravity CLI publishes no skill catalog, so user skills come from this
       // instance's own home and profile (plugins), never the server's.
-      const scanHomeSkills = Effect.tryPromise(() =>
-        discoverAntigravitySkills({ userHome: homeDir, profileDirectory }),
-      ).pipe(
-        Effect.tapError((cause) =>
-          Effect.logWarning("Antigravity skill discovery failed.", { cause: String(cause) }),
-        ),
-        Effect.orElseSucceed((): ReadonlyArray<ServerProviderSkill> => []),
-      );
+      const scanHomeSkills = (version: string | null) =>
+        Effect.tryPromise(() =>
+          discoverAntigravitySkills({
+            userHome: homeDir,
+            profileDirectory,
+            runtimeVersion: version,
+          }),
+        ).pipe(
+          Effect.tapError((cause) =>
+            Effect.logWarning("Antigravity skill discovery failed.", { cause: String(cause) }),
+          ),
+          Effect.orElseSucceed((): ReadonlyArray<ServerProviderSkill> => []),
+        );
       // Rescan home skills only when one of their roots changed.
       const skillRoots = [
+        path.join(homeDir, ".agents", "skills"),
         path.join(homeDir, ".gemini", "config", "skills"),
         path.join(homeDir, ".gemini", "antigravity-cli", "skills"),
         path.join(homeDir, ".gemini", "config", "skills.json"),
@@ -707,7 +714,9 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
         | { signature: string; at: number; skills: ReadonlyArray<ServerProviderSkill> }
         | undefined;
       const homeSkills = Effect.gen(function* () {
-        const signature = JSON.stringify(
+        const version = yield* Effect.promise(runtimeVersion);
+        const signature = JSON.stringify([
+          version,
           yield* Effect.promise(() =>
             Promise.all(
               skillRoots.map((root) =>
@@ -718,10 +727,10 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
               ),
             ),
           ),
-        );
+        ]);
         if (skillCache?.signature === signature && Date.now() - skillCache.at < SKILL_CACHE_TTL_MS)
           return skillCache.skills;
-        const skills = yield* scanHomeSkills;
+        const skills = yield* scanHomeSkills(version);
         skillCache = { signature, at: Date.now(), skills };
         return skills;
       });

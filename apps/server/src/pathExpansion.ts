@@ -13,11 +13,11 @@ import { join } from "node:path";
  * start with `~` or is empty. Does not handle `~user` (other-user)
  * expansion.
  */
-export function expandHomePath(value: string): string {
+export function expandHomePath(value: string, home = homedir()): string {
   if (!value) return value;
-  if (value === "~") return homedir();
+  if (value === "~") return home;
   if (value.startsWith("~/") || value.startsWith("~\\")) {
-    return join(homedir(), value.slice(2));
+    return join(home, value.slice(2));
   }
   return value;
 }

@@ -137,6 +137,34 @@ const ran = (stdout: string, overrides: Partial<ProcessRunResult> = {}): Process
 });
 
 describe("parseAntigravityUsageReport", () => {
+  it("rejects structurally empty reports", () => {
+    for (const buckets of [[], [null], [{}], [{ id: "a" }]]) {
+      const command = { name: "usage", data: { groups: [{ buckets }] } };
+      expect(parseAntigravityUsageReport(report({ command }), "", 0)).toEqual({
+        kind: "failed",
+        errorCode: "invalid-response",
+      });
+    }
+  });
+  it("accepts informational groups without fabricating usage", () => {
+    const command = {
+      name: "usage",
+      data: {
+        groups: [
+          {
+            buckets: [
+              { id: "a", window: "5h" },
+              { id: "b", informational: true, remaining_fraction: 0 },
+            ],
+          },
+        ],
+      },
+    };
+    expect(parseAntigravityUsageReport(report({ command }), "", 0)).toEqual({
+      kind: "windows",
+      windows: [],
+    });
+  });
   it("maps buckets to the pre-0.1.13 window ids and labels, skipping disabled ones", () => {
     const parsed = parseAntigravityUsageReport(report(), "", 0);
     expect(parsed).toEqual({

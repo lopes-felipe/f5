@@ -3026,8 +3026,11 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                 : undefined;
             // The check may have waited on the log; agent output since then means the notice did
             // not end the turn after all, so nothing taken from it stands.
-            if (checkedFailure?.resetSource === "message") yield* prepared.acp.awaitEventBarrier;
-            return checkedFailure?.resetSource === "message" &&
+            const usesNotice =
+              checkedFailure?.evidence === "message" || checkedFailure?.resetSource === "message";
+            if (usesNotice) yield* prepared.acp.awaitEventBarrier;
+            return checkedFailure &&
+              usesNotice &&
               prepared.context.antigravityTrailingText !== trailingText
               ? checkedFailure.evidence === "message"
                 ? undefined
