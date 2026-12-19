@@ -296,8 +296,11 @@ import {
 } from "../claudeSdkExecutable.ts";
 import {
   claudeHookOnFailureSupported,
-  claudeMcpServersDelivery,
+  claudeInitializeDelivery,
+  claudeSettingsDelivery,
+  CLAUDE_SETTINGS_INITIALIZE_DELIVERY_MIN_VERSION,
   claudeReadOnlyStageRuntimeConflict,
+  claudeReadOnlyStageSettings,
   readClaudeExecutableVersion,
 } from "../claudeExecutableVersion.ts";
 import { READ_ONLY_WORKFLOW_ENVIRONMENT } from "../readOnlyWorkflowShell.ts";
@@ -1715,6 +1718,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           generation !== undefined ? { resumeRecoveryGeneration: generation } : {};
         clearResumeFailures(context.session.threadId);
         context.turns.length = 0;
+        context.turnBoundaries.length = 0;
         context.baseContextChars = 0;
         context.approximateConversationChars = 0;
         context.compactionRecommendationEmitted = false;
@@ -1886,17 +1890,24 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
     const enforceClaudeAutoModeReport = (
       context: ClaudeSessionContext,
       reported: unknown,
+      bypassReason?: string,
     ): Effect.Effect<void> =>
       Effect.gen(function* () {
         if (
           context.basePermissionMode === "bypassPermissions" &&
-          (reported === "auto" || reported === "default" || reported === "acceptEdits")
+          (reported === "auto" ||
+            reported === "default" ||
+            reported === "acceptEdits" ||
+            reported === "dontAsk")
         ) {
           // Keep an effective CLI downgrade across later plan-mode exits.
           context.basePermissionMode = reported;
           context.bypassCliRestricted = true;
           context.configuredBase = { ...context.configuredBase, permissionMode: reported };
-          yield* warnBypassDowngrade(context, "Claude reported " + reported + " permission mode.");
+          yield* warnBypassDowngrade(
+            context,
+            bypassReason ?? "Claude reported " + reported + " permission mode.",
+          );
           return;
         }
         if (
@@ -1907,14 +1918,19 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           })
         )
           return;
+        const alreadyRejected =
+          context.autoRejectedForModel !== undefined &&
+          context.autoRejectedForModel === context.session.model;
         context.basePermissionMode = "default";
         context.autoRejectedForModel = context.session.model;
         context.configuredBase = { ...context.configuredBase, permissionMode: "default" };
         // Not awaited inside the message loop; approvals already ask in this mode.
-        void context.query.setPermissionMode("default").catch(() => undefined);
-        yield* emitRuntimeWarning(context, CLAUDE_AUTO_UNAVAILABLE_WARNING, {
-          category: "provider",
-        });
+        if (reported !== "default")
+          void context.query.setPermissionMode("default").catch(() => undefined);
+        if (!alreadyRejected)
+          yield* emitRuntimeWarning(context, CLAUDE_AUTO_UNAVAILABLE_WARNING, {
+            category: "provider",
+          });
       });
 
     const emitRuntimeWarning = (
@@ -3713,11 +3729,16 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             const originalError = resultUserFacingError(message);
             // A resume may fail before the CLI acknowledges the queued first turn.
             // Preserve the rejection before generic session cleanup settles the wait.
-            if (context.resumeAttemptSessionId && !context.resumeConfirmed)
+            if (context.resumeAttemptSessionId && !context.resumeConfirmed) {
+              const missing =
+                message.subtype === "error_during_execution" &&
+                message.startup_failure_reason === "resume_target_not_found";
               yield* settleResume(context, {
                 outcome: "failed",
-                resumeRejected: isProviderResumeFailureText(originalError),
+                resumeRejected: missing || isProviderResumeFailureText(originalError),
               });
+              if (missing) yield* invalidateClaudeResumeState(context, "resume-session-not-found");
+            }
             const rejected = [...(context.rejectedUsageLimits?.values() ?? [])].filter(
               (limit) => limit.resettable,
             );
@@ -3807,6 +3828,9 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             : undefined);
         const resumeErrorText =
           message.subtype === "success" ? undefined : message.errors.join("\n") || undefined;
+        const missingResume =
+          message.subtype === "error_during_execution" &&
+          message.startup_failure_reason === "resume_target_not_found";
         let resumeRejected = false;
 
         if (status === "failed") {
@@ -3815,15 +3839,17 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             yield* settleResume(context, {
               outcome: "failed",
               resumeRejected:
-                resumeErrorText !== undefined &&
-                (isClaudeMissingConversationError(resumeErrorText, attemptedSessionId) ||
-                  isProviderResumeFailureText(resumeErrorText)),
+                missingResume ||
+                (resumeErrorText !== undefined &&
+                  (isClaudeMissingConversationError(resumeErrorText, attemptedSessionId) ||
+                    isProviderResumeFailureText(resumeErrorText))),
             });
           if (
             attemptedSessionId !== undefined &&
             !context.resumeConfirmed &&
-            resumeErrorText !== undefined &&
-            isClaudeMissingConversationError(resumeErrorText, attemptedSessionId)
+            (missingResume ||
+              (resumeErrorText !== undefined &&
+                isClaudeMissingConversationError(resumeErrorText, attemptedSessionId)))
           ) {
             yield* invalidateClaudeResumeState(context, "resume-session-not-found");
             resumeRejected = true;
@@ -3989,7 +4015,15 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               type: "session.state.changed",
               providerRetry: {
                 status: "running",
-                message: error ? `Claude API ${error}.` : "Claude API request failed.",
+                message:
+                  message.subtype === "api_retry" && message.usage_limit
+                    ? claudeLimitState({
+                        rateLimitType: message.usage_limit.rate_limit_type,
+                        resetsAt: message.usage_limit.resets_at,
+                      }).message
+                    : error
+                      ? `Claude API ${error}.`
+                      : "Claude API request failed.",
                 delayMs: providerRetryDelayMs(rawMessage.retry_delay_ms),
               },
               payload: {
@@ -4375,7 +4409,15 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             );
             return;
           case "informational":
-            if (message.level !== "info") {
+            if (
+              message.tag === "settings_not_in_effect" ||
+              message.tag === "managed_hooks_not_loaded"
+            ) {
+              const warnings = (context.informationalWarnings ??= new Set());
+              if (warnings.has(message.tag)) return;
+              warnings.add(message.tag);
+              yield* emitRuntimeWarning(context, message.content);
+            } else if (message.level !== "info") {
               yield* emitRuntimeWarning(context, message.content);
             } else {
               yield* Effect.logDebug("Claude informational message", { detail: message });
@@ -5418,6 +5460,11 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               process.platform,
               input.cwd,
             );
+            const settingsDelivery = await claudeSettingsDelivery(
+              providerOptions?.binaryPath,
+              queryEnvironment,
+              input.cwd,
+            );
             signal.throwIfAborted();
             return createQuery(
               {
@@ -5431,6 +5478,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                       : {}),
                   ...(traits?.effectiveEffort ? { effort: traits.effectiveEffort } : {}),
                   ...(Object.keys(settings).length > 0 ? { settings } : {}),
+                  settingsDelivery,
                   ...executableOptions,
                   settingSources: [...CLAUDE_SETTING_SOURCES],
                   ...(permissionMode ? { permissionMode } : {}),
@@ -6789,6 +6837,14 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               issue: toMessage(cause, "Invalid Claude thinking configuration."),
             }),
         });
+        const customBinaryPath = isDefaultClaudeBinary(providerOptions?.binaryPath)
+          ? undefined
+          : providerOptions?.binaryPath?.trim();
+        const customExecutableVersion = customBinaryPath
+          ? yield* Effect.promise(() =>
+              readClaudeExecutableVersion(customBinaryPath, queryEnvironment, input.cwd),
+            )
+          : undefined;
         const launchInstanceSettings = yield* instanceSettings(queryEnvironment, input.cwd);
         const toolSearchOverride = yield* resolveClaudeToolSearchOverride({
           cwd: input.cwd,
@@ -6841,7 +6897,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           // own hooks are SDK callbacks and keep working. A skill's inline shell commands run
           // while the skill loads, with no tool call for F5's hook to refuse.
           ...(input.workflowExecutionProfile
-            ? { disableAllHooks: true, disableSkillShellExecution: true }
+            ? claudeReadOnlyStageSettings(customBinaryPath, customExecutableVersion)
             : {}),
         };
         const configuredBase = {
@@ -6924,14 +6980,6 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               cause,
             }),
         });
-        const customBinaryPath = isDefaultClaudeBinary(providerOptions?.binaryPath)
-          ? undefined
-          : providerOptions?.binaryPath?.trim();
-        const customExecutableVersion = customBinaryPath
-          ? yield* Effect.promise(() =>
-              readClaudeExecutableVersion(customBinaryPath, queryEnvironment, input.cwd),
-            )
-          : undefined;
         const hookFailClosed = claudeHookOnFailureSupported(
           customBinaryPath,
           customExecutableVersion,
@@ -6946,7 +6994,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             issue: readOnlyRuntimeConflict,
           });
         }
-        const mcpServersDelivery = claudeMcpServersDelivery(
+        const mcpServersDelivery = claudeInitializeDelivery(
           customBinaryPath,
           customExecutableVersion,
         );
@@ -6975,6 +7023,11 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           ...sdkExecutableOptions,
           // Recovery launches reuse these options, so they take the same delivery path.
           mcpServersDelivery,
+          settingsDelivery: claudeInitializeDelivery(
+            customBinaryPath,
+            customExecutableVersion,
+            CLAUDE_SETTINGS_INITIALIZE_DELIVERY_MIN_VERSION,
+          ),
           // Read-only stages start only the MCP servers F5 passes, so a repository's `.mcp.json`
           // can't start a server. A managed `managed-mcp.json` already ignores it, and Claude
           // refuses the flag then.
@@ -7656,7 +7709,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         // meanwhile, for example because it rejected the resume point, the
         // message was not sent. sendTurn classifies that after the lock is
         // released. Other failures, such as an unknown model, keep their error.
-        const controlRequest = (method: string, run: () => Promise<void>) =>
+        const controlRequest = <T>(method: string, run: () => Promise<T>) =>
           Effect.tryPromise({
             try: run,
             catch: (cause) =>
@@ -7664,21 +7717,63 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                 ? new ClaudeQueryEndedBeforePrompt(context, cause)
                 : toRequestError(input.threadId, method, cause),
           });
+        const confirmAutoFallback = Effect.gen(function* () {
+          const fallback = yield* controlRequest("turn/setPermissionMode", () =>
+            context.query.setPermissionMode("default"),
+          ).pipe(
+            Effect.mapError((error) =>
+              "_tag" in error && error._tag === "ProviderAdapterRequestError"
+                ? new ProviderAdapterRequestError({ ...error, deliveryCertainty: "not_sent" })
+                : error,
+            ),
+          );
+          yield* ensureLive;
+          if (fallback?.mode !== undefined && fallback.mode !== "default")
+            return yield* new ProviderAdapterRequestError({
+              provider: PROVIDER,
+              method: "turn/setPermissionMode",
+              deliveryCertainty: "not_sent",
+              detail: "Claude refused the default permission fallback. The prompt was not sent.",
+            });
+          context.autoFallbackPending = false;
+          context.configuredBase = { ...context.configuredBase, permissionMode: "default" };
+        });
         const applyPermissionMode = (mode: PermissionMode) =>
           Effect.gen(function* () {
-            let effective = mode;
-            yield* controlRequest("turn/setPermissionMode", () =>
+            let bypassReason: string | undefined;
+            const resolved = yield* controlRequest("turn/setPermissionMode", () =>
               context.query.setPermissionMode(mode).catch(async (error) => {
                 if (mode !== "bypassPermissions") throw error;
-                await context.query.setPermissionMode("default");
-                effective = "default";
-                context.bypassCliRestricted = true;
+                const fallback = await context.query.setPermissionMode("default");
+                if (fallback?.mode === undefined)
+                  bypassReason = "Claude refused to restore bypass permissions.";
+                return { mode: fallback?.mode ?? ("default" as const) };
               }),
             );
             yield* ensureLive;
-            if (effective !== mode)
-              yield* warnBypassDowngrade(context, "Claude refused to restore bypass permissions.");
-            return effective;
+            if (resolved?.mode === undefined || resolved.mode === mode) return mode;
+            if (mode === "plan" || resolved.mode === "plan")
+              return yield* new ProviderAdapterRequestError({
+                provider: PROVIDER,
+                method: "turn/setPermissionMode",
+                deliveryCertainty: "not_sent",
+                detail:
+                  mode === "plan"
+                    ? "Claude did not enter Plan mode. The prompt was not sent."
+                    : "Claude did not leave Plan mode. The prompt was not sent.",
+              });
+            if (mode === "auto") {
+              // Revoke Auto locally before the second control request can fail.
+              // The default is not safe to use for a prompt until the CLI accepts it.
+              context.autoFallbackPending = resolved.mode !== "default";
+              context.basePermissionMode = mode;
+              yield* enforceClaudeAutoModeReport(context, "default");
+              if (context.autoFallbackPending) yield* confirmAutoFallback;
+              return "default" as const;
+            }
+            context.basePermissionMode = mode;
+            yield* enforceClaudeAutoModeReport(context, resolved.mode, bypassReason);
+            return resolved.mode;
           });
         yield* ensureLive;
         if (
@@ -7699,6 +7794,8 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             detail: "A Claude turn is already active. Use steering to add a prompt.",
           });
         }
+        const retryingAutoFallback = context.autoFallbackPending === true;
+        if (retryingAutoFallback) yield* confirmAutoFallback;
         if (
           context.session.runtimeMode === "full-access" &&
           !context.workflowExecutionProfile &&
@@ -7722,6 +7819,12 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               .supportsAutoMode,
             resolution,
           ).mode;
+          if (
+            next === "auto" &&
+            context.autoRejectedForModel === context.session.model &&
+            context.autoRejectedForModel !== undefined
+          )
+            next = "default";
           if (context.basePermissionMode !== next) {
             if (context.configuredBase?.permissionMode !== "plan") {
               next = yield* applyPermissionMode(next);
@@ -7839,11 +7942,9 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               // An explicit default interaction mode applies the new base below.
               if (autoRecheck.setLive && input.interactionMode === undefined) {
                 const liveMode = autoRecheck.setLive;
-                yield* controlRequest("turn/setPermissionMode", () =>
-                  context.query.setPermissionMode(liveMode),
-                );
-                yield* ensureLive;
-                context.configuredBase = { ...context.configuredBase, permissionMode: liveMode };
+                const effective = yield* applyPermissionMode(liveMode);
+                context.basePermissionMode = effective;
+                context.configuredBase = { ...context.configuredBase, permissionMode: effective };
               }
               if (autoRecheck.downgraded)
                 yield* emitRuntimeWarning(context, CLAUDE_AUTO_UNAVAILABLE_WARNING, {
@@ -7858,15 +7959,15 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         // "default" restores the session's original permission mode.
         // When interactionMode is absent we leave the current mode unchanged.
         if (input.interactionMode === "plan") {
-          yield* controlRequest("turn/setPermissionMode", () =>
-            context.query.setPermissionMode("plan"),
-          );
-          yield* ensureLive;
+          yield* applyPermissionMode("plan");
           context.configuredBase = {
             ...context.configuredBase,
             permissionMode: "plan",
           };
-        } else if (input.interactionMode === "default") {
+        } else if (
+          input.interactionMode === "default" &&
+          !(retryingAutoFallback && context.basePermissionMode === "default")
+        ) {
           context.basePermissionMode = yield* applyPermissionMode(
             context.basePermissionMode ?? "default",
           );

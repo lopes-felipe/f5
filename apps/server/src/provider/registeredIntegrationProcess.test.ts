@@ -50,6 +50,31 @@ describe.skipIf(process.platform === "win32")("registered integration process", 
     expect(exited).toEqual([child.launchToken]);
   });
 
+  it("honors the Claude SDK abort signal after Chrome registration", async () => {
+    const abort = new AbortController();
+    const child = spawnRegisteredProcess({
+      command: "/bin/cat",
+      args: [],
+      env: {},
+      identity,
+      register: async () => {},
+      signal: abort.signal,
+    });
+    const done = exit(child);
+    await child.registered;
+    const line = new Promise<string>((resolve) =>
+      child.stdout.once("data", (bytes: Buffer) => resolve(bytes.toString())),
+    );
+    child.stdin.write("message\n");
+    try {
+      expect(await line).toBe("message\n");
+    } finally {
+      abort.abort();
+    }
+    await done;
+    expect(child.signalCode).toBe("SIGTERM");
+  });
+
   it("kills the group and ends stdout when registration is refused", async () => {
     const child = spawnRegisteredProcess({
       command: "/bin/cat",

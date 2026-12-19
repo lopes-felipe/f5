@@ -314,8 +314,14 @@ export function interruptionMessageFromClaudeCause(cause: Cause.Cause<Error>): s
  */
 
 export const CLAUDE_STARTUP_FAILURE_MESSAGES: Partial<Record<string, string>> = {
+  consumer_terms_review_in_terminal: "Open Claude Code in a terminal to review the updated terms.",
+  consumer_terms_accept_on_web: "Sign in to Claude on the web and accept the updated terms.",
+  sideload_flags_disabled: "Claude policy disables sideloading. Remove the sideload launch flags.",
+  org_signin_ended: "Your organization sign-in ended. Sign in to Claude again.",
   sandbox_required_unavailable:
     "Claude requires a working sandbox here; install it or change the requirement.",
+  initialize_fields_not_delivered:
+    "Claude did not receive the session settings. Check the executable version and any wrapper between F5 and Claude.",
   initialize_not_first:
     "A wrapper between F5 and Claude altered startup; check custom launch arguments/executable.",
 };

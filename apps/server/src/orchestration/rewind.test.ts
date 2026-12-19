@@ -40,6 +40,7 @@ const harness = (
     nativeClaude?: boolean;
     nativeCanRewind?: boolean;
     nativeSkippedLinks?: number;
+    failedBackups?: number;
     nativeWorkspace?: string;
     isGit?: boolean;
     gitCheckpointPath?: string;
@@ -73,6 +74,7 @@ const harness = (
     const beforeTurnIds: Array<string | undefined> = [];
     const deletedRefs: string[] = [];
     const activityCommandIds: string[] = [];
+    const summaries: string[] = [];
     const activityPayloads: unknown[] = [];
     const restoredPaths: string[] = [];
     const restoredRefs: string[] = [];
@@ -139,6 +141,7 @@ const harness = (
                   const result = {
                     canRewind: options.nativeCanRewind !== false,
                     skippedLinks: options.nativeSkippedLinks ?? 0,
+                    skippedForFailedBackup: options.failedBackups,
                   };
                   if (!result.canRewind)
                     return { state: "failed", error: "Backups unavailable", result };
@@ -278,10 +281,15 @@ const harness = (
       ),
       Effect.provideService(OrchestrationEngineService, {
         getReadModel: () => Effect.succeed(model),
-        dispatch: (command: { type: string; commandId: string; activity?: { payload: unknown } }) =>
+        dispatch: (command: {
+          type: string;
+          commandId: string;
+          activity?: { payload: unknown; summary?: string };
+        }) =>
           Effect.gen(function* () {
             if (command.type === "thread.activity.append") {
               activityCommandIds.push(command.commandId);
+              if (command.activity?.summary) summaries.push(command.activity.summary);
               activityPayloads.push(command.activity?.payload);
               const rows = yield* sql<{
                 reason: string | null;
@@ -309,6 +317,7 @@ const harness = (
       beforeTurnIds,
       activityCommandIds,
       activityPayloads,
+      summaries,
       restoredPaths,
       restoredRefs,
       queueReasonsAtFailure,
@@ -765,9 +774,18 @@ layer("conversation rewind recovery", (it) => {
 });
 
 layer("native file rewind in non-git Claude projects", (it) => {
-  for (const canRewind of [true, false])
+  for (const [canRewind, failedBackups, warning] of [
+    [true, undefined, "Native file rewind skipped 3 unsafe file links."],
+    [
+      true,
+      2,
+      "Native file rewind skipped 1 unsafe file link. Native file rewind skipped 2 files because backup failed.",
+    ],
+    [true, 3, "Native file rewind skipped 3 files because backup failed."],
+    [false, undefined, ""],
+  ] as const)
     it.effect(
-      `native rewind in a folder with nested Git repositories ${canRewind ? "restores files before conversation rewind" : "leaves the conversation untouched on refusal"}`,
+      `native rewind (${failedBackups ?? 0} failed backups) in a folder with nested Git repositories ${canRewind ? "restores files before conversation rewind" : "leaves the conversation untouched on refusal"}`,
       () =>
         Effect.gen(function* () {
           const workspace = yield* Effect.acquireRelease(
@@ -775,11 +793,12 @@ layer("native file rewind in non-git Claude projects", (it) => {
             (cwd) => Effect.sync(() => fs.rmSync(cwd, { recursive: true, force: true })),
           );
           fs.mkdirSync(path.join(workspace, "service", ".git"), { recursive: true });
-          const h = yield* harness(`native-files:${canRewind}`, null, null, {
+          const h = yield* harness(`native-files:${canRewind}:${failedBackups ?? 0}`, null, null, {
             nativeClaude: true,
             nativeCanRewind: canRewind,
             nativeWorkspace: workspace,
-            nativeSkippedLinks: 2,
+            nativeSkippedLinks: 3,
+            ...(failedBackups ? { failedBackups } : {}),
           });
           yield* h.rewind.run({ ...h.request, restoreFiles: true });
           assert.deepEqual(
@@ -787,8 +806,7 @@ layer("native file rewind in non-git Claude projects", (it) => {
             canRewind ? ["native-revert", "rollback"] : ["native-revert"],
           );
           assert.equal(h.rollbackCalls(), canRewind ? 1 : 0);
-          if (canRewind)
-            assert(h.activityCommandIds.some((id) => id.startsWith("native-files-warning:")));
+          if (canRewind) assert(h.summaries.includes(warning));
         }).pipe(Effect.provide(nodeFileSystem)),
     );
   it.effect("never calls native rewind in a git project", () =>

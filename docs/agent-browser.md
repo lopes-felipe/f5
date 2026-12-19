@@ -801,9 +801,16 @@ record, and **withdrawal is not retroactive**: it reaches users only when they u
 Installed F5 builds keep accepting later ChatGPT builds until then.
 
 `bun apps/server/scripts/generate-claude-chrome-descriptor.ts --check` (CI job
-`macos-profiles`) re-extracts the Claude descriptor from the pinned CLI and fails
-on drift, comparing parsed JSON so formatting never counts. Writing runs the repository
-formatter. Regenerating keeps older records, because journals reference them, and keeps
+`macos-profiles`) verifies the Claude descriptor against the pinned CLI and fails
+on drift. On a source build it compares parsed JSON. For a bytecode-only build,
+run `bun apps/server/scripts/capture-claude-chrome-bytecode.ts` on the target Mac
+before `--check`. The capture verifies the signed CLI in a temporary profile with
+synthetic credentials and a loopback endpoint. It checks each native host registration,
+the wrapper and the connected MCP tools without sending a prompt. The checker reads
+the resulting receipt without launching Claude. A changed executable, SDK or descriptor
+requires another capture. Only an existing matching floor can use this path.
+
+Writing runs the repository formatter. Regenerating keeps older records, because journals reference them, and keeps
 any withdrawal. Claude records are **floors** too (`sdkMin`, `cliMin`, no ceiling;
 legacy `sdkVersion`/`cliVersion` keys are rewritten on the next write).
 `claudeChromeRecordFor` is the one gate for server, desktop and acceptance: it picks the

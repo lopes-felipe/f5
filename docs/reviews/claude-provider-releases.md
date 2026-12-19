@@ -1,11 +1,11 @@
 # Claude provider: implementation and release notes
 
 Contributor reference for the Claude adapter: SDK pinning, cost accounting, host instructions,
-Release 0–6 behavior and live-verification records. The user guide is [providers/claude.md](../providers/claude.md).
+Release 0–7 behavior and live-verification records. The user guide is [providers/claude.md](../providers/claude.md).
 
 ## Bundled runtime and models
 
-F5 pins Claude Agent SDK 0.3.326, which bundles Claude Code v2.1.326. Claude Fable 5.2
+F5 pins Claude Agent SDK 0.3.351, which bundles Claude Code v2.1.351. Claude Fable 5.2
 requires v2.1.290+ and provides native 1M context; Fable 5.1 remains available with v2.1.257+.
 Opus 5.5 requires v2.1.280+, provides native 1M context, and is now the default Claude model
 with `medium` effort.
@@ -750,6 +750,41 @@ On 2026-11-03 the bundled 2.1.317 initialized in an isolated home: it reported
 authenticated Claude account. Sonnet 5.5/Haiku 5.5 answers, the `dismissed` annotation in a real
 tool result, the `system/init` capability set, and a real MCP App render and approved app call
 are **unverified here**.
+
+## Release 7 — SDK 0.3.351 and Claude Code 2.1.351
+
+Review range from the [SDK changelog](https://github.com/anthropics/claude-agent-sdk-typescript/blob/main/CHANGELOG.md) and [Claude Code changelog](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md). The table covers the pin and its separate protocol 59 adoption. Task details, unchecked Auto approvals, interrupted replies, tool notes and backup previews require that adoption. Suffixes below refer to SDK 0.3.x and CLI 2.1.x. The CLI changelog has no individual headings for 338 or 342–344.
+
+| Suffix  | Disposition and verification                                                                                                                                 |
+| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 327     | Adopt hook arrays and explicit delivery gates. The real SDK harness checks initialization and accepts the prompt stream.                                     |
+| 328     | Inherit hook handling. No new user hook settings.                                                                                                            |
+| 329     | Warn once per session when managed hooks do not load.                                                                                                        |
+| 330     | Warn once when settings fail validation, even for an informational message.                                                                                  |
+| 331     | Explain disabled sideloading. Keep the native checkpoint refusal text.                                                                                       |
+| 332     | Reconcile permission replies. A refused Plan switch fails before enqueue. Correlate plugin rewrite annotations by tool ID.                                   |
+| 333     | Keep explicit MCP delivery for custom binaries. F5 sends only session-scoped permission suggestions. No file write is requested.                             |
+| 334     | Forward task duration. No explicit compaction threshold appeared in the isolated initialization probe.                                                       |
+| 335     | No Interrupt or skill shell hooks registered.                                                                                                                |
+| 336     | Inherit native permission classification and settings changes.                                                                                               |
+| 337     | Close unfinished resumed tasks as stopped and preserve the reason.                                                                                           |
+| 338     | SDK parity release.                                                                                                                                          |
+| 339     | Enable interactive escalation for unchecked Auto actions only on supported versions.                                                                         |
+| 340     | Managed effort UI deferred. MCP v2 remains a future peer change. Keep shell classification in F5.                                                            |
+| 341     | No header helper configuration UI.                                                                                                                           |
+| 342–344 | SDK parity releases.                                                                                                                                         |
+| 345     | Send inline settings in initialize from 2.1.327. Preserve argv for older and unknown custom executables. Recognize skipped calls after an answered question. |
+| 346     | Inherit strict input handling. No sandbox settings expansion.                                                                                                |
+| 347     | Report failed backups in previews and rewind warnings. Profile isolation probe confirmed the instruction change.                                             |
+| 348     | Use precise utilization where present and Unix seconds for retry reset hints. No terminal stop from retry telemetry.                                         |
+| 349     | Inherit SDK option copying and MCP lifecycle fixes. MCP event subscriptions deferred.                                                                        |
+| 350–351 | Inherit runtime fixes. SDK audit classifies 39 message discriminators.                                                                                       |
+
+Run `bun apps/server/scripts/probe-claude-profile.ts` to repeat the 2.1.351 check with a disposable home, dummy credentials and a loopback endpoint. Requests contained markers from the profile and project instruction files, and omitted the default-home marker. The endpoint intentionally returned an error without running inference. No instructions were linked. Session startup exposed no effective auto-compact window. Native switching on flagged requests, the 64-child cap, background sleep, stricter CA checks and throttled suggestions remain runtime behavior. F5 leaves shell pressure reaping unset.
+
+The bundled 2.1.351 executable contains bytecode without the authored JavaScript marker. The isolated [registration probe](../agent-browser.md) verified seven native host registrations, their origins, the wrapper and the connected MCP server on darwin-arm64. The static checker matched the binary and descriptor digests and retained the 2.1.317 floor. No new browser certification was issued.
+
+The adapter suite exercises copied launch options across MCP reload and compaction and preserves a simulated managed checkpoint refusal in the dry run. With the real CLI and scripted loopback model replies, Plan initially dropped the Git and loop probes when Auto had no verdict. On 2.1.351 F5 uses plain Plan for read-only stages, with the mandatory hook and canUseTool classifier. Both session and local permission variants then passed all eleven shell checks. In a separate Accept edits probe, an attempted `mv` reached `canUseTool` once. The refusal left the original file in place and the destination absent. This exercised the CLI, hooks and real shell, with no authenticated model call. The authenticated Claude suite and a managed installation's actual policy refusal remain unverified.
 
 ## Release 6: SDK 0.3.326
 

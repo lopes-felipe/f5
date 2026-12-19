@@ -35,6 +35,8 @@ describe("mandatory Claude policy before native permissions", () => {
     async (name) => {
       const options = claudeMandatoryPolicyOptions({ subagentsEnabled: false });
       expect(options.disallowedTools).toEqual(["Agent", "Task"]);
+      expect(Array.isArray(options.hooks?.PreToolUse)).toBe(true);
+      expect(Array.isArray(options.hooks?.PreToolUse?.[0]?.hooks)).toBe(true);
       const result = await options.hooks!.PreToolUse![0]!.hooks[0]!(hookInput(name), undefined, {
         signal: new AbortController().signal,
       });
@@ -104,6 +106,9 @@ describe("mandatory Claude policy before native permissions", () => {
     // has to be the one that refuses.
     it.each([
       ['python3 -c \'open("x", "w")\'', "`python3` is not on the read-only allowlist"],
+      ["echo $VAR", "F5 refused this command"],
+      ["VAR=value echo ok", "F5 refused this command"],
+      ["mv notes.txt moved.txt", "F5 refused this command"],
       ["touch x", "`touch` is not on the read-only allowlist"],
       ["git log > log.txt", "F5 refused this command, so it did not run"],
       ["git fetch origin", "F5 refused this command, so it did not run"],
@@ -115,6 +120,10 @@ describe("mandatory Claude policy before native permissions", () => {
     });
 
     it.each([
+      "echo [x]",
+      "echo ok # comment",
+      "echo first\necho second",
+      "echo café",
       "git log --oneline -5",
       "git show HEAD:README.md | nl -ba",
       "cd apps && git grep -n x",
