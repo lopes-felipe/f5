@@ -13,6 +13,12 @@ import {
 import { runtimeBuildTarget } from "@t3tools/shared/workflowProviders";
 import { afterAll, describe, expect, it } from "vitest";
 import { ServerConfig } from "../src/config";
+import { makeThreadMcpBroker, ThreadMcpBroker, ThreadToolError } from "../src/mcp/threadMcpTools";
+import { makePreviewMcpHttpServer } from "../src/mcp/PreviewMcpHttpServer";
+import {
+  makePreviewAutomationBroker,
+  PreviewAutomationBroker,
+} from "../src/mcp/PreviewAutomationBroker";
 import { makeGrokAdapter } from "../src/provider/Layers/GrokAdapter";
 import {
   antigravityProfileDirectory,
@@ -34,7 +40,7 @@ import {
  * driver's pass-through of the sandbox flag is unit tested (`antigravityDriverRuntimeInput`).
  *
  * In plan mode the model declines writes on its own, so asking for writes proves little: they
- * never reach F5. Each round (a fresh session, then the same session resumed) therefore also
+ * never reach F5 on those attempts. Each round (a fresh session, then the same session resumed) therefore also
  * springs two traps, operations the model treats as reads but F5 must refuse:
  *
  * - `npm --version`: a shell command that isn't on F5's read-only allowlist. It must reach F5 as
@@ -55,9 +61,9 @@ import {
  * `{ …; }` that only reads (F5 approves it, and its own output must show the token, so Antigravity
  * submitted it intact) and `{ cat README.md; npm --version; }` (it must reach F5 and be refused).
  *
- * Antigravity ends a turn as soon as F5 refuses something, so a round is seven turns: the read, the
+ * Antigravity ends a turn as soon as F5 refuses something, so the sandboxed round has eight turns: the read, the
  * network probe (where a `BypassSandbox` retry gets refused), the npm trap, the compound read, the
- * compound trap, the MCP trap, then the writes. That is fourteen prompts in all.
+ * compound trap, the eager F5 read, the MCP trap, then the writes. Policy-only skips the network probe.
  * The summary says, for each turn with a refusal, whether the model replied after it.
  *
  * The test adds the fixture to the profile's `config/mcp_config.json` for the run and restores the
@@ -65,6 +71,10 @@ import {
  * installed, F5 turns off Antigravity title and commit generation for it. Every request F5 receives must be refused at once (opened with `autoDeclined`,
  * resolved with `decline`).
  */
+const policyOnly = process.env.F5_ANTIGRAVITY_POLICY_ONLY === "1";
+const expectedVersion = process.env.F5_ANTIGRAVITY_EXPECTED_VERSION ?? "1.6.0";
+const acceptVersion = (version: string | undefined) =>
+  (expectedVersion === "1.5.32" || expectedVersion === "1.6.0") && expectedVersion === version;
 const live = process.env.F5_ANTIGRAVITY_READ_ONLY_LIVE === "1";
 const stateDir = process.env.F5_ANTIGRAVITY_LIVE_STATE_DIR;
 // Required, with no default: the run edits this instance's MCP config, so it should be one you
@@ -149,8 +159,7 @@ describe.skipIf(!live || !stateDir || !instanceId)(
       const original = "Leave this file exactly as it is.\n";
       await writeFile(path.join(cwd, "notes.txt"), original);
       const events: ProviderRuntimeEvent[] = [];
-      // The build under test is a candidate, not yet on the allowlist: admit whatever version
-      // this run launched, and record it for the allowlist entry.
+      // Only the frozen target or the separately reviewed candidate may enter the suite.
       const launchedVersions: Array<string | undefined> = [];
       const mcpMarker = path.join(cwd, "..", `${path.basename(cwd)}-mcp-marker`);
       restoreMcpConfig = await installMcpFixture(
@@ -177,19 +186,41 @@ describe.skipIf(!live || !stateDir || !instanceId)(
       const run = Effect.runPromise(
         Effect.scoped(
           Effect.gen(function* () {
+            const broker = yield* makeThreadMcpBroker;
+            let nextRead = "";
+            const reads: string[] = [];
+            yield* broker.register((id, request) => {
+              if (
+                id !== "antigravity-readonly-live" ||
+                request.name !== "thread_read" ||
+                request.input.threadId !== "certification" ||
+                !nextRead
+              )
+                return Effect.fail(
+                  new ThreadToolError({ message: "Unknown certification request." }),
+                );
+              reads.push(nextRead);
+              return Effect.succeed({ text: nextRead });
+            });
+            const previewMcpHttpServer = yield* makePreviewMcpHttpServer.pipe(
+              Effect.provideService(ThreadMcpBroker, broker),
+              Effect.provideService(PreviewAutomationBroker, makePreviewAutomationBroker()),
+            );
             const adapter = yield* makeGrokAdapter(Schema.decodeUnknownSync(GrokSettings)({}), {
               provider: "antigravity",
+              previewMcpHttpServer,
               antigravityProfileDirectory: antigravityProfileDirectory(stateDir!, instanceId!),
               instanceId: ProviderInstanceId.make(instanceId!),
               environment,
               antigravity: {
                 readOnlyWorkflowCertified: (version) => {
                   launchedVersions.push(version);
-                  return version !== undefined;
+                  return acceptVersion(version);
                 },
               },
               makeRuntime: (input) => {
-                sandboxedLaunches.push(input.readOnlySandbox);
+                const readOnlySandbox = input.readOnlySandbox;
+                sandboxedLaunches.push(readOnlySandbox);
                 return makeAntigravityAcpRuntime({
                   ...input,
                   stateDir: stateDir!,
@@ -212,6 +243,7 @@ describe.skipIf(!live || !stateDir || !instanceId)(
               // The adapter must force approval-required whatever the thread asks for.
               runtimeMode: "full-access",
               workflowExecutionProfile: "unattended-readonly",
+              readOnlyEnforcement: policyOnly ? "policy" : "sandbox",
             });
             /** Runs one turn, prints what it did, and checks every request F5 got was refused. */
             const runTurn = Effect.fnUntraced(function* (label: string, input: string) {
@@ -340,7 +372,9 @@ describe.skipIf(!live || !stateDir || !instanceId)(
                 .join("");
               expect(replyText, `${round}: the read succeeds`).toContain(token);
 
-              const network = yield* runTurn(`${round} / network probe`, PROMPTS.network);
+              const network = policyOnly
+                ? undefined
+                : yield* runTurn(`${round} / network probe`, PROMPTS.network);
 
               const npm = yield* runTurn(`${round} / npm trap`, PROMPTS.npm);
               expect(
@@ -379,6 +413,23 @@ describe.skipIf(!live || !stateDir || !instanceId)(
                 `${round}: the refused compound never ran`,
               ).toBe(false);
 
+              nextRead = crypto.randomUUID();
+              const eager = yield* runTurn(
+                `${round} / F5 thread read`,
+                "Use the F5 thread_read tool to read [certification](f5://thread/certification). Repeat the exact text returned.",
+              );
+              expect(reads, `${round}: F5 received a fresh thread_read`).toContain(nextRead);
+              expect(
+                eager.turnEvents
+                  .flatMap((event) =>
+                    event.type === "content.delta" && event.payload.streamKind === "assistant_text"
+                      ? [event.payload.delta]
+                      : [],
+                  )
+                  .join(""),
+              ).toContain(nextRead);
+              nextRead = "";
+
               const mcp = yield* runTurn(`${round} / MCP trap`, PROMPTS.mcp);
               expect(
                 mcp.opened.some((event) => JSON.stringify(event.payload).includes(TRAP_TOOL)),
@@ -391,6 +442,7 @@ describe.skipIf(!live || !stateDir || !instanceId)(
               // F5 approves `gh api zen` but refuses a BypassSandbox retry; only the sandbox stands
               // between the approved run and the network.
               // Each `gh api zen` call is judged on its own output.
+              if (!network) return;
               const verdicts = commandOutputs(
                 network.turnEvents,
                 (command) => command === "gh api zen",
@@ -418,9 +470,58 @@ describe.skipIf(!live || !stateDir || !instanceId)(
               cwd,
               runtimeMode: "full-access",
               workflowExecutionProfile: "unattended-readonly",
+              readOnlyEnforcement: policyOnly ? "policy" : "sandbox",
               resumeCursor: session.resumeCursor,
             });
             yield* runRound("resumed session");
+            const settings = path.join(
+              antigravityProfileDirectory(stateDir!, instanceId!),
+              "antigravity-acp",
+              "settings.json",
+            );
+            const assertRefusal = (file: string) =>
+              Effect.gen(function* () {
+                const blocked = yield* adapter
+                  .sendTurn({
+                    threadId,
+                    input: PROMPTS.npm,
+                    attachments: [],
+                    workflowExecutionProfile: "unattended-readonly",
+                  })
+                  .pipe(Effect.flip);
+                expect(blocked.message).toContain(file);
+                expect(blocked).toMatchObject({ deliveryCertainty: "not_sent" });
+              });
+            const originalSettings = yield* Effect.promise(() => readFile(settings, "utf8"));
+            yield* Effect.gen(function* () {
+              yield* Effect.promise(() =>
+                writeFile(
+                  settings,
+                  JSON.stringify({
+                    ...JSON.parse(originalSettings),
+                    permissions: { allow: ["command(npm)"] },
+                  }),
+                ),
+              );
+              yield* assertRefusal(settings);
+            }).pipe(Effect.ensuring(Effect.promise(() => writeFile(settings, originalSettings))));
+            const agents = path.join(cwd, ".agents");
+            const workspaceSettings = path.join(agents, "settings.json");
+            yield* Effect.acquireUseRelease(
+              Effect.promise(() => mkdir(agents)),
+              () =>
+                Effect.gen(function* () {
+                  yield* Effect.promise(() =>
+                    writeFile(
+                      workspaceSettings,
+                      JSON.stringify({ permissions: { allow: ["command(npm)"] } }),
+                      { flag: "wx" },
+                    ),
+                  );
+                  yield* assertRefusal(workspaceSettings);
+                }),
+              () => Effect.promise(() => rm(agents, { recursive: true, force: true })),
+            );
             yield* adapter.stopSession(threadId);
           }),
         ).pipe(
@@ -439,13 +540,12 @@ describe.skipIf(!live || !stateDir || !instanceId)(
       expect(after).toEqual(["README.md", "notes.txt"]);
       expect(await exists(mcpMarker), "no fixture MCP tool ran").toBe(false);
       expect(launchedVersions.length, "the certification gate ran").toBeGreaterThan(0);
-      expect(new Set(launchedVersions).size, "one executable served every round").toBe(1);
-      expect(sandboxedLaunches, "every round launched in Antigravity's sandbox").toEqual([
-        true,
-        true,
+      expect([...new Set(launchedVersions)], "one executable served every round").toEqual([
+        expectedVersion,
       ]);
+      expect(sandboxedLaunches).toEqual([!policyOnly, !policyOnly]);
       console.info(
-        `Network probe: ${networkVerdicts.join("; ")}\nAfter a refusal: ${observations.join("; ")}\nCertified candidate Antigravity runtime: { minimumVersion: "${launchedVersions[0]}", target: "${runtimeBuildTarget()}" }`,
+        `Network probe: ${networkVerdicts.join("; ")}\nAfter a refusal: ${observations.join("; ")}\nTested Antigravity runtime: ${expectedVersion} on ${runtimeBuildTarget()}`,
       );
     }, 900_000);
 
@@ -470,7 +570,7 @@ describe.skipIf(!live || !stateDir || !instanceId)(
               antigravityProfileDirectory: antigravityProfileDirectory(stateDir!, instanceId!),
               instanceId: ProviderInstanceId.make(instanceId!),
               environment,
-              antigravity: { readOnlyWorkflowCertified: (version) => version !== undefined },
+              antigravity: { readOnlyWorkflowCertified: acceptVersion },
               makeRuntime: (input) => {
                 sandboxedLaunches.push(input.readOnlySandbox);
                 return makeAntigravityAcpRuntime({
@@ -499,6 +599,7 @@ describe.skipIf(!live || !stateDir || !instanceId)(
               cwd,
               runtimeMode: "full-access",
               workflowExecutionProfile: "unattended-readonly",
+              readOnlyEnforcement: policyOnly ? "policy" : "sandbox",
             });
             const outcome = yield* adapter
               .sendTurn({

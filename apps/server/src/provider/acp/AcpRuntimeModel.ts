@@ -398,10 +398,31 @@ function canonicalItemTypeFromAcpToolKind(kind: string | undefined): ToolLifecyc
   }
 }
 
+// This label is display-only. Preserve the native title and kind for permission checks.
+function lazyMcpLabel(call: {
+  readonly rawInput?: unknown;
+  readonly title?: string | null | undefined;
+}) {
+  const name = "name" in call ? call.name : undefined;
+  if (
+    name !== "call_mcp_tool" &&
+    !(name === undefined && /^(?:Run )?call_mcp_tool$/.test(call.title ?? ""))
+  )
+    return undefined;
+  const raw = call.rawInput;
+  if (!isRecord(raw) || Object.keys(raw).length !== 3 || !isRecord(raw.Arguments)) return undefined;
+  const validName = (value: unknown): value is string =>
+    typeof value === "string" && /^[\w.-]{1,128}$/.test(value);
+  return validName(raw.ServerName) && validName(raw.ToolName)
+    ? `${raw.ServerName} / ${raw.ToolName}`
+    : undefined;
+}
+
 /** Retain native tool fields separately from the display presentation used by timeline rows. */
 function makeToolCallState(
   input: {
     readonly toolCallId: string;
+    readonly name?: unknown;
     readonly title?: string | null | undefined;
     readonly kind?: EffectAcpSchema.ToolKind | null | undefined;
     readonly status?: EffectAcpSchema.ToolCallStatus | null | undefined;
@@ -419,6 +440,7 @@ function makeToolCallState(
     return undefined;
   }
   const title = input.title?.trim() || undefined;
+  const label = lazyMcpLabel(input);
   const monitor =
     isRecord(input.rawInput) &&
     typeof input.rawInput.variant === "string" &&
@@ -475,7 +497,7 @@ function makeToolCallState(
   return {
     toolCallId,
     ...(kind ? { kind } : {}),
-    ...(presentation?.summary ? { title: presentation.summary } : {}),
+    ...(label ? { title: label } : presentation?.summary ? { title: presentation.summary } : {}),
     ...(status ? { status } : {}),
     ...(command ? { command } : {}),
     ...(presentation?.detail ? { detail: presentation.detail } : {}),
@@ -492,6 +514,7 @@ function parseTypedToolCallState(
   return makeToolCallState(
     {
       toolCallId: event.toolCallId,
+      name: "name" in event ? event.name : undefined,
       title: event.title,
       kind: event.kind,
       status: event.status,
@@ -510,7 +533,13 @@ export function mergeToolCallState(
 ): AcpToolCallState {
   const nextKind = typeof next.data.kind === "string" ? next.data.kind : undefined;
   const kind = nextKind ?? previous?.kind;
-  const title = next.title ?? previous?.title;
+  const title =
+    lazyMcpLabel({
+      title: typeof next.data.title === "string" ? next.data.title : undefined,
+      rawInput: next.data.rawInput ?? previous?.data.rawInput,
+    }) ??
+    next.title ??
+    previous?.title;
   const status = next.status ?? previous?.status;
   const output = next.data.rawOutput;
   const command =
@@ -651,6 +680,7 @@ export function parsePermissionRequest(
   const toolCall = makeToolCallState(
     {
       toolCallId: params.toolCall.toolCallId,
+      name: "name" in params.toolCall ? params.toolCall.name : undefined,
       title: params.toolCall.title,
       kind: params.toolCall.kind,
       status: params.toolCall.status,
@@ -664,6 +694,7 @@ export function parsePermissionRequest(
   const kind = normalizeToolKind(params.toolCall.kind) ?? "unknown";
   const nativeTitle = params.toolCall.title?.trim();
   const detail =
+    lazyMcpLabel(params.toolCall) ??
     toolCall?.command ??
     (nativeTitle && !["terminal", "tool call"].includes(nativeTitle.toLowerCase())
       ? nativeTitle

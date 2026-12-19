@@ -25,6 +25,11 @@ import {
   AntigravityInstallation,
   AntigravityUpdateRequiredError,
 } from "../AntigravityInstallation.ts";
+import {
+  AntigravityPermissionConflict,
+  antigravityReadOnlyPermissionConflict,
+  readOnlyProjectConfigConflictMessage,
+} from "../readOnlyProjectConfig.ts";
 import { READ_ONLY_WORKFLOW_ENVIRONMENT } from "../readOnlyWorkflowShell.ts";
 import { makeReadOnlyGitGuard, type ReadOnlyGitGuard } from "../readOnlyGitConfig.ts";
 import { appendGitConfigPairs } from "../../git/gitConfigEnvironment.ts";
@@ -419,6 +424,22 @@ export const makeAntigravityAcpRuntime = (input: {
           cause,
         }),
     });
+    if (input.readOnlyWorkflow || input.readOnlySandbox) {
+      const conflict = yield* Effect.tryPromise({
+        try: () =>
+          antigravityReadOnlyPermissionConflict(prepared.home, input.cwd, input.environment?.HOME),
+        catch: (cause) =>
+          new AcpErrors.AcpTransportError({
+            detail: "Unable to verify Antigravity permission rules.",
+            cause,
+          }),
+      });
+      if (conflict)
+        return yield* new AcpErrors.AcpTransportError({
+          detail: readOnlyProjectConfigConflictMessage("Antigravity", conflict),
+          cause: new AntigravityPermissionConflict(conflict.file),
+        });
+    }
     if (
       input.expectedAccountRevision !== undefined &&
       prepared.revision !== input.expectedAccountRevision
@@ -491,7 +512,12 @@ export const makeAntigravityAcpRuntime = (input: {
           ? { hasSensitiveConfiguration: input.hasSensitiveConfiguration }
           : {}),
         ...(input.mcpServers ? { mcpServers: input.mcpServers } : {}),
-        ...(input.sessionMeta ? { sessionMeta: input.sessionMeta } : {}),
+        ...(input.sessionMeta
+          ? {
+              sessionMeta: (init) =>
+                input.sessionMeta?.(init, prepared.executable.version ?? undefined),
+            }
+          : {}),
         ...(input.logWritersRedact ? { logWritersRedact: true } : {}),
         ...(input.requestLogger ? { requestLogger: input.requestLogger } : {}),
         ...(input.protocolLogging ? { protocolLogging: input.protocolLogging } : {}),

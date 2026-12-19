@@ -43,7 +43,9 @@ describe("ACP catalogs and privacy", () => {
         } as unknown as PreviewMcpHttpServerShape,
       }),
     );
+    expect(catalogs.serverNames()).toEqual([]);
     expect(catalogs.mcpServers(init)).toHaveLength(1);
+    expect(catalogs.serverNames()).toEqual(["f5_thread"]);
     expect(createSessionConfig).toHaveBeenCalledWith(
       expect.objectContaining({ catalog: "thread" }),
     );

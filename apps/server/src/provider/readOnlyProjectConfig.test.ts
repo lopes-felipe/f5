@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, rename, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 
@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   assertReadOnlyProjectConfig,
+  antigravityReadOnlyPermissionConflict,
   findAntigravityProjectHooksConflict,
   findClaudeProjectConfigConflict,
   findOpenCodeProjectPluginConflict,
@@ -21,6 +22,66 @@ async function write(file: string, content: string) {
   await mkdir(path.dirname(file), { recursive: true });
   await writeFile(file, content);
 }
+
+it("checks Antigravity allow rules again between turns and rejects malformed settings", async () => {
+  const { cwd, homeDir, repo } = await repository();
+  const check = () => antigravityReadOnlyPermissionConflict(homeDir, cwd);
+  for (const file of [
+    path.join(homeDir, "antigravity-acp", "settings.json"),
+    path.join(repo, ".agents", "settings.json"),
+    path.join(repo, "_agents", "settings.json"),
+    path.join(repo, ".gemini", "settings.json"),
+  ]) {
+    await write(file, '{"permissions":{"allow":[]}}');
+    expect(await check()).toBeUndefined();
+    await write(file, '{"permissions":{"allow":["command(npm)"]}}');
+    expect((await check())?.file).toBe(file);
+    for (const bad of [
+      "{",
+      "[]",
+      '{"permissions":false}',
+      '{"permissions":{"allow":"npm"}}',
+      '{"permissions":{"defaultMode":"allow"}}',
+    ]) {
+      await write(file, bad);
+      expect((await check())?.file).toBe(file);
+    }
+    await write(file, "{}");
+  }
+});
+
+it("refuses a missing profile or workspace", async () => {
+  const { homeDir, cwd } = await repository();
+  expect((await antigravityReadOnlyPermissionConflict(homeDir, cwd))?.file).toBe(homeDir);
+  await mkdir(homeDir);
+  await rename(cwd, cwd + "-moved");
+  expect((await antigravityReadOnlyPermissionConflict(homeDir, cwd))?.file).toBe(cwd);
+});
+
+it("sees a complete profile or refuses while the usage poll replaces settings", async () => {
+  const { homeDir, cwd } = await repository();
+  const file = path.join(homeDir, "antigravity-acp", "settings.json");
+  await write(file, '{"permissions":{"allow":["command(npm)"]}}');
+  const reading = Promise.all(
+    Array.from({ length: 12 }, () => antigravityReadOnlyPermissionConflict(homeDir, cwd)),
+  );
+  const [reads] = await Promise.all([
+    reading,
+    (async () => {
+      await write(file + ".tmp", '{"useG1Credits":false}');
+      try {
+        await rename(file + ".tmp", file);
+      } catch (error) {
+        if (process.platform !== "win32" || (error as NodeJS.ErrnoException).code !== "EPERM")
+          throw error;
+        await reading;
+        await rename(file + ".tmp", file);
+      }
+    })(),
+  ]);
+  for (const conflict of reads) if (conflict) expect(conflict.file).toBe(file);
+  expect(await antigravityReadOnlyPermissionConflict(homeDir, cwd)).toBeUndefined();
+});
 
 /** A git repository with `nested/` as the stage's folder, and a home outside it. */
 async function repository() {

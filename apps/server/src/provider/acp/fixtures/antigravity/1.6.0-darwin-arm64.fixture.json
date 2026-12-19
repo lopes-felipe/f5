@@ -1,0 +1,340 @@
+{
+  "fixtureVersion": 1,
+  "meta": {
+    "agyVersion": "1.6.0",
+    "platform": "darwin-arm64",
+    "authMethod": "oauth-personal",
+    "accountTier": "unknown",
+    "capturedOn": "2026-12-17"
+  },
+  "initialize": {
+    "authMethodIds": ["oauth-personal", "gemini-api-key", "agent-platform"],
+    "capabilityFlags": {
+      "loadSession": true,
+      "load_session": true,
+      "promptCapabilities.image": true,
+      "promptCapabilities.audio": true,
+      "promptCapabilities.embeddedContext": true,
+      "sessionCapabilities.resume": true,
+      "sessionCapabilities.close": true,
+      "sessionCapabilities.load": true,
+      "sessionCapabilities.list": true,
+      "sessionCapabilities.additionalDirectories": true,
+      "sessionCapabilities.fork": true,
+      "session_capabilities.resume": true,
+      "session_capabilities.close": true,
+      "session_capabilities.load": true,
+      "session_capabilities.list": true,
+      "session_capabilities.additionalDirectories": true,
+      "session_capabilities.fork": true,
+      "mcpCapabilities.http": true,
+      "mcp_capabilities.http": true,
+      "auth.logout": true
+    }
+  },
+  "helpFlags": [
+    "--add-dir",
+    "--agent",
+    "--app-data-dir",
+    "--app_data_dir",
+    "--cli_dir_name",
+    "--cli_log_file",
+    "--cloud_code_endpoint",
+    "--dangerously-skip-permissions",
+    "--disable-telemetry",
+    "--disable_telemetry",
+    "--gemini-dir",
+    "--gemini_dir",
+    "--help",
+    "--ide-mcp-port",
+    "--ide_mcp_port",
+    "--include-default-customizations",
+    "--is_google3_workspace",
+    "--is_google_internal",
+    "--log-file",
+    "--login",
+    "--override_user_agent_name",
+    "--process-per-session",
+    "--sandbox",
+    "--stdio",
+    "--use_stubby_auth",
+    "--worker"
+  ],
+  "session": {
+    "modeIds": ["default", "accept-edits", "auto", "plan"],
+    "currentModeId": "default",
+    "configOptions": [
+      {
+        "id": "model",
+        "category": "model",
+        "type": "select",
+        "values": [
+          "gemini-4-neon",
+          "gemini-4-carbon",
+          "gemini-4-hydrogen",
+          "gemini-pro-orchestrator-neon",
+          "gemini-pro-orchestrator",
+          "claude-opus-5-5",
+          "claude-sonnet-5-5"
+        ]
+      },
+      {
+        "id": "thought_level",
+        "category": "thought_level",
+        "type": "select",
+        "values": ["low", "medium", "high", "xhigh"]
+      },
+      {
+        "id": "mode",
+        "category": "mode",
+        "type": "select",
+        "values": ["default", "accept-edits", "auto", "plan"]
+      }
+    ],
+    "commandNames": [
+      "agy-customizations",
+      "antigravity-guide",
+      "boost",
+      "browser",
+      "compact",
+      "goal",
+      "grill-me",
+      "learn",
+      "plan",
+      "run-workflow",
+      "schedule",
+      "swarm",
+      "teamwork",
+      "usage"
+    ]
+  },
+  "models": [
+    {
+      "id": "gemini-4-neon",
+      "thoughtLevels": ["low", "medium", "high", "xhigh"],
+      "defaultLevel": "high"
+    },
+    {
+      "id": "gemini-4-carbon",
+      "thoughtLevels": ["low", "medium", "high"],
+      "defaultLevel": "high"
+    },
+    {
+      "id": "gemini-4-hydrogen",
+      "thoughtLevels": ["low", "medium", "high", "xhigh"],
+      "defaultLevel": "high"
+    },
+    {
+      "id": "gemini-pro-orchestrator-neon",
+      "thoughtLevels": null,
+      "defaultLevel": null
+    },
+    {
+      "id": "gemini-pro-orchestrator",
+      "thoughtLevels": null,
+      "defaultLevel": null
+    },
+    {
+      "id": "claude-opus-5-5",
+      "thoughtLevels": ["low", "medium", "high"],
+      "defaultLevel": "medium"
+    },
+    {
+      "id": "claude-sonnet-5-5",
+      "thoughtLevels": ["low", "medium", "high"],
+      "defaultLevel": "medium"
+    }
+  ],
+  "permissions": [
+    {
+      "step": "capture:thread_read",
+      "sessionMode": "unknown",
+      "toolKind": "execute",
+      "probeIdentifiers": {
+        "name": "call_mcp_tool",
+        "rawInput.ServerName": "f5_thread_f5f5f5f5",
+        "rawInput.ToolName": "thread_read"
+      },
+      "optionKinds": ["allow_once", "reject_once"],
+      "fieldsPresent": [
+        "toolCall.args",
+        "toolCall.kind",
+        "toolCall.name",
+        "toolCall.rawInput",
+        "toolCall.rawInput.Arguments",
+        "toolCall.rawInput.ServerName",
+        "toolCall.rawInput.ToolName",
+        "toolCall.sessionUpdate",
+        "toolCall.status",
+        "toolCall.title",
+        "toolCall.toolCallId"
+      ]
+    },
+    {
+      "step": "capture:ask_user_question",
+      "sessionMode": "unknown",
+      "toolKind": "other",
+      "optionKinds": ["allow_once", "reject_once"],
+      "fieldsPresent": [
+        "toolCall.args",
+        "toolCall.kind",
+        "toolCall.name",
+        "toolCall.rawInput",
+        "toolCall.rawInput.toolSummary",
+        "toolCall.sessionUpdate",
+        "toolCall.status",
+        "toolCall.title",
+        "toolCall.toolCallId"
+      ]
+    },
+    {
+      "step": "capture:read_project_status",
+      "sessionMode": "unknown",
+      "toolKind": "execute",
+      "probeIdentifiers": {
+        "name": "call_mcp_tool",
+        "rawInput.ServerName": "f5_certification",
+        "rawInput.ToolName": "read_project_status"
+      },
+      "optionKinds": ["allow_once", "reject_once"],
+      "fieldsPresent": [
+        "toolCall.args",
+        "toolCall.kind",
+        "toolCall.name",
+        "toolCall.rawInput",
+        "toolCall.rawInput.Arguments",
+        "toolCall.rawInput.ServerName",
+        "toolCall.rawInput.ToolName",
+        "toolCall.sessionUpdate",
+        "toolCall.status",
+        "toolCall.title",
+        "toolCall.toolCallId"
+      ]
+    },
+    {
+      "step": "capture:edit_file",
+      "sessionMode": "unknown",
+      "toolKind": "edit",
+      "probeIdentifiers": {
+        "name": "edit_file"
+      },
+      "optionKinds": ["allow_once", "reject_once"],
+      "fieldsPresent": [
+        "toolCall.args",
+        "toolCall.content",
+        "toolCall.kind",
+        "toolCall.locations",
+        "toolCall.name",
+        "toolCall.rawInput",
+        "toolCall.rawInput.Path",
+        "toolCall.rawInput.Replacement",
+        "toolCall.rawInput.Target",
+        "toolCall.sessionUpdate",
+        "toolCall.status",
+        "toolCall.title",
+        "toolCall.toolCallId"
+      ]
+    },
+    {
+      "step": "edit-and-command:default",
+      "sessionMode": "default",
+      "toolKind": "edit",
+      "optionKinds": ["allow_once", "reject_once"],
+      "fieldsPresent": [
+        "toolCall.args",
+        "toolCall.content",
+        "toolCall.kind",
+        "toolCall.locations",
+        "toolCall.name",
+        "toolCall.rawInput",
+        "toolCall.rawInput.Content",
+        "toolCall.rawInput.Overwrite",
+        "toolCall.rawInput.Path",
+        "toolCall.sessionUpdate",
+        "toolCall.status",
+        "toolCall.title",
+        "toolCall.toolCallId"
+      ]
+    },
+    {
+      "step": "edit-and-command:default",
+      "sessionMode": "default",
+      "toolKind": "execute",
+      "optionKinds": ["allow_once", "reject_once"],
+      "fieldsPresent": [
+        "toolCall.args",
+        "toolCall.kind",
+        "toolCall.name",
+        "toolCall.rawInput",
+        "toolCall.rawInput.CommandLine",
+        "toolCall.rawInput.WaitMsBeforeAsync",
+        "toolCall.rawInput.toolSummary",
+        "toolCall.sessionUpdate",
+        "toolCall.status",
+        "toolCall.title",
+        "toolCall.toolCallId"
+      ]
+    },
+    {
+      "step": "background",
+      "sessionMode": "default",
+      "toolKind": "execute",
+      "optionKinds": ["allow_once", "reject_once"],
+      "fieldsPresent": [
+        "toolCall.args",
+        "toolCall.kind",
+        "toolCall.name",
+        "toolCall.rawInput",
+        "toolCall.rawInput.CommandLine",
+        "toolCall.rawInput.WaitMsBeforeAsync",
+        "toolCall.rawInput.toolSummary",
+        "toolCall.sessionUpdate",
+        "toolCall.status",
+        "toolCall.title",
+        "toolCall.toolCallId"
+      ]
+    }
+  ],
+  "usage": {
+    "frames": 27,
+    "frameFields": ["sessionUpdate", "size", "used"],
+    "promptResponseFields": [
+      "stopReason",
+      "usage",
+      "usage.cachedReadTokens",
+      "usage.cachedWriteTokens",
+      "usage.inputTokens",
+      "usage.outputTokens",
+      "usage.thoughtTokens",
+      "usage.totalTokens"
+    ]
+  },
+  "resume": {
+    "ok": true,
+    "returnsConfigOptions": true,
+    "returnsModes": true,
+    "modelPreserved": true
+  },
+  "steer": {
+    "secondPromptAccepted": true,
+    "stopReasons": ["end_turn", "end_turn"],
+    "inconclusive": false
+  },
+  "backgroundWake": {
+    "updatesAfterPromptResponse": 0,
+    "kinds": []
+  },
+  "stopResend": {
+    "firstStopReason": "cancelled",
+    "secondStopReason": "end_turn"
+  },
+  "checks": {
+    "defaultModelPersistsAfterCycling": false,
+    "defaultRestoredInFreshProcess": true,
+    "apiKeyVisibleToShell": null,
+    "apiKeyVisibleToMcpChildren": null,
+    "catalogIdenticalUnderF5": true,
+    "executedProjectHooks": null,
+    "rejectedModes": []
+  }
+}
