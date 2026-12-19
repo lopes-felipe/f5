@@ -13,6 +13,7 @@ describe("workflowRoutes", () => {
   it("lists built-in workflow templates without requiring orchestration runtime", async () => {
     const routes = workflowRoutes({
       runtime: Effect.die("runtime should not be awaited"),
+      getBenchmark: () => Effect.die("unused"),
     });
 
     const result = await Effect.runPromise(
@@ -31,6 +32,7 @@ describe("workflowRoutes", () => {
       .mockReturnValueOnce(Effect.fail(new Error("boom")));
 
     const routes = workflowRoutes({
+      getBenchmark: () => Effect.die("unused"),
       runtime: Effect.succeed({
         orchestrationEngine: { getReadModel: () => Effect.die("unused") },
         workflowService: { createWorkflow } as never,

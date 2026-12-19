@@ -1,0 +1,3 @@
+- Preserve late and structured-only workflow review reports, verify cited test cases by their exact result, and retain pinned investigation reports across later turns.
+- Show failed Apply Reviews continuations promptly and correct duplicate budget charges from replaced review threads when supported by the saved history.
+- Keep workflow review stages moving when reports arrive out of order, and preserve benchmark state when returning from a workflow thread or reconnecting.

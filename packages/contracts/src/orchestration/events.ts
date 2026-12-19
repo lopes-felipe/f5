@@ -11,6 +11,7 @@ import { ProviderStartOptions } from "../providerStartOptions";
 import { ProjectIcon } from "../project";
 import { ThreadEnvMode } from "../threadEnvMode";
 import { UsageTurnFact } from "../usage";
+import { WorkflowAttribution } from "../workflowBenchmark";
 import {
   ApprovalRequestId,
   CheckpointRef,
@@ -430,6 +431,7 @@ export const ThreadMessageSentPayload = Schema.Struct({
   role: OrchestrationMessageRole,
   text: Schema.String,
   replace: Schema.optional(Schema.Literal(true)),
+  replaceText: Schema.optional(Schema.Literal(true)),
   authorship: OrchestrationMessage.fields.authorship,
   reasoningText: Schema.optional(Schema.String),
   skillCall: Schema.optional(UserMessageSkillCall),
@@ -453,6 +455,7 @@ export const ThreadMessageReasoningTokensAddedPayload = Schema.Struct({
 export const ThreadTurnStartRequestedPayload = Schema.Struct({
   freshContext: Schema.optional(Schema.Boolean),
   continuationRequestId: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(128))),
+  workflowAttribution: Schema.optional(WorkflowAttribution),
 
   expectedTurnId: Schema.optional(TurnId),
   presentation: Schema.optional(Schema.Literal("continuation")),
