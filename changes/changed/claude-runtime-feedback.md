@@ -1,1 +1,1 @@
-- Show Claude’s settings warnings, interrupted replies, background task outcomes and more precise account usage.
+- Show Claude background task durations and distinguish stopped work when a session resumes.
