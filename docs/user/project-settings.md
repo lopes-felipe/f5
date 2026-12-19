@@ -115,6 +115,12 @@ preset: in the New Workflow dialog, set up a Code Review and choose **Use as aut
 and PRs labelled `no-automerge` are never reviewed or merged automatically. **Review rounds before
 handing back** caps how many comment-only PR updates an agent answers before F5 asks you.
 
+With any mode other than **Off**, F5 also catches turns that stop mid-work, such as a final
+message of "Running the full checks:" or "Next: wire the UI." with nothing after it. F5's text
+generation model confirms the turn really stopped, then sends `continue` as an automation
+message. It never does this after a question, a proposed plan, a PR link or a workflow turn, and
+never more than twice in a row; after that the thread waits for you.
+
 **Submodules.** `none`, `shallow` (top-level modules only) or `recursive`. Modules are initialized
 with local file transport disabled and credential prompts suppressed; SSH still works for private
 modules. A failed initialization logs a warning and keeps the worktree.
