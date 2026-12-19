@@ -128,6 +128,37 @@ const ULTRATHINK_FRAME_CLASSES = {
 } as const;
 
 describe("getComposerProviderState", () => {
+  it("requires an explicit Persistent selection and steps stale requests down to Ultra", () => {
+    const dispatch = (available: boolean, requested?: string) =>
+      getComposerProviderState({
+        provider: PROVIDER,
+        model: MODEL,
+        models: [
+          {
+            slug: MODEL,
+            name: MODEL,
+            isCustom: false,
+            capabilities: {
+              source: "reported",
+              optionDescriptors: [
+                {
+                  ...selectDescriptor("reasoningEffort", [
+                    ...(available ? [{ id: "persistent", label: "Persistent" }] : []),
+                    { id: "ultra", label: "Ultra" },
+                    { id: "low", label: "Low", isDefault: true },
+                  ]),
+                  currentValue: available ? "persistent" : "low",
+                },
+              ],
+            },
+          },
+        ],
+        modelOptions: requested ? selections(["reasoningEffort", requested]) : undefined,
+      }).modelOptionsForDispatch?.find((entry) => entry.id === "reasoningEffort")?.value;
+    expect(dispatch(true)).not.toBe("persistent");
+    expect(dispatch(true, "persistent")).toBe("persistent");
+    expect(dispatch(false, "persistent")).toBe("ultra");
+  });
   it("returns descriptor defaults when no selections are provided", () => {
     const state = getComposerProviderState({
       provider: PROVIDER,

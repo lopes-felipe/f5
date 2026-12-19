@@ -411,7 +411,11 @@ export function antigravityEditTargetsInWorkspace(
   if (toolCall.kind !== "edit") return false;
   const raw = recordOf(toolCall.rawInput);
   const hasTargetField = TARGET_KEYS.some((key) => typeof raw?.[key] === "string");
-  const nativeEdit = toolCall.name === "edit_file";
+  const nativeEdit =
+    toolCall.name === "edit_file" ||
+    (typeof raw?.Path === "string" &&
+      typeof raw.Target === "string" &&
+      typeof raw.Replacement === "string");
   if (!nativeEdit && !EDIT_TOOL_TITLE.test(toolCall.title?.trim() ?? "") && !hasTargetField)
     return false;
   if (raw && COMMAND_KEYS.some((key) => raw[key] !== undefined)) return false;
@@ -419,16 +423,18 @@ export function antigravityEditTargetsInWorkspace(
   const targets = new Set<string>();
   // The 1.6.0 edit_file request carries Path, Target and Replacement. Path
   // alone does not identify an edit, but it must never escape containment.
-  if (raw && Object.hasOwn(raw, "Path")) {
-    if (typeof raw.Path !== "string") return false;
-    targets.add(raw.Path);
-  }
+  if (raw)
+    for (const key of ["Path", "path", "file_path", ...TARGET_KEYS]) {
+      if (!Object.hasOwn(raw, key)) continue;
+      const target = raw[key];
+      if (typeof target !== "string") return false;
+      targets.add(target);
+    }
   for (const location of toolCall.locations ?? []) targets.add(location.path);
   for (const entry of toolCall.content ?? []) {
     const fields = recordOf(entry);
     if (fields?.type === "diff" && typeof fields.path === "string") targets.add(fields.path);
   }
-  for (const key of TARGET_KEYS) if (typeof raw?.[key] === "string") targets.add(raw[key]);
   if (targets.size === 0) return false;
   const root = canonicalWorkspaceRoot(workspaceRoot);
   if (!root) return false;

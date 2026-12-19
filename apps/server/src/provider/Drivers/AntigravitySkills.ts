@@ -172,7 +172,12 @@ export async function discoverAntigravitySkills(input: {
     /^\d+\.\d+\.\d+$/.test(input.runtimeVersion) &&
     compareCliVersions(input.runtimeVersion, minimum) >= 0;
   const resolveConfigPath = (raw: string, base: string) =>
-    NodePath.resolve(base, supports("1.5.30") ? expandHomePath(raw, input.userHome) : raw);
+    NodePath.resolve(
+      base,
+      supports("1.5.30") && (process.platform === "win32" || !raw.startsWith("~\\"))
+        ? expandHomePath(raw, input.userHome)
+        : raw,
+    );
   const budget = { bytes: MAX_SCAN_BYTES, entries: MAX_SCAN_ENTRIES };
   // Charge configured paths before touching the filesystem, including missing paths.
   const chargeEntry = () => {
@@ -367,8 +372,7 @@ export async function discoverAntigravitySkills(input: {
         await addSkillFile(NodePath.join(directory, skillFile), scope);
       return;
     }
-    if (!scanChildren) {
-      if (!supports("1.5.21")) return;
+    if (supports("1.5.21")) {
       const versions = sorted
         .filter(
           (name) =>
@@ -376,15 +380,18 @@ export async function discoverAntigravitySkills(input: {
             /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[\w.-]+)?$/.test(name),
         )
         .toSorted((a, b) => (a === "stable" ? -1 : b === "stable" ? 1 : compareCliVersions(b, a)));
-      for (const version of versions) {
-        if (!chargeEntry()) return;
-        const file = NodePath.join(directory, version, "SKILL.md");
-        if (!(await allowed(file))) continue;
-        await addSkillFile(file, scope);
+      if (!scanChildren || (versions.length > 0 && versions.length === sorted.length)) {
+        for (const version of versions) {
+          if (!chargeEntry()) return;
+          const file = NodePath.join(directory, version, "SKILL.md");
+          if (!(await allowed(file)) || !(await statOrUndefined(file))?.isFile()) continue;
+          await addSkillFile(file, scope);
+          return;
+        }
         return;
       }
-      return;
     }
+    if (!scanChildren) return;
     const children = sorted
       .filter((entry) => matchesFilter(entry, filter))
       .map((entry) => ({ entry, key: skillPathSortKey(entry) }))

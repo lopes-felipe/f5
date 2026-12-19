@@ -1,1 +1,1 @@
-- Start managed MCP servers before the first turn on Codex 0.172.0 through 0.177.x.
+- Start managed MCP servers before the first turn on Codex 0.172.0 and later.
