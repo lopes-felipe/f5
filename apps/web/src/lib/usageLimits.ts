@@ -1,4 +1,4 @@
-import { PROVIDER_DISPLAY_NAMES, type UsageAccounts } from "@t3tools/contracts";
+import { PROVIDER_DISPLAY_NAMES, type UsageAccount, type UsageAccounts } from "@t3tools/contracts";
 import { quotaWindowsFromSection } from "@t3tools/shared/usageLimit";
 
 /** Local clock time; adds the date only when it is not today. */
@@ -49,6 +49,19 @@ export function formatUsageLimitActivityLabel(display: UsageLimitActivityDisplay
   return `${display.providerLabel} ${window}limit reached${reset}`;
 }
 
+export function codexSpendLines(account: UsageAccount) {
+  return account.sections.flatMap((section) =>
+    section.kind === "codex-limits"
+      ? (section.snapshot?.data.rateLimits ?? []).flatMap(({ spend }) => {
+          if (!spend) return [];
+          return [
+            `${spend.unit === "usd" ? "Monthly spend (USD)" : "Monthly credit"} · ${spend.used}${spend.limit === null ? " (uncapped)" : " / " + spend.limit}${spend.reached ? " · Limit reached" : ""}${spend.resetsAt ? " · resets " + formatUsageResumeTime(new Date(spend.resetsAt * 1000).toISOString()) : ""}`,
+          ];
+        })
+      : [],
+  );
+}
+
 const STALE_SNAPSHOT_MS = 15 * 60_000;
 
 /** Formats the cached snapshot only; callers must use refresh: "none". */
@@ -65,6 +78,7 @@ export function formatUsageLimits(accounts: UsageAccounts, nowMs = Date.now()): 
             )
             .map((window) => remaining(window.label, window.usedPercent)),
         );
+        windows.push(...codexSpendLines(account));
         const newest = account.sections
           .flatMap((section) => (section.snapshot ? [section.snapshot.fetchedAt] : []))
           .sort()

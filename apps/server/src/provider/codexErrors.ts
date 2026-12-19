@@ -1,3 +1,4 @@
+import { codexSpend, codexSpendOwners } from "../usage/codexSpend.ts";
 import type { RuntimeUsageLimit } from "@t3tools/contracts";
 import { resetDate } from "../usage/accountUsageJson.ts";
 import { usageLimitFromWindows, usageLimitMessage } from "./usageLimitMessages.ts";
@@ -14,7 +15,7 @@ export function isUnsupportedCodexModelError(reason: string): boolean {
 }
 
 export function formatCodexUnsupportedModelError(message: string, errorInfo?: unknown): string {
-  return errorInfo === "modelNotFound" || isUnsupportedCodexModelError(message)
+  return codexErrorInfoCode(errorInfo) === "modelNotFound" || isUnsupportedCodexModelError(message)
     ? `${message} ${UNSUPPORTED_MODEL_RECOVERY_HINT}`
     : message;
 }
@@ -32,9 +33,13 @@ export interface CodexLimitSnapshot {
     resetsAt?: number | null;
     windowDurationMins?: number | null;
   } | null;
-  /** Enterprise monthly credit allowance; an update replaces it whole and null clears it. */
+  spendControlReached?: boolean | null;
+  /** Sparse notifications leave this allowance unchanged. Explicit null removes it. */
   individualLimit?: {
-    remainingPercent: number;
+    unit?: string;
+    used?: string;
+    limit?: string;
+    remainingPercent?: number;
     resetsAt?: number | null;
   } | null;
 }
@@ -45,6 +50,7 @@ export function mergeCodexLimitSnapshot(
 ): CodexLimitSnapshot | undefined {
   return {
     ...previous,
+    ...(update.individualLimit !== undefined ? { spendControlReached: null } : {}),
     ...Object.fromEntries(Object.entries(update).filter(([, value]) => value !== undefined)),
     ...(update.primary ? { primary: { ...previous?.primary, ...update.primary } } : {}),
     ...(update.secondary ? { secondary: { ...previous?.secondary, ...update.secondary } } : {}),
@@ -56,16 +62,33 @@ export function formatCodexUsageError(
   snapshot: CodexLimitSnapshot | undefined,
   at: string,
   errorInfo?: unknown,
+  detected?: RuntimeUsageLimit | null,
 ): string {
-  const exhausted = (snapshot ? exhaustedCodexWindows(snapshot) : [])
+  const exhausted = (
+    detected === undefined
+      ? snapshot
+        ? exhaustedCodexWindows(snapshot)
+        : []
+      : detected?.resetsAt
+        ? detected.windows
+        : []
+  )
     .filter((window) => window.resetsAt !== null && Date.parse(window.resetsAt) > Date.parse(at))
     .sort((left, right) => Date.parse(right.resetsAt!) - Date.parse(left.resetsAt!))[0];
-  if (errorInfo === "modelNotFound") return formatCodexUnsupportedModelError(message, errorInfo);
-  if (errorInfo === "policyCapacityUnavailable" || errorInfo === "flexUnavailable")
+  const code = codexErrorInfoCode(errorInfo);
+  if (code === "apiKeySpendLimitExceeded") return message + " The API key spend limit was reached.";
+  if (code === "projectSpendLimitExceeded")
+    return message + " The project spend limit was reached.";
+  if (code === "organizationSpendLimitExceeded")
+    return message + " The organization spend limit was reached.";
+  if (code === "gatewaySpendLimitExceeded")
+    return message + " The gateway spend limit was reached.";
+  if (code === "modelNotFound") return formatCodexUnsupportedModelError(message, errorInfo);
+  if (code === "policyCapacityUnavailable" || code === "flexUnavailable")
     return message + " Capacity temporarily unavailable. Retry shortly.";
-  if (errorInfo === "tooManyDenials")
+  if (code === "tooManyDenials")
     return message + " The automatic approval review denial limit was reached.";
-  if (errorInfo !== "usageLimitReached" && errorInfo !== "usageLimitExceeded") return message;
+  if (code !== "usageLimitReached" && code !== "usageLimitExceeded") return message;
   const label = exhausted?.label ?? undefined;
   const reset = exhausted?.resetsAt ? Date.parse(exhausted.resetsAt) / 1000 : undefined;
   let result = usageLimitMessage("Codex", label, reset);
@@ -76,9 +99,14 @@ export function formatCodexUsageError(
   return `${message} ${result}`;
 }
 
-export function exhaustedCodexWindows(snapshot: CodexLimitSnapshot): RuntimeUsageLimit["windows"] {
+export function exhaustedCodexWindows(
+  snapshot: CodexLimitSnapshot,
+  ownsSpend = true,
+): RuntimeUsageLimit["windows"] {
   // The credit allowance is account-wide; Spark repeats it, so only the main bucket owns it.
-  const individual = (snapshot.limitId ?? "codex") === "codex" ? snapshot.individualLimit : null;
+  const spend = codexSpend(snapshot.individualLimit, snapshot.spendControlReached);
+  const individual =
+    !spend && (snapshot.limitId ?? "codex") === "codex" ? snapshot.individualLimit : null;
   const monthly =
     individual &&
     typeof individual.remainingPercent === "number" &&
@@ -114,6 +142,15 @@ export function exhaustedCodexWindows(snapshot: CodexLimitSnapshot): RuntimeUsag
       },
     ];
   });
+  if (ownsSpend && spend?.reached)
+    return [
+      ...rolling,
+      {
+        id: `${snapshot.limitId ?? "codex"}:spend`,
+        label: spend.unit === "credit" ? "monthly credit" : "monthly spend",
+        resetsAt: resetDate(spend.resetsAt, "s"),
+      },
+    ];
   return [...rolling, ...monthly];
 }
 
@@ -213,7 +250,8 @@ export function detectCodexUsageLimit(input: {
   message: string;
   errorInfo?: unknown;
   snapshots?: ReadonlyArray<
-    CodexLimitSnapshot | { snapshot: CodexLimitSnapshot; observedAt: string }
+    | CodexLimitSnapshot
+    | { snapshot: CodexLimitSnapshot; observedAt: string; spendObservedAt?: string }
   >;
   at: string;
   deferMessageReset?: boolean;
@@ -222,13 +260,33 @@ export function detectCodexUsageLimit(input: {
 }): RuntimeUsageLimit | null {
   if (/\b(?:warning|retrying|will retry|authentication|unauthorized)\b/i.test(input.message))
     return null;
+  const info = codexErrorInfoCode(input.errorInfo);
+  if (
+    info &&
+    [
+      "apiKeySpendLimitExceeded",
+      "projectSpendLimitExceeded",
+      "organizationSpendLimitExceeded",
+      "gatewaySpendLimitExceeded",
+    ].includes(info)
+  )
+    return null;
   const freshSnapshots = (input.snapshots ?? [])
     .filter(
       (entry) =>
         !("snapshot" in entry) ||
         Date.parse(entry.observedAt) >= Date.parse(input.snapshotNotBefore ?? input.at),
     )
-    .map((entry) => ("snapshot" in entry ? entry.snapshot : entry));
+    .map((entry) => {
+      if (!("snapshot" in entry)) return entry;
+      if (
+        entry.spendObservedAt &&
+        Date.parse(entry.spendObservedAt) < Date.parse(input.snapshotNotBefore ?? input.at) &&
+        codexSpend(entry.snapshot.individualLimit, entry.snapshot.spendControlReached)
+      )
+        return { ...entry.snapshot, individualLimit: null, spendControlReached: null };
+      return entry.snapshot;
+    });
   if (
     freshSnapshots.some((entry) =>
       /credits_depleted|usage_limit_reached/.test(entry.rateLimitReachedType ?? ""),
@@ -247,7 +305,15 @@ export function detectCodexUsageLimit(input: {
     !/\b(?:hit|reached) your usage limit\b|\busage limit reached\b/i.test(input.message)
   )
     return null;
-  const windows = freshSnapshots.flatMap(exhaustedCodexWindows);
+  const owners = codexSpendOwners(
+    freshSnapshots.map((snapshot) => ({
+      id: snapshot.limitId ?? "codex",
+      spend: codexSpend(snapshot.individualLimit, snapshot.spendControlReached),
+    })),
+  );
+  const windows = freshSnapshots.flatMap((snapshot, index) =>
+    exhaustedCodexWindows(snapshot, owners.has(index)),
+  );
   const result = usageLimitFromWindows(windows, typed ? "typed" : "message");
   if (result.resetsAt) return result;
   const parsed = input.deferMessageReset ? null : parseCodexTryAgainAt(input.message, input.at);

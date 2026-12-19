@@ -1305,7 +1305,7 @@ export const makeCodexAdapter = (options?: CodexAdapterLiveOptions) =>
     >();
     const limitsByThread = new Map<
       string,
-      Map<string, { snapshot: CodexLimitSnapshot; observedAt: string }>
+      Map<string, { snapshot: CodexLimitSnapshot; observedAt: string; spendObservedAt: string }>
     >();
 
     yield* Effect.acquireRelease(
@@ -1626,7 +1626,15 @@ export const makeCodexAdapter = (options?: CodexAdapterLiveOptions) =>
                     snapshot as CodexLimitSnapshot,
                   );
                   if (merged)
-                    buckets.set(limitKey, { snapshot: merged, observedAt: event.createdAt });
+                    buckets.set(limitKey, {
+                      snapshot: merged,
+                      observedAt: event.createdAt,
+                      spendObservedAt:
+                        snapshot.individualLimit !== undefined ||
+                        snapshot.spendControlReached !== undefined
+                          ? event.createdAt
+                          : (buckets.get(limitKey)?.spendObservedAt ?? event.createdAt),
+                    });
                   limitsByThread.set(key, buckets);
                 }
               }

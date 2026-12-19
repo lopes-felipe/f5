@@ -16,6 +16,59 @@ import {
 } from "./codexErrors.ts";
 
 describe("provider usage-limit messages", () => {
+  it("retains spend on sparse updates and preserves distinct monthly limits", () => {
+    const snapshot = {
+      individualLimit: { used: "3", limit: "4", unit: "usd", remainingPercent: 100 },
+      spendControlReached: true,
+    };
+    const limits = detectCodexUsageLimit({
+      message: "usage limit reached",
+      errorInfo: "usageLimitReached",
+      at: "2026-09-28T00:00:00Z",
+      snapshots: [
+        {
+          ...snapshot,
+          individualLimit: { ...snapshot.individualLimit, used: "2" },
+          limitId: "spark",
+        },
+        { ...snapshot, limitId: "codex" },
+        { limitId: "team", individualLimit: { used: "0", limit: "0" } },
+      ],
+    });
+    expect(limits?.windows).toEqual([
+      { id: "codex:spend", label: "monthly spend", resetsAt: null },
+      { id: "team:spend", label: "monthly credit", resetsAt: null },
+    ]);
+    expect(mergeCodexLimitSnapshot(snapshot, { primary: { usedPercent: 1 } })).toMatchObject(
+      snapshot,
+    );
+    expect(mergeCodexLimitSnapshot(snapshot, { individualLimit: null })).toMatchObject({
+      individualLimit: null,
+      spendControlReached: null,
+    });
+  });
+  it.each(["apiKey", "project", "organization", "gateway"])(
+    "recognizes tagged and literal %s spend errors",
+    (scope) => {
+      const code = scope + "SpendLimitExceeded";
+      expect(
+        detectCodexUsageLimit({
+          message: "usage limit reached",
+          errorInfo: { [code]: {} },
+          at: "2026-10-01T00:00:00Z",
+        }),
+      ).toBeNull();
+      for (const info of [code, { [code]: {} }])
+        expect(formatCodexUsageError("blocked", undefined, "2026-10-01T00:00:00Z", info)).toContain(
+          "spend limit was reached",
+        );
+    },
+  );
+  it("shows recovery for tagged model errors", () => {
+    expect(
+      formatCodexUsageError("blocked", undefined, "2026-10-01T00:00:00Z", { modelNotFound: {} }),
+    ).toContain("Choose another model");
+  });
   it("retains Claude plan limits through OpenCode and ignores unrelated reset text", () => {
     expect(
       openCodeClaudeUsageLimit(
@@ -382,47 +435,77 @@ it("leaves a Spark copy of the monthly credit allowance to the main bucket", () 
   ).toEqual([]);
 });
 
-it("resolves an unknown Codex reset from an exhausted monthly credit limit", () => {
-  const limit = usageLimitFromWindows([
-    { id: "codex:individual", label: "monthly credit", resetsAt: null },
-  ]);
-  const resetsAt = Date.parse("2026-11-01T00:00:00Z") / 1000;
-  const account: UsageAccount = {
-    key: "codex:test",
-    provider: "codex",
-    providerInstanceId: null,
-    displayName: "Codex",
-    enabled: true,
-    refreshState: "idle",
-    sections: [
-      {
-        kind: "codex-limits",
-        outcome: "available",
-        lastAttemptAt: "2026-10-01T00:00:01Z",
-        errorCode: null,
-        snapshot: {
-          fetchedAt: "2026-10-01T00:00:01Z",
-          data: {
-            rateLimits: [
-              {
-                id: "codex",
-                name: null,
-                planType: "enterprise_cbp_usage_based",
-                primary: null,
-                secondary: null,
-                individual: { usedPercent: 100, windowDurationMins: null, resetsAt },
-                credits: null,
-              },
-            ],
+it.each(["individual", "spend"])(
+  "resolves an unknown Codex reset from an exhausted %s credit limit",
+  (kind) => {
+    const limit = usageLimitFromWindows([
+      { id: `codex:${kind}`, label: "monthly credit", resetsAt: null },
+    ]);
+    const resetsAt = Date.parse("2026-11-01T00:00:00Z") / 1000;
+    const account: UsageAccount = {
+      key: "codex:test",
+      provider: "codex",
+      providerInstanceId: null,
+      displayName: "Codex",
+      enabled: true,
+      refreshState: "idle",
+      sections: [
+        {
+          kind: "codex-limits",
+          outcome: "available",
+          lastAttemptAt: "2026-10-01T00:00:01Z",
+          errorCode: null,
+          snapshot: {
+            fetchedAt: "2026-10-01T00:00:01Z",
+            data: {
+              rateLimits: [
+                {
+                  id: "codex",
+                  name: null,
+                  planType: "enterprise_cbp_usage_based",
+                  primary: null,
+                  secondary: null,
+                  ...(kind === "spend"
+                    ? {
+                        spend: {
+                          unit: "credit" as const,
+                          used: "1",
+                          limit: "1",
+                          resetsAt,
+                          reached: true,
+                        },
+                      }
+                    : { individual: { usedPercent: 100, windowDurationMins: null, resetsAt } }),
+                  credits: null,
+                },
+              ],
+            },
           },
         },
-      },
-    ],
-  };
-  expect(resolveAccountUsageLimit(limit, account, "2026-10-01T00:00:00Z").windows).toEqual([
-    { id: "codex:individual", label: "monthly credit", resetsAt: "2026-11-01T00:00:00.000Z" },
-  ]);
-});
+      ],
+    };
+    if (kind === "spend") {
+      const stopped = detectCodexUsageLimit({
+        message: "usage limit reached",
+        at: "2026-10-01T00:00:00Z",
+        snapshots: [
+          {
+            limitId: "spark",
+            individualLimit: { unit: "credit", used: "1", limit: "1" },
+            spendControlReached: true,
+          },
+        ],
+      });
+      expect(stopped?.windows[0]?.id).toBe("spark:spend");
+      const resolved = resolveAccountUsageLimit(stopped!, account, "2026-10-01T00:00:00Z");
+      expect(resolved.windows.map((w) => w.id)).toEqual(["codex:spend"]);
+      expect(resolved.resetsAt).toBe("2026-11-01T00:00:00.000Z");
+    }
+    expect(resolveAccountUsageLimit(limit, account, "2026-10-01T00:00:00Z").windows).toEqual([
+      { id: `codex:${kind}`, label: "monthly credit", resetsAt: "2026-11-01T00:00:00.000Z" },
+    ]);
+  },
+);
 
 it("requires a successful fresh account section before resolving unknown resets", () => {
   const limit = usageLimitFromWindows([{ id: "five_hour", label: "5-hour", resetsAt: null }]);

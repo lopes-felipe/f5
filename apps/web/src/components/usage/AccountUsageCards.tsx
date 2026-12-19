@@ -1,3 +1,4 @@
+import { codexSpendLines, formatUsageResumeTime } from "../../lib/usageLimits";
 import type {
   AccountUsageErrorCode,
   AccountUsageSection,
@@ -258,6 +259,28 @@ function CodexLimits(props: {
               </Badge>
             ) : null}
           </div>
+          {limit.spend &&
+            (() => {
+              const { used, limit: cap, unit, reached } = limit.spend;
+              const ratio = cap === null ? 0 : Number(used) / Number(cap);
+              const tone =
+                reached || ratio >= 0.85
+                  ? "text-destructive-foreground"
+                  : ratio >= 0.7
+                    ? "text-warning-foreground"
+                    : "text-muted-foreground";
+              return (
+                <p className={`text-xs tabular-nums ${tone}`}>
+                  {unit === "usd" ? "Monthly spend (USD)" : "Monthly credit"} · {used}
+                  {cap === null ? " (uncapped)" : ` / ${cap}`}
+                  {reached ? " · Limit reached" : ""}
+                  {limit.spend.resetsAt
+                    ? " · resets " +
+                      formatUsageResumeTime(new Date(limit.spend.resetsAt * 1000).toISOString())
+                    : ""}
+                </p>
+              );
+            })()}
           {(["primary", "secondary", "individual"] as const).map((slot) => {
             const window = windows.get(`${limit.id}:${slot}`);
             if (!window) return null;
@@ -564,6 +587,8 @@ export function accountStatusText(account: UsageAccount): string | null {
   const claude = account.sections.find((section) => section.kind === "claude-usage");
   if (claude?.kind === "claude-usage" && claude.snapshot && !claude.snapshot.data.limitsAvailable)
     return "Plan limits aren't reported for this Claude session.";
+  const spend = codexSpendLines(account);
+  if (spend.length) return spend.join(", ");
   return account.sections.some((section) => section.snapshot)
     ? "No quota windows reported."
     : "No successful snapshot yet.";

@@ -1904,6 +1904,45 @@ describe("limits", () => {
     } as UsageAccounts[number];
   };
 
+  it.each([
+    [null, "Monthly spend (USD) · 8.50 (uncapped)"],
+    ["10", "Monthly spend (USD) · 8.50 / 10"],
+  ] as const)(
+    "shows Codex decimal spend with cap %s separately from quota",
+    async (limit, label) => {
+      const account = codexAccountWith([
+        {
+          ...codex.rateLimits[0]!,
+          spend: {
+            unit: "usd",
+            used: "8.50",
+            limit,
+            resetsAt: null,
+            reached: false,
+          },
+        },
+      ]);
+      const queryClient = new QueryClient();
+      const screen = await render(
+        <QueryClientProvider client={queryClient}>
+          <UsageDashboardView
+            summary={summary()}
+            accounts={[account]}
+            range="7d"
+            onRangeChange={() => {}}
+            fetching={false}
+          />
+        </QueryClientProvider>,
+      );
+      try {
+        await expect.element(page.getByText(label, { exact: true })).toBeVisible();
+      } finally {
+        await screen.unmount();
+        queryClient.clear();
+      }
+    },
+  );
+
   it("names the tightest Codex window across groups and offers the reset there", async () => {
     // The shared fixture's resets are in the past; this test needs live windows.
     const future = Math.floor(Date.now() / 1000) + 3_600;
