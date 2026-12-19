@@ -55,9 +55,11 @@ export function getComposerProviderState(input: ComposerProviderStateInput): Com
     selections: withComposerModelDefaults(caps, modelOptions),
   });
   const descriptors =
-    !findEffortSelectDescriptor(reportedDescriptors) &&
     provider === "codex" &&
-    resolveModelCapabilities("codex", model).source === "built-in"
+    ((caps.source === "reported" &&
+      reportedDescriptors.some((entry) => entry.id === "reasoningEffort")) ||
+      (!findEffortSelectDescriptor(reportedDescriptors) &&
+        resolveModelCapabilities("codex", model).source === "built-in"))
       ? getComposerEffortDescriptors(input)
       : reportedDescriptors;
   const primarySelectDescriptor = descriptors.find(

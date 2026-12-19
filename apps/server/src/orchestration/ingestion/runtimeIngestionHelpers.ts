@@ -789,6 +789,12 @@ export function commandExecutionStatusFromLifecycleEvent(
     { type: "item.started" | "item.updated" | "item.completed" }
   >,
 ): OrchestrationCommandExecutionStatus {
+  if (
+    event.type === "item.completed" &&
+    event.provider === "claudeAgent" &&
+    asRecord(event.payload.data)?.skippedAfterQuestion === true
+  )
+    return "interrupted";
   const exitCode = extractCommandExecutionExitCode(event);
   const hasNonZeroExitCode = exitCode !== null && exitCode !== 0;
   if (event.type === "item.started") {
@@ -2347,8 +2353,10 @@ export function runtimeEventToActivities(
               : {}),
             ...(event.payload.reason ? { reason: event.payload.reason } : {}),
             ...(event.payload.taskType ? { taskType: event.payload.taskType } : {}),
-            ...(event.payload.outputFile ? { outputFile: event.payload.outputFile } : {}),
-            ...(event.payload.summary ? { detail: truncateDetail(event.payload.summary) } : {}),
+            ...(event.payload.summary &&
+            event.payload.summary !== "Stopped (previous session ended)"
+              ? { detail: truncateDetail(event.payload.summary) }
+              : {}),
             ...(event.payload.usage !== undefined ? { usage: event.payload.usage } : {}),
           },
           turnId: toTurnId(event.turnId) ?? null,

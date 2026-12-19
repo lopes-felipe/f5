@@ -453,6 +453,9 @@ export {
   buildClaudeQueryEnv,
 };
 
+const CLAUDE_SKIPPED_AFTER_QUESTION =
+  "[Tool call skipped: the turn paused before this call ran. Nothing refused it and it had no effects; re-run it if still needed.]";
+
 export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
   return Effect.gen(function* () {
     const processPriority = yield* readAgentProcessPolicy;
@@ -3308,14 +3311,13 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               context.turnState.assistantStreamMessageId &&
             toolResult.isError &&
             readClaudeToolNonExecutionKind(message, tool.itemId) === "cancelled" &&
-            toolResult.text ===
-              "[Tool call skipped: the turn paused before this call ran. Nothing refused it and it had no effects; re-run it if still needed.]";
+            toolResult.text === CLAUDE_SKIPPED_AFTER_QUESTION;
           const itemStatus =
             completion.semanticSuccess || skippedAfterQuestion ? "completed" : "failed";
           const title = skippedAfterQuestion ? "Skipped: question answered" : tool.title;
           // Never synthesize a patch or successful task mutation for a skipped call.
           const toolData = skippedAfterQuestion
-            ? { toolName: tool.toolName }
+            ? { toolName: tool.toolName, skippedAfterQuestion: true }
             : buildToolLifecycleData({
                 toolName: tool.toolName,
                 toolInput: tool.input,
@@ -4408,14 +4410,20 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                   taskId: RuntimeTaskId.makeUnsafe(message.task_id),
                   ...nativeTaskRunReference(context, message.task_id, message),
                   status: taskStatus,
-                  ...(message.duration_ms !== undefined ? { durationMs: message.duration_ms } : {}),
-                  ...(message.task_type ? { taskType: message.task_type } : {}),
-                  ...(message.reason ? { reason: message.reason } : {}),
-                  ...(message.output_file ? { outputFile: message.output_file } : {}),
-                  ...(message.reason === "unfinished_at_resume"
-                    ? { summary: "Stopped (previous session ended)" }
-                    : message.summary
-                      ? { summary: message.summary }
+                  ...(typeof message.duration_ms === "number" &&
+                  Number.isFinite(message.duration_ms) &&
+                  message.duration_ms >= 0
+                    ? { durationMs: Math.round(message.duration_ms) }
+                    : {}),
+                  ...(message.task_type?.trim() ? { taskType: message.task_type.trim() } : {}),
+                  ...(message.reason?.trim() ? { reason: message.reason.trim() } : {}),
+                  ...(message.output_file?.trim()
+                    ? { outputFile: message.output_file.trim() }
+                    : {}),
+                  ...(message.summary?.trim()
+                    ? { summary: message.summary.trim() }
+                    : message.reason === "unfinished_at_resume"
+                      ? { summary: "Stopped (previous session ended)" }
                       : {}),
                   ...(message.usage ? { usage: message.usage } : {}),
                 },
@@ -4540,7 +4548,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               ...(message.task_id
                 ? { summary: `task:${message.task_id}` }
                 : message.description?.trim()
-                  ? { summary: message.description }
+                  ? { summary: message.description.trim() }
                   : {}),
             },
           });
@@ -4695,8 +4703,10 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           context.turnState
         ) {
           yield* backfillAssistantTextBlocksFromSnapshot(context, message);
-          context.lastAssistantUuid = message.uuid;
-          context.resumeLatest = false;
+          yield* emitRuntimeWarning(
+            context,
+            "Claude's reply was interrupted. Partial text was retained.",
+          );
           return;
         }
         // If the current turn was interrupted, drop any buffered SDK output
@@ -6264,6 +6274,71 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                 } satisfies PermissionResult;
               }
 
+              // Records a denial the agent is told about without opening an approval card.
+              const declineWithReceipt = (denial: string, detail: string, method: string) =>
+                Effect.gen(function* () {
+                  const requestId = ApprovalRequestId.makeUnsafe(yield* Random.nextUUIDv4);
+                  const requestType = classifyRequestType(toolName);
+                  const stamp = yield* makeEventStamp(context);
+                  yield* offerRuntimeEvent({
+                    type: "request.opened",
+                    ...stamp,
+                    eventId: stamp.eventId,
+                    provider: PROVIDER,
+                    createdAt: stamp.createdAt,
+                    threadId: context.session.threadId,
+                    ...(context.turnState
+                      ? { turnId: asCanonicalTurnId(context.turnState.turnId) }
+                      : {}),
+                    requestId: asRuntimeRequestId(requestId),
+                    payload: {
+                      requestType,
+                      detail,
+                      args: { toolName, input: toolInput },
+                      // Denied with a message the model sees; nothing is pending.
+                      autoDeclined: true,
+                    },
+                    providerRefs: nativeProviderRefs(context, {
+                      providerItemId: callbackOptions.toolUseID,
+                    }),
+                    raw: {
+                      source: "claude.sdk.permission",
+                      method,
+                      payload: { toolName, input: toolInput },
+                    },
+                  });
+                  const resolvedStamp = yield* makeEventStamp(context);
+                  yield* offerRuntimeEvent({
+                    type: "request.resolved",
+                    ...resolvedStamp,
+                    eventId: resolvedStamp.eventId,
+                    provider: PROVIDER,
+                    createdAt: resolvedStamp.createdAt,
+                    threadId: context.session.threadId,
+                    ...(context.turnState
+                      ? { turnId: asCanonicalTurnId(context.turnState.turnId) }
+                      : {}),
+                    requestId: asRuntimeRequestId(requestId),
+                    payload: { requestType, decision: "decline" },
+                    providerRefs: nativeProviderRefs(context, {
+                      providerItemId: callbackOptions.toolUseID,
+                    }),
+                  });
+                  return { behavior: "deny", message: denial } satisfies PermissionResult;
+                });
+
+              const endpointSafeRefusal = endpointSafeRefusals.get(callbackOptions.toolUseID);
+              if (endpointSafeRefusal !== undefined) {
+                // The mandatory hook refused this command and is waiting on this receipt: asking the
+                // user to approve a command that is denied anyway would only stall the turn.
+                endpointSafeRefusals.delete(callbackOptions.toolUseID);
+                return yield* declineWithReceipt(
+                  endpointSafeRefusal,
+                  `${summarizeToolRequest(toolName, toolInput)} (Endpoint-safe commands refused it)`,
+                  "canUseTool/endpoint-safe-denial",
+                );
+              }
+
               const unchecked = callbackOptions.autoModeUnchecked === true;
               const singleUse = unchecked || callbackOptions.suppressAlwaysAllowRule === true;
               const approvalTurn = context.turnState;
@@ -6472,71 +6547,6 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                 } satisfies PermissionResult;
               }
 
-              // Records a denial the agent is told about without opening an approval card.
-              const declineWithReceipt = (denial: string, detail: string, method: string) =>
-                Effect.gen(function* () {
-                  const requestId = ApprovalRequestId.makeUnsafe(yield* Random.nextUUIDv4);
-                  const requestType = classifyRequestType(toolName);
-                  const stamp = yield* makeEventStamp(context);
-                  yield* offerRuntimeEvent({
-                    type: "request.opened",
-                    ...stamp,
-                    eventId: stamp.eventId,
-                    provider: PROVIDER,
-                    createdAt: stamp.createdAt,
-                    threadId: context.session.threadId,
-                    ...(context.turnState
-                      ? { turnId: asCanonicalTurnId(context.turnState.turnId) }
-                      : {}),
-                    requestId: asRuntimeRequestId(requestId),
-                    payload: {
-                      requestType,
-                      detail,
-                      args: { toolName, input: toolInput },
-                      // Denied with a message the model sees; nothing is pending.
-                      autoDeclined: true,
-                    },
-                    providerRefs: nativeProviderRefs(context, {
-                      providerItemId: callbackOptions.toolUseID,
-                    }),
-                    raw: {
-                      source: "claude.sdk.permission",
-                      method,
-                      payload: { toolName, input: toolInput },
-                    },
-                  });
-                  const resolvedStamp = yield* makeEventStamp(context);
-                  yield* offerRuntimeEvent({
-                    type: "request.resolved",
-                    ...resolvedStamp,
-                    eventId: resolvedStamp.eventId,
-                    provider: PROVIDER,
-                    createdAt: resolvedStamp.createdAt,
-                    threadId: context.session.threadId,
-                    ...(context.turnState
-                      ? { turnId: asCanonicalTurnId(context.turnState.turnId) }
-                      : {}),
-                    requestId: asRuntimeRequestId(requestId),
-                    payload: { requestType, decision: "decline" },
-                    providerRefs: nativeProviderRefs(context, {
-                      providerItemId: callbackOptions.toolUseID,
-                    }),
-                  });
-                  return { behavior: "deny", message: denial } satisfies PermissionResult;
-                });
-
-              const endpointSafeRefusal = endpointSafeRefusals.get(callbackOptions.toolUseID);
-              if (endpointSafeRefusal !== undefined) {
-                // The mandatory hook refused this command and is waiting on this receipt: asking the
-                // user to approve a command that is denied anyway would only stall the turn.
-                endpointSafeRefusals.delete(callbackOptions.toolUseID);
-                return yield* declineWithReceipt(
-                  endpointSafeRefusal,
-                  `${summarizeToolRequest(toolName, toolInput)} (Endpoint-safe commands refused it)`,
-                  "canUseTool/endpoint-safe-denial",
-                );
-              }
-
               if (input.workflowExecutionProfile) {
                 // The same policy the mandatory hook applies to shell and MCP tools; a shell
                 // command F5's read-only classifier accepts runs, like on the other providers.
@@ -6701,7 +6711,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               });
               if (callbackOptions.signal.aborted) onAbort();
 
-              const decision = effectiveClaudeApprovalDecision(
+              const requestedDecision = effectiveClaudeApprovalDecision(
                 yield* Deferred.await(decisionDeferred).pipe(
                   Effect.ensuring(
                     Effect.sync(() => callbackOptions.signal.removeEventListener("abort", onAbort)),
@@ -6709,6 +6719,14 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                 ),
                 pendingApproval.presentation,
               );
+              const decision =
+                unchecked &&
+                (context.turnState !== approvalTurn ||
+                  approvalTurn?.interruptRequested ||
+                  callbackOptions.signal.aborted ||
+                  context.stopped)
+                  ? "cancel"
+                  : requestedDecision;
               pendingApprovals.delete(requestId);
 
               // Skip duplicate `request.resolved` when the interrupt path

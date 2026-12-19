@@ -95,6 +95,20 @@ describe("effort stepping", () => {
       { id: "high", label: "High" },
     ],
   };
+  it("does not wrap down from Low to Persistent", () => {
+    expect(
+      stepEffortOptions(
+        [
+          {
+            ...effort,
+            currentValue: "low",
+            options: [...effort.options, { id: "persistent", label: "Persistent" }],
+          },
+        ],
+        -1,
+      ),
+    ).toEqual([{ id: "reasoningEffort", value: "max" }]);
+  });
   it("steps by effort rank, wraps and preserves unrelated traits", () => {
     const other: ProviderOptionDescriptor = {
       id: "fastMode",

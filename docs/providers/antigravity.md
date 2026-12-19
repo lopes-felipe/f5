@@ -213,10 +213,14 @@ reviewed build in a temporary profile. It runs both sandboxed and policy-only ch
 and adds a saved `command(npm)` grant after resume. F5 must refuse the next prompt
 before sending it. Use this runner for the pending candidate.
 
-The opt-in live test runs steps 2 to 5 against a signed-in instance, launched with `--sandbox`
-as production does. It admits the version it launches even though that version isn't on the
-list yet, and prints the row for step 6. Run it from a normal Terminal, not from an agent shell:
-macOS doesn't let Antigravity's sandbox start inside another sandbox. It spends account quota.
+The bundled 1.5.13 and the managed 1.6.0 candidate are both outside certification.
+Only existing certified installations from 1.5.15 through 1.5.25 can run these stages.
+F5 requires strict JSON in workspace settings, including Gemini settings. Comments or
+unknown permission keys cause a refusal. Restarting a session rewrites its managed settings.
+
+The live test accepts only the exact expected 1.6.0 build, or 1.5.32 if explicitly selected.
+Run the candidate runner in Terminal outside F5 for both sandbox and policy enforcement.
+macOS prevents a nested sandbox. It spends account quota.
 `F5_ANTIGRAVITY_LIVE_INSTANCE` is required: set it to the id of a signed-in instance you can spare,
 because the test adds an MCP server to that instance's config for the run and removes it at the
 end, even after a timeout. The test launches with the flags production uses, but it doesn't

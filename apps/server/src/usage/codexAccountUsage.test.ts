@@ -15,6 +15,7 @@ describe("Codex account usage", () => {
     "separates %s spend from quota percentages",
     (limit, spendControlReached, cap, reached) => {
       const snapshot = {
+        normalModelSlug: "gpt-6.1-sol",
         individualLimit: {
           limit,
           used: "12.340",
@@ -27,6 +28,7 @@ describe("Codex account usage", () => {
       const limits = normalizeRateLimits({
         rateLimitsByLimitId: { spark: snapshot, codex: snapshot },
       });
+      expect(limits[1]?.normalModelSlug).toBe("gpt-6.1-sol");
       expect(limits[0]?.spend).toBeUndefined();
       expect(limits[1]?.spend).toEqual({
         unit: "usd",
@@ -41,7 +43,12 @@ describe("Codex account usage", () => {
   it("treats an unavailable usage read as a failed section, not an empty snapshot", async () => {
     const client = {
       readAccountTokenUsage: async () => ({}),
-      readAccountRateLimits: async () => ({ usageUnavailable: true }),
+      readAccountRateLimits: async () => {
+        throw Object.assign(new Error("Usage unavailable"), {
+          code: -32600,
+          data: { reason: "usageUnavailable" },
+        });
+      },
     } as unknown as CodexControlClient;
     const [, limits] = await Effect.runPromise(readCodexAccountSections(client));
     expect(limits).toMatchObject({ outcome: "unavailable", snapshot: null });
@@ -49,7 +56,7 @@ describe("Codex account usage", () => {
   it("defaults to credits on a standalone custom bucket", () => {
     expect(
       normalizeRateLimits({
-        rateLimits: { limitId: "custom", individualLimit: { limit: "100", used: "1" } },
+        rateLimits: { limitId: "custom", individualLimit: { unit: null, limit: "100", used: "1" } },
       })[0]?.spend?.unit,
     ).toBe("credit");
   });

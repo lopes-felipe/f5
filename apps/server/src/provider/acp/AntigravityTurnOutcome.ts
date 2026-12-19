@@ -259,7 +259,19 @@ export function parseAntigravityQuotaNotice(
 ): AntigravityTurnFailure | undefined {
   const line = trailingNoticeLine(text);
   const warning = line && /^⚠️?[^\S\n]*([^\r\n]+)$/.exec(line.trim())?.[1];
-  const failure = warning ? quotaFailure(warning) : undefined;
+  const exactWarning =
+    warning &&
+    /^(?:prepaid (?:credit )?balance (?:is )?(?:exhausted|depleted|insufficient|too low)|(?:5[- ]hour (?:usage limit|quota)|third[- ]party (?:model )?quota) (?:is )?(?:exhausted|reached|exceeded))\.?(?: Resets in [\dhms.]+)?$/i.test(
+      warning,
+    );
+  const failure = exactWarning ? quotaFailure(warning) : undefined;
+  if (
+    !failure &&
+    !/^Individual quota reached\.(?: Please upgrade your subscription to increase your limits\.)? Resets in /i.test(
+      warning ?? "",
+    )
+  )
+    return undefined;
   if (failure?.class === "provider_error") return { ...failure, evidence: "message" };
   const match = line === undefined ? null : QUOTA_NOTICE.exec(line);
   const duration = match?.[2];
@@ -318,11 +330,15 @@ function turnFailure(
   const bytes = payload ?? new Uint8Array();
   const text = new TextDecoder().decode(bytes);
   const apiError = apiErrorFrom(text, bytes);
-  const classified = quotaFailure(apiError?.message ?? text);
-  if (classified)
-    return classified.class === "usage_limit"
-      ? makeProviderFailure({ ...classified, resetAt: resetAtFrom(text, now) ?? null })
-      : classified;
+  const classified =
+    (apiError && quotaFailure(apiError.message)) ??
+    (unrecognizedErrors ? quotaFailure(text) : undefined);
+  if (classified) {
+    const failure = apiError ? { ...classified, message: apiError.message.trim() } : classified;
+    return failure.class === "usage_limit"
+      ? makeProviderFailure({ ...failure, resetAt: resetAtFrom(text, now) ?? null })
+      : failure;
+  }
   if (stopReason === "refusal" || QUOTA_EXHAUSTED.test(text)) {
     return makeProviderFailure({
       class: "usage_limit",

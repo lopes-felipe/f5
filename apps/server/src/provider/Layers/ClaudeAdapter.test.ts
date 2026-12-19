@@ -8054,7 +8054,10 @@ describe("ClaudeAdapterLive", () => {
             session_id: BACKGROUND_SESSION_ID,
             uuid: "terminal",
             is_error: state === "failed",
-            errors: [state === "failed" ? "API connection failed" : "Error: Request was aborted."],
+            errors:
+              state === "failed"
+                ? ["[auto_mode_unchecked] no verdict", "API connection failed"]
+                : ["Error: Request was aborted."],
             ...(state === "failed"
               ? {
                   terminal_reason: "api_error",
@@ -8126,8 +8129,8 @@ describe("ClaudeAdapterLive", () => {
           subtype: "task_notification",
           task_id: "old",
           task_type: "local_bash",
-          duration_ms: 4200,
-          output_file: "task.txt",
+          duration_ms: 4200.3,
+          output_file: " task.txt ",
           reason: "unfinished_at_resume",
           status: "failed",
           uuid: crypto.randomUUID(),
@@ -15423,7 +15426,10 @@ describe("ClaudeAdapterLive", () => {
         if (id === "skipped") {
           assert.equal(event.value.payload.title, "Skipped: question answered");
           assert.equal(event.value.payload.completion?.semanticSuccess, false);
-          assert.deepEqual(event.value.payload.data, { toolName: "Write" });
+          assert.deepEqual(event.value.payload.data, {
+            toolName: "Write",
+            skippedAfterQuestion: true,
+          });
         }
       }
     }).pipe(

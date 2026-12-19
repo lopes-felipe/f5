@@ -77,7 +77,14 @@ export function acpMcpToolCall(toolCall: AcpReadOnlyWorkflowToolCall): boolean {
 
 // Reject the wrapper even if its arguments resemble a permitted shell or thread call.
 const isLazyMcpCall = (call: AcpReadOnlyWorkflowToolCall) =>
-  call.name === "call_mcp_tool" || /^(?:Run )?call_mcp_tool\b/.test((call.title ?? "").trim());
+  call.name === "call_mcp_tool" ||
+  /^(?:Run )?call_mcp_tool\b/.test((call.title ?? "").trim()) ||
+  (typeof call.rawInput === "object" &&
+    call.rawInput !== null &&
+    "ServerName" in call.rawInput &&
+    "ToolName" in call.rawInput &&
+    "Arguments" in call.rawInput &&
+    typeof call.rawInput.Arguments === "object");
 
 /** Kinds that change things or run code; never treated as a call to F5's thread server. */
 const ACP_MUTATING_TOOL_KINDS: ReadonlySet<string> = new Set(["execute", "edit", "delete", "move"]);

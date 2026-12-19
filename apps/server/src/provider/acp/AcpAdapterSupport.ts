@@ -19,6 +19,7 @@ import {
   AntigravityCredentialReadError,
   AntigravityAuthStateUnreadableError,
 } from "../antigravityAuthSupport.ts";
+import { AntigravityPermissionConflict } from "../readOnlyProjectConfig.ts";
 import { AntigravityUpdateRequiredError } from "../AntigravityInstallation.ts";
 
 export function isAntigravityStartupError(error: EffectAcpErrors.AcpError) {
@@ -28,6 +29,7 @@ export function isAntigravityStartupError(error: EffectAcpErrors.AcpError) {
       error.cause instanceof AntigravityAccountChangedError ||
       error.cause instanceof AntigravityCredentialReadError ||
       error.cause instanceof AntigravityAuthStateUnreadableError ||
+      error.cause instanceof AntigravityPermissionConflict ||
       error.cause instanceof AntigravityUpdateRequiredError)
   );
 }

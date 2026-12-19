@@ -1893,6 +1893,14 @@ const make = Effect.gen(function* () {
     readonly fileChangeId: OrchestrationFileChangeId;
     readonly providerItemId: ProviderItemId;
   }) {
+    if (
+      input.event.type === "item.completed" &&
+      input.event.provider === "claudeAgent" &&
+      asRecord(input.event.payload.data)?.skippedAfterQuestion === true
+    ) {
+      pendingFileChanges.delete(input.fileChangeId);
+      return;
+    }
     const existing = pendingFileChanges.get(input.fileChangeId);
     const preview = extractFileChangePreview(input.event);
     const structuredPatch = synthesizeStructuredFileChangePatch(input.event);
