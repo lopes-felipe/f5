@@ -795,9 +795,11 @@
     },
     {
       "createdAt": "2026-10-26T17:31:50.643Z",
+      "decidedAt": "2026-11-29T19:30:51.972Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "c-c38225ef1cd4",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "settings"
@@ -1304,14 +1306,24 @@
     },
     {
       "createdAt": "2026-10-26T17:31:50.643Z",
-      "decidedAt": "2026-11-07T23:28:08.435Z",
-      "decidedBy": "user",
+      "decidedAt": "2026-11-25T01:34:19.911Z",
+      "decidedBy": "llm",
       "epoch": 1,
+      "equivalence": {
+        "evidence": [
+          "apps/web/src/rightPanelStore.ts:297",
+          "apps/web/src/hooks/useProactivePanels.ts:67"
+        ],
+        "f5Refs": [
+          "f6a44a64168fb7516b5a687cc750d60238c6fbf9"
+        ]
+      },
       "id": "pr-10113",
+      "reason": "Already present in f5",
       "relatedTopics": [
         "pr-16571"
       ],
-      "status": "port",
+      "status": "equivalent",
       "suggestion": {
         "areas": [
           "panels",
@@ -3099,12 +3111,14 @@
     },
     {
       "createdAt": "2026-10-26T17:22:32.389Z",
+      "decidedAt": "2026-11-29T19:30:51.972Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-11410",
       "relatedTopics": [
         "pr-8093"
       ],
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "desktop",
@@ -4632,12 +4646,25 @@
     },
     {
       "createdAt": "2026-10-26T17:31:50.643Z",
+      "decidedAt": "2026-11-29T19:57:13.554Z",
+      "decidedBy": "llm",
       "epoch": 1,
+      "equivalence": {
+        "evidence": [
+          "packages/contracts/src/model.ts:299",
+          "packages/contracts/src/settings.ts:716",
+          "apps/server/src/git/Layers/CodexTextGeneration.ts:55"
+        ],
+        "f5Refs": [
+          "344675204d00836516e93bdcfc5cf45a99620208"
+        ]
+      },
       "id": "pr-13115",
+      "reason": "Already present in f5",
       "relatedTopics": [
         "pr-11347"
       ],
-      "status": "inbox",
+      "status": "equivalent",
       "suggestion": {
         "areas": [
           "providers",
@@ -4882,11 +4909,22 @@
     },
     {
       "createdAt": "2026-10-26T17:34:07.879Z",
-      "decidedAt": "2026-11-07T23:28:08.434Z",
-      "decidedBy": "user",
+      "decidedAt": "2026-11-25T01:34:19.910Z",
+      "decidedBy": "llm",
       "epoch": 1,
+      "equivalence": {
+        "evidence": [
+          "apps/web/src/lib/imageCompression.ts:79",
+          "apps/web/src/lib/imageCompression.core.ts:273",
+          "apps/web/src/components/ChatView.logic.ts:318"
+        ],
+        "f5Refs": [
+          "f6a44a64168fb7516b5a687cc750d60238c6fbf9"
+        ]
+      },
       "id": "pr-13342",
-      "status": "port",
+      "reason": "Already present in f5",
+      "status": "equivalent",
       "suggestion": {
         "areas": [
           "composer",
@@ -5540,12 +5578,14 @@
     },
     {
       "createdAt": "2026-10-26T17:22:32.389Z",
+      "decidedAt": "2026-11-29T19:30:51.972Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-13699",
       "relatedTopics": [
         "pr-23973"
       ],
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "observability"
@@ -9882,9 +9922,11 @@
     },
     {
       "createdAt": "2026-10-26T17:22:32.389Z",
+      "decidedAt": "2026-11-29T19:30:51.972Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-15577",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "server",
@@ -11742,9 +11784,11 @@
     },
     {
       "createdAt": "2026-10-26T17:22:32.389Z",
+      "decidedAt": "2026-11-29T19:30:51.972Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-16214",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "providers",
@@ -14635,11 +14679,22 @@
     },
     {
       "createdAt": "2026-10-26T17:22:32.389Z",
-      "decidedAt": "2026-11-07T23:28:08.435Z",
-      "decidedBy": "user",
+      "decidedAt": "2026-11-29T00:57:56.123Z",
+      "decidedBy": "llm",
       "epoch": 1,
+      "equivalence": {
+        "evidence": [
+          "apps/web/src/components/prHub/PrLinkedPanel.tsx:44",
+          "apps/server/src/prHub/forgeHub.ts:365",
+          "apps/server/src/prHub/Layers/PrHubService.ts:749"
+        ],
+        "f5Refs": [
+          "156ccec36a64c5e463634324b7db86dbfb7e7217"
+        ]
+      },
       "id": "pr-17167",
-      "status": "port",
+      "reason": "Already present in f5",
+      "status": "equivalent",
       "suggestion": {
         "areas": [
           "pr-hub",
@@ -17330,9 +17385,11 @@
     },
     {
       "createdAt": "2026-10-26T17:22:32.389Z",
+      "decidedAt": "2026-11-29T19:30:51.972Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-17948",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "git",
@@ -18134,9 +18191,11 @@
     },
     {
       "createdAt": "2026-10-26T17:22:32.389Z",
+      "decidedAt": "2026-11-29T19:30:51.972Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-18208",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "settings",
@@ -29443,9 +29502,11 @@
     },
     {
       "createdAt": "2026-10-26T17:31:50.643Z",
+      "decidedAt": "2026-11-29T19:30:51.972Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-20449",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "server",
@@ -39521,11 +39582,21 @@
     },
     {
       "createdAt": "2026-10-31T11:13:59.188Z",
-      "decidedAt": "2026-11-06T08:58:17.708Z",
-      "decidedBy": "user",
+      "decidedAt": "2026-11-25T11:01:03.792Z",
+      "decidedBy": "llm",
       "epoch": 1,
+      "equivalence": {
+        "evidence": [
+          "apps/web/src/components/FileViewPanel.tsx:200",
+          "apps/web/src/components/FileViewPanel.tsx:755"
+        ],
+        "f5Refs": [
+          "f0a9602e4d992073e2fb51873827c48877e6f2e4"
+        ]
+      },
       "id": "pr-22339",
-      "status": "port",
+      "reason": "Already present in f5",
+      "status": "equivalent",
       "suggestion": {
         "areas": [
           "files",
@@ -41374,9 +41445,11 @@
     },
     {
       "createdAt": "2026-10-26T14:35:48.824Z",
+      "decidedAt": "2026-11-29T19:30:51.972Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-22680",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "timeline",
@@ -50776,9 +50849,11 @@
     },
     {
       "createdAt": "2026-10-31T11:13:59.188Z",
+      "decidedAt": "2026-11-29T19:30:45.817Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-24502",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "providers",
@@ -58153,11 +58228,20 @@
     },
     {
       "createdAt": "2026-10-26T14:50:59.216Z",
-      "decidedAt": "2026-11-06T08:58:17.708Z",
-      "decidedBy": "user",
+      "decidedAt": "2026-11-29T14:08:46.097Z",
+      "decidedBy": "llm",
       "epoch": 1,
+      "equivalence": {
+        "evidence": [
+          "apps/web/src/components/chat/ProviderInstanceModelPicker.tsx:964"
+        ],
+        "f5Refs": [
+          "4362fe87625decd3385ed0bf3c32a50283513bb7"
+        ]
+      },
       "id": "pr-25358",
-      "status": "port",
+      "reason": "Already present in f5",
+      "status": "equivalent",
       "suggestion": {
         "areas": [
           "composer",
@@ -58177,11 +58261,13 @@
     },
     {
       "createdAt": "2026-10-26T14:50:59.216Z",
-      "decidedAt": "2026-11-06T08:58:17.708Z",
-      "decidedBy": "user",
+      "decidedAt": "2026-11-29T14:08:46.097Z",
+      "decidedBy": "llm",
       "epoch": 1,
       "id": "pr-25359",
-      "status": "port",
+      "reason": "F5 uses its own orchestration instructions and has no one-child-per-model rule.",
+      "reasonKey": "not-applicable",
+      "status": "skip",
       "suggestion": {
         "areas": [
           "providers",
@@ -58322,9 +58408,11 @@
     },
     {
       "createdAt": "2026-10-26T14:50:59.216Z",
+      "decidedAt": "2026-11-29T19:30:51.972Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-25370",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "threads",
@@ -58346,11 +58434,22 @@
     },
     {
       "createdAt": "2026-10-26T14:50:59.216Z",
-      "decidedAt": "2026-11-07T23:28:08.435Z",
-      "decidedBy": "user",
+      "decidedAt": "2026-11-29T14:08:46.097Z",
+      "decidedBy": "llm",
       "epoch": 1,
+      "equivalence": {
+        "evidence": [
+          "apps/web/src/components/chat/AssistantResponseCard.tsx:20",
+          "apps/web/src/components/ChatView.tsx:1030",
+          "apps/web/src/lib/orchestrationReactQuery.ts:885"
+        ],
+        "f5Refs": [
+          "4362fe87625decd3385ed0bf3c32a50283513bb7"
+        ]
+      },
       "id": "pr-25371",
-      "status": "port",
+      "reason": "Already present in f5",
+      "status": "equivalent",
       "suggestion": {
         "areas": [
           "timeline"
@@ -59770,9 +59869,11 @@
     },
     {
       "createdAt": "2026-10-27T16:29:26.968Z",
+      "decidedAt": "2026-11-29T19:30:51.972Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-25616",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "timeline",
@@ -59900,12 +60001,14 @@
     },
     {
       "createdAt": "2026-10-27T16:29:26.968Z",
+      "decidedAt": "2026-11-29T19:30:51.972Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-25651",
       "relatedTopics": [
         "pr-10705"
       ],
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "settings"
@@ -67467,12 +67570,14 @@
     },
     {
       "createdAt": "2026-10-31T11:13:59.188Z",
+      "decidedAt": "2026-11-29T19:30:45.817Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-27480",
       "relatedTopics": [
         "pr-27420"
       ],
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "timeline",
@@ -67785,12 +67890,14 @@
     },
     {
       "createdAt": "2026-10-31T11:13:59.188Z",
+      "decidedAt": "2026-11-29T19:30:45.817Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-27823",
       "relatedTopics": [
         "pr-27480"
       ],
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "timeline",
@@ -68131,9 +68238,11 @@
     },
     {
       "createdAt": "2026-10-31T11:13:59.188Z",
+      "decidedAt": "2026-11-29T19:30:51.972Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-28041",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "server",
@@ -70621,9 +70730,11 @@
     },
     {
       "createdAt": "2026-10-26T17:22:32.389Z",
+      "decidedAt": "2026-11-29T19:30:51.972Z",
+      "decidedBy": "user",
       "epoch": 1,
       "id": "pr-5036",
-      "status": "inbox",
+      "status": "port",
       "suggestion": {
         "areas": [
           "timeline"
@@ -73326,11 +73437,22 @@
     },
     {
       "createdAt": "2026-10-26T17:22:32.389Z",
-      "decidedAt": "2026-11-07T23:28:08.435Z",
-      "decidedBy": "user",
+      "decidedAt": "2026-11-29T00:57:56.127Z",
+      "decidedBy": "llm",
       "epoch": 1,
+      "equivalence": {
+        "evidence": [
+          "apps/web/src/themePalette.test.ts:189",
+          "apps/web/src/themeBoot.ts:12",
+          "apps/web/src/components/ComposerPromptEditor.tsx:1488"
+        ],
+        "f5Refs": [
+          "156ccec36a64c5e463634324b7db86dbfb7e7217"
+        ]
+      },
       "id": "pr-6000",
-      "status": "port",
+      "reason": "Already present in f5",
+      "status": "equivalent",
       "suggestion": {
         "areas": [
           "settings",
@@ -74454,11 +74576,20 @@
     },
     {
       "createdAt": "2026-10-26T17:22:32.389Z",
-      "decidedAt": "2026-11-07T23:28:08.435Z",
-      "decidedBy": "user",
+      "decidedAt": "2026-11-29T14:08:46.096Z",
+      "decidedBy": "llm",
       "epoch": 1,
+      "equivalence": {
+        "evidence": [
+          "apps/web/src/themePalette.ts:628"
+        ],
+        "f5Refs": [
+          "4362fe87625decd3385ed0bf3c32a50283513bb7"
+        ]
+      },
       "id": "pr-6665",
-      "status": "port",
+      "reason": "Already present in f5",
+      "status": "equivalent",
       "suggestion": {
         "areas": [
           "settings",
@@ -77883,11 +78014,13 @@
     },
     {
       "createdAt": "2026-10-26T17:22:32.389Z",
-      "decidedAt": "2026-11-07T23:28:08.435Z",
-      "decidedBy": "user",
+      "decidedAt": "2026-11-29T14:08:46.096Z",
+      "decidedBy": "llm",
       "epoch": 1,
       "id": "pr-9726",
-      "status": "port",
+      "reason": "F5 reconnects a global orchestration subscription that requires contiguous events across threads.",
+      "reasonKey": "not-applicable",
+      "status": "skip",
       "suggestion": {
         "areas": [
           "server",
@@ -78005,11 +78138,21 @@
     },
     {
       "createdAt": "2026-10-26T17:22:32.389Z",
-      "decidedAt": "2026-10-28T22:28:29.041Z",
-      "decidedBy": "user",
+      "decidedAt": "2026-11-29T14:08:46.097Z",
+      "decidedBy": "llm",
       "epoch": 1,
+      "equivalence": {
+        "evidence": [
+          "apps/server/src/orchestration/Layers/ProviderCommandReactor.ts:916",
+          "apps/server/src/orchestration/Layers/OrchestrationEngine.ts:1255"
+        ],
+        "f5Refs": [
+          "4362fe87625decd3385ed0bf3c32a50283513bb7"
+        ]
+      },
       "id": "pr-9758",
-      "status": "port",
+      "reason": "Already present in f5",
+      "status": "equivalent",
       "suggestion": {
         "areas": [
           "server",
