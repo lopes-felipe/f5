@@ -84,6 +84,7 @@ export function resolveCodexTextGenerationReasoningEffort(
     DEFAULT_CODEX_REASONING_EFFORT;
   if (reported?.source === "reported") {
     const capabilities = resolveModelCapabilities("codex", model, reported);
+    if (requested === "persistent") return capabilities.defaultEffort;
     return resolveSupportedEffort(capabilities, requested) ?? capabilities.defaultEffort;
   }
   return resolveCodexReasoningEffortForModel(model, requested);

@@ -16,6 +16,31 @@ import type { ReportedProviderModel } from "./providerSnapshot.ts";
 /** Wall-clock budget for one instance model probe, process start included. */
 export const CODEX_MODEL_PROBE_TIMEOUT_MS = 8_000;
 
+export function retainedCodexCapabilities(
+  entries: ReadonlyMap<string, ModelCapabilities> | undefined,
+  version: string | null | undefined,
+) {
+  const retained = new Map<string, ModelCapabilities>();
+  for (const [slug, caps] of entries ?? []) {
+    if (caps.source !== "reported") continue;
+    if (supportsCodexRelease7(version) || !caps.optionDescriptors) {
+      retained.set(slug, caps);
+      continue;
+    }
+    const optionDescriptors = caps.optionDescriptors.map((entry) => {
+      if (entry.id !== "reasoningEffort" || entry.type !== "select") return entry;
+      const { currentValue, ...rest } = entry;
+      return {
+        ...rest,
+        options: entry.options.filter((option) => option.id.trim() !== "persistent"),
+        ...(currentValue && currentValue.trim() !== "persistent" ? { currentValue } : {}),
+      };
+    });
+    retained.set(slug, { ...caps, optionDescriptors });
+  }
+  return retained;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -56,12 +81,15 @@ export function parseCodexModelList(
                 .filter(isRecord)
                 .filter(
                   (option) =>
-                    option.reasoningEffort !== "persistent" || supportsCodexRelease7(cliVersion),
+                    nonEmpty(option.reasoningEffort) !== "persistent" ||
+                    supportsCodexRelease7(cliVersion),
                 ),
             }
           : {}),
         defaultReasoningEffort:
-          entry.defaultReasoningEffort === "persistent" ? undefined : entry.defaultReasoningEffort,
+          nonEmpty(entry.defaultReasoningEffort) === "persistent"
+            ? undefined
+            : entry.defaultReasoningEffort,
         ...(Array.isArray(entry.serviceTiers)
           ? { serviceTiers: entry.serviceTiers.filter(isRecord) }
           : {}),

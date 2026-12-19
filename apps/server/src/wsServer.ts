@@ -5196,6 +5196,7 @@ export const createServer = Effect.fn(function* (
             });
           let sequence = 0;
           const onText = (text: string) => {
+            if (ws.readyState !== ws.OPEN) return;
             void Effect.runPromise(
               pushBus.publishClient(ws, WS_CHANNELS.nativeAsideDelta, {
                 threadId: operation.threadId,
@@ -5207,7 +5208,12 @@ export const createServer = Effect.fn(function* (
             ).catch(() => undefined);
           };
           return yield* providerService.nativeOperations
-            .execute(operation, operation.command.kind === "aside" ? onText : undefined)
+            .execute(
+              operation,
+              operation.command.kind === "aside" && streamingAsideClients.has(ws)
+                ? onText
+                : undefined,
+            )
             .pipe(Effect.mapError((error) => new RouteRequestError({ message: error.message })));
         }
         if (request.body._tag === NATIVE_OPERATION_WS_METHODS.inspect)
@@ -6411,6 +6417,7 @@ export const createServer = Effect.fn(function* (
   });
 
   const rpcAdmissions = new WeakMap<WebSocket, RpcAdmission>();
+  const streamingAsideClients = new WeakSet<WebSocket>();
   const webSocketSessionActive = new WeakMap<WebSocket, () => boolean>();
   const handleMessage = Effect.fnUntraced(function* (ws: WebSocket, raw: unknown) {
     if (webSocketSessionActive.get(ws)?.() === false) return;
@@ -6604,6 +6611,7 @@ export const createServer = Effect.fn(function* (
         ws.close(F5_UPGRADE_REQUIRED_CLOSE_CODE, JSON.stringify(UPGRADE_REQUIRED));
         return;
       }
+      if (Number(url.searchParams.get(F5_PROTOCOL_QUERY)) >= 62) streamingAsideClients.add(ws);
       wss.emit("connection", ws, request);
     });
   });

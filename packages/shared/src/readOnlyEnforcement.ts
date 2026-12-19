@@ -2,7 +2,7 @@
  * Read-only workflow enforcement: which providers keep a read-only stage read-only with an OS
  * sandbox, which rely on per-operation policy, and which certified runtimes a sandbox needs.
  *
- * Certification rows are floors: a row covers its `minimumVersion` and every later release on
+ * Certification rows are floors: a row covers its `minimumVersion` and later releases below any exclusive `beforeVersion` on
  * the same build target, except the releases a later live run failed (`excludedVersions`). Add a
  * row only with the live-gate evidence the provider's doc describes.
  */
@@ -52,6 +52,7 @@ const hasVersionSuffix = (version: string) => /[-+]/.test(version);
  * - or its core equals the floor's and it carries no suffix, or it is exactly the version the
  *   row names (`2026.11.22-e9042b2`). A pre-release or other build of the floor's own core
  *   (`1.5.15-beta.1`, `1.5.15+local`) was never vetted, so it isn't covered;
+ * - its core precedes the optional exclusive `beforeVersion` bound,
  * - and no exclusion names it. An exclusion without a suffix (`1.5.14`) also covers every build
  *   of that core (`1.5.14-hotfix`, `1.5.14+build`).
  */
