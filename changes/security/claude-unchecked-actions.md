@@ -1,0 +1,1 @@
+- Require a one-time human decision when Claude Auto cannot check an action. Unattended turns decline it even in a reused interactive session.

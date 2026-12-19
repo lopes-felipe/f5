@@ -789,6 +789,12 @@ export function commandExecutionStatusFromLifecycleEvent(
     { type: "item.started" | "item.updated" | "item.completed" }
   >,
 ): OrchestrationCommandExecutionStatus {
+  if (
+    event.type === "item.completed" &&
+    event.provider === "claudeAgent" &&
+    asRecord(event.payload.data)?.skippedAfterQuestion === true
+  )
+    return "interrupted";
   const exitCode = extractCommandExecutionExitCode(event);
   const hasNonZeroExitCode = exitCode !== null && exitCode !== 0;
   if (event.type === "item.started") {
@@ -2331,16 +2337,26 @@ export function runtimeEventToActivities(
           tone: event.payload.status === "failed" ? "error" : "info",
           kind: "task.completed",
           summary:
-            event.payload.status === "failed"
-              ? "Task failed"
-              : event.payload.status === "stopped"
-                ? "Task stopped"
-                : "Task completed",
+            event.payload.reason === "unfinished_at_resume"
+              ? "Stopped (previous session ended)"
+              : event.payload.status === "failed"
+                ? "Task failed"
+                : event.payload.status === "stopped"
+                  ? "Task stopped"
+                  : "Task completed",
           payload: {
             taskId: event.payload.taskId,
             ...(event.payload.runId ? { runId: event.payload.runId } : {}),
             status: event.payload.status,
-            ...(event.payload.summary ? { detail: truncateDetail(event.payload.summary) } : {}),
+            ...(event.payload.durationMs !== undefined
+              ? { durationMs: event.payload.durationMs }
+              : {}),
+            ...(event.payload.reason ? { reason: event.payload.reason } : {}),
+            ...(event.payload.taskType ? { taskType: event.payload.taskType } : {}),
+            ...(event.payload.summary &&
+            event.payload.summary !== "Stopped (previous session ended)"
+              ? { detail: truncateDetail(event.payload.summary) }
+              : {}),
             ...(event.payload.usage !== undefined ? { usage: event.payload.usage } : {}),
           },
           turnId: toTurnId(event.turnId) ?? null,

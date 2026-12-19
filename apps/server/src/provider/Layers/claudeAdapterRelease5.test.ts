@@ -63,6 +63,13 @@ describe("claudeAskUserQuestionAnnotations", () => {
 });
 
 describe("claudeToolResultNote", () => {
+  it("summarizes file and notebook metadata without retaining file contents", () => {
+    expect(claudeToolResultNote("Read", { file: { notText: "nul" } })).toContain("nul");
+    expect(
+      claudeToolResultNote("Read", { file: { part: { firstCell: 4, totalCells: 8 } } }),
+    ).toContain("4 of 8");
+    expect(claudeToolResultNote("NotebookEdit", { old_cell_type: "code" })).toContain("code");
+  });
   const format = (epochMs: number) => `t=${epochMs}`;
 
   it("flags Grep/Glob searches that stopped at the time limit", () => {
