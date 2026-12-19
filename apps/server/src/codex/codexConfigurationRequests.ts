@@ -1,5 +1,9 @@
 import type { CodexConfigurationAction, McpResourceRouting } from "@t3tools/contracts";
 
+export function buildCodexProviderDefaultSetParams(providerId: string) {
+  return { providerId };
+}
+
 export function buildCodexProviderWriteParams(
   settings: Extract<CodexConfigurationAction, { type: "write" }>["settings"],
 ) {

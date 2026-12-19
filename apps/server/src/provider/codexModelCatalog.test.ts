@@ -8,6 +8,7 @@ import {
   probeCodexInstanceCatalog,
   parseCodexInstanceSkills,
   parseCodexModelList,
+  retainedCodexCapabilities,
   readCodexReportedModelCapabilities,
 } from "./codexModelCatalog.ts";
 import {
@@ -131,13 +132,18 @@ describe("parseCodexModelList", () => {
             data: [
               {
                 model,
+                defaultReasoningEffort: "persistent",
                 supportedReasoningEfforts: efforts.map((reasoningEffort) => ({ reasoningEffort })),
               },
             ],
           },
           version,
         ).get(model);
-      const caps = read(["persistent", "ultra", "low"]);
+      const caps = read([" persistent ", "ultra", "low"]);
+      const retained = retainedCodexCapabilities(new Map([[model, caps!]]), "0.177.0");
+      expect(resolveCodexEffectiveReasoningEffort(model, "persistent", retained.get(model))).toBe(
+        "ultra",
+      );
       expect(resolveCodexEffectiveReasoningEffort(model, "persistent", caps)).toBe(
         version === "0.178.0" ? "persistent" : "ultra",
       );

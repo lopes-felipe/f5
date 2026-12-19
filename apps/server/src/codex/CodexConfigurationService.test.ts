@@ -162,6 +162,11 @@ describe("Codex native configuration", () => {
     async (version) => {
       const { service, client } = setup();
       client.cliVersion = version;
+      client.configurationRequest.mockResolvedValueOnce({
+        data: [provider],
+        defaultProviderId: "old",
+        canChangeDefault: true,
+      });
       try {
         await service.execute({ type: "setDefault", providerId: "team" });
         const calls = client.configurationRequest.mock.calls.map(([method]) => method);
@@ -175,6 +180,26 @@ describe("Codex native configuration", () => {
           expect(client.batchWriteConfig).toHaveBeenCalledOnce();
           expect(calls).not.toContain("modelProvider/default/set");
         }
+      } finally {
+        await service.close();
+      }
+    },
+  );
+
+  it.each(["0.170.0", "0.178.0"])(
+    "reports an unchanged effective provider on %s",
+    async (version) => {
+      const { service, client } = setup();
+      client.cliVersion = version;
+      client.configurationRequest.mockResolvedValue({
+        data: [provider],
+        defaultProviderId: "old",
+        canChangeDefault: true,
+      });
+      try {
+        await expect(service.execute({ type: "setDefault", providerId: "team" })).rejects.toThrow(
+          "effective default provider differs",
+        );
       } finally {
         await service.close();
       }
