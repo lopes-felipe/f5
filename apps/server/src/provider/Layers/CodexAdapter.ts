@@ -1303,9 +1303,10 @@ export const makeCodexAdapter = (options?: CodexAdapterLiveOptions) =>
       string,
       { readonly turnId: string; readonly evidence: CodexTerminalFailureEvidence }
     >();
+    const pendingAsides = new Map<string, () => void>();
     const limitsByThread = new Map<
       string,
-      Map<string, { snapshot: CodexLimitSnapshot; observedAt: string }>
+      Map<string, { snapshot: CodexLimitSnapshot; observedAt: string; spendObservedAt: string }>
     >();
 
     yield* Effect.acquireRelease(
@@ -1353,6 +1354,7 @@ export const makeCodexAdapter = (options?: CodexAdapterLiveOptions) =>
             }
           });
         const markIncomplete = (event: ProviderEvent) => {
+          if (event.method === "f5/aside/completed") pendingAsides.get(event.id)?.();
           const key = notificationContextKey(event);
           openDeltaSlots.delete(key);
           openDiagnostics.delete(key);
@@ -1617,11 +1619,7 @@ export const makeCodexAdapter = (options?: CodexAdapterLiveOptions) =>
               if (event.method === "turn/completed") terminalFailureByThread.delete(key);
               if (event.method === "account/rateLimits/updated") {
                 const snapshot = asObject(asObject(event.payload)?.rateLimits);
-                if (
-                  snapshot &&
-                  snapshot.usageUnavailable !== true &&
-                  asObject(event.payload)?.usageUnavailable !== true
-                ) {
+                if (snapshot) {
                   const buckets = limitsByThread.get(key) ?? new Map();
                   const limitKey =
                     typeof snapshot.limitId === "string" ? snapshot.limitId : "codex";
@@ -1630,7 +1628,15 @@ export const makeCodexAdapter = (options?: CodexAdapterLiveOptions) =>
                     snapshot as CodexLimitSnapshot,
                   );
                   if (merged)
-                    buckets.set(limitKey, { snapshot: merged, observedAt: event.createdAt });
+                    buckets.set(limitKey, {
+                      snapshot: merged,
+                      observedAt: event.createdAt,
+                      spendObservedAt:
+                        snapshot.individualLimit !== undefined ||
+                        snapshot.spendControlReached !== undefined
+                          ? event.createdAt
+                          : (buckets.get(limitKey)?.spendObservedAt ?? event.createdAt),
+                    });
                   limitsByThread.set(key, buckets);
                 }
               }
@@ -2018,10 +2024,25 @@ export const makeCodexAdapter = (options?: CodexAdapterLiveOptions) =>
         enforcesReadOnlyWorkflow: true,
       },
       getChromeReadiness,
-      executeNativeOperation: (input, onReceipt, onText, publishAside) =>
+      executeNativeOperation: (input, onReceipt, onText, persistence) =>
         Effect.tryPromise({
           try: (signal) =>
-            manager.executeNativeOperation(input, onReceipt, signal, onText, publishAside),
+            manager.executeNativeOperation(
+              input,
+              onReceipt,
+              signal,
+              onText,
+              persistence
+                ? async (id, publish) => {
+                    pendingAsides.set(id, () => persistence.settle(id, false));
+                    try {
+                      await persistence.publish(id, publish);
+                    } finally {
+                      pendingAsides.delete(id);
+                    }
+                  }
+                : undefined,
+            ),
           catch: (cause) => {
             if (
               input.command.kind === "aside" &&

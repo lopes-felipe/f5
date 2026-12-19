@@ -18,11 +18,11 @@ The [tagged catalog](https://github.com/openai/codex/blob/1009efd55b938f3e7c7e04
 | [0.177.4](https://github.com/openai/codex/releases/tag/rust-v0.177.4) | Inherit patch. Comparison only.                                                                                                                          |
 | [0.178.0](https://github.com/openai/codex/releases/tag/rust-v0.178.0) | Adopt provider default writes, decimal spend and request-correlated sample deltas. Catalog-driven chat defaults remain a follow-on.                      |
 
-The [entry index](harness-release-index.md#codex) covers release highlights and the detailed PR lists.
+The model gate for 6.2 and Terra uses 0.171.0, the first release reviewed here, even where the catalog allows an older client. The integration decisions below include separate dependent changes for Persistent (protocol 60), spend (61) and streaming (62).
 
 ## Release note decisions
 
-Numbers match the [entry index](harness-release-index.md#codex). Each row covers the release notes preceding the detailed pull-request list. The audit uses the bundled app-server transport, local executable probes and the F5 call sites. A terminal-only change cannot change F5's React controls.
+Numbers follow the order in each upstream release. Each row covers the release notes preceding the detailed pull-request list. The audit uses the bundled app-server transport, local executable probes and the F5 call sites. A terminal-only change cannot change F5's React controls.
 
 | Release | Integration and verification                                                                                                                                                                                                                                                                                                                                                                                             |
 | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

@@ -1,3 +1,4 @@
+import { codexSpendLines, formatUsageResumeTime } from "../../lib/usageLimits";
 import type {
   AccountUsageErrorCode,
   AccountUsageSection,
@@ -273,6 +274,10 @@ function CodexLimits(props: {
                   {unit === "usd" ? "Monthly spend (USD)" : "Monthly credit"} · {used}
                   {cap === null ? " (uncapped)" : ` / ${cap}`}
                   {reached ? " · Limit reached" : ""}
+                  {limit.spend.resetsAt
+                    ? " · resets " +
+                      formatUsageResumeTime(new Date(limit.spend.resetsAt * 1000).toISOString())
+                    : ""}
                 </p>
               );
             })()}
@@ -582,6 +587,8 @@ export function accountStatusText(account: UsageAccount): string | null {
   const claude = account.sections.find((section) => section.kind === "claude-usage");
   if (claude?.kind === "claude-usage" && claude.snapshot && !claude.snapshot.data.limitsAvailable)
     return "Plan limits aren't reported for this Claude session.";
+  const spend = codexSpendLines(account);
+  if (spend.length) return spend.join(", ");
   return account.sections.some((section) => section.snapshot)
     ? "No quota windows reported."
     : "No successful snapshot yet.";

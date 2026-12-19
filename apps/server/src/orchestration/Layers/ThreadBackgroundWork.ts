@@ -208,9 +208,13 @@ function taskTransition(
         ? (event.payload.summary ?? undefined)
         : [
             event.payload.summary,
-            event.payload.durationMs < 1000
-              ? `${event.payload.durationMs} ms`
-              : `${(event.payload.durationMs / 1000).toFixed(1)} s`,
+            event.payload.durationMs >= 3600000
+              ? `${(event.payload.durationMs / 3600000).toFixed(1)} h`
+              : event.payload.durationMs >= 60000
+                ? `${(event.payload.durationMs / 60000).toFixed(1)} min`
+                : event.payload.durationMs < 1000
+                  ? `${event.payload.durationMs} ms`
+                  : `${(event.payload.durationMs / 1000).toFixed(1)} s`,
           ]
             .filter(Boolean)
             .join(" · "),
