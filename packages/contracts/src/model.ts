@@ -2,13 +2,17 @@ import { Effect, Schema, SchemaTransformation } from "effect";
 import { TrimmedNonEmptyString } from "./baseSchemas";
 import { ProviderKind } from "./orchestration";
 
-export const CODEX_REASONING_EFFORT_OPTIONS = [
+export const CODEX_STATIC_REASONING_EFFORT_OPTIONS = [
   "ultra",
   "max",
   "xhigh",
   "high",
   "medium",
   "low",
+] as const;
+export const CODEX_REASONING_EFFORT_OPTIONS = [
+  "persistent",
+  ...CODEX_STATIC_REASONING_EFFORT_OPTIONS,
 ] as const;
 export type CodexReasoningEffort = (typeof CODEX_REASONING_EFFORT_OPTIONS)[number];
 export const CLAUDE_CODE_EFFORT_OPTIONS = [
@@ -432,7 +436,7 @@ export const PROVIDER_DISPLAY_NAMES = {
 } as const satisfies Record<ProviderKind, string>;
 
 export const REASONING_EFFORT_OPTIONS_BY_PROVIDER = {
-  codex: CODEX_REASONING_EFFORT_OPTIONS,
+  codex: CODEX_STATIC_REASONING_EFFORT_OPTIONS,
   claudeAgent: CLAUDE_CODE_EFFORT_OPTIONS,
   cursor: CURSOR_REASONING_OPTIONS,
   opencode: [],

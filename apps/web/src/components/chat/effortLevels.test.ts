@@ -25,7 +25,7 @@ describe("effortLevels", () => {
     ).toEqual(["max", "xhigh", "high", "medium", "low"]);
     expect(
       sortEffortOptions(toOptions(CODEX_REASONING_EFFORT_OPTIONS)).map((option) => option.id),
-    ).toEqual(["ultra", "max", "xhigh", "high", "medium", "low"]);
+    ).toEqual(["persistent", "ultra", "max", "xhigh", "high", "medium", "low"]);
   });
 
   it("ranks ultrathink above every other Claude level", () => {
@@ -95,6 +95,20 @@ describe("effort stepping", () => {
       { id: "high", label: "High" },
     ],
   };
+  it("does not wrap down from Low to Persistent", () => {
+    expect(
+      stepEffortOptions(
+        [
+          {
+            ...effort,
+            currentValue: "low",
+            options: [...effort.options, { id: "persistent", label: "Persistent" }],
+          },
+        ],
+        -1,
+      ),
+    ).toEqual([{ id: "reasoningEffort", value: "max" }]);
+  });
   it("steps by effort rank, wraps and preserves unrelated traits", () => {
     const other: ProviderOptionDescriptor = {
       id: "fastMode",
