@@ -33,6 +33,14 @@ export function supportsCodexRelease5(version: string | null | undefined): boole
   return codexVersionAtLeast(version, "0.166.0");
 }
 
+export function supportsCodexLazyStdio(version: string | null | undefined): boolean {
+  return codexVersionAtLeast(version, "0.172.0");
+}
+
+export function supportsCodexRelease7(version: string | null | undefined): boolean {
+  return codexVersionAtLeast(version, "0.178.0");
+}
+
 export function supportsCodexRelease6(version: string | null | undefined): boolean {
   return codexVersionAtLeast(version, "0.170.0");
 }

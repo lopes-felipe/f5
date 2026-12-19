@@ -14,7 +14,7 @@ Codex history.
    with an empty **Shadow home path**.
 3. Pick a Codex model in the composer and start a thread.
 
-The bundled and audited version is **0.170.0**. An empty **Binary path** or `codex`
+The bundled and audited version is **0.178.0**. An empty **Binary path** or `codex`
 selects the bundled copy. Set another command or an absolute executable path to use
 your own version; **Use bundled** resets the override. Isolated profiles also allow
 custom Codex versions at or above **0.144.3**, with an advisory when the version
@@ -48,7 +48,7 @@ Human-required command approvals always need a fresh one-time decision, even whe
 other commands are allowed for the session. Codex's final hidden/blocked message
 presentation replaces provisional text in F5's conversation projections.
 
-See the [0.170.0 integration matrix](../reviews/codex-0.170.0.md) for release coverage
+See the [0.178.0 integration matrix](../reviews/codex-0.178.0.md) for release coverage
 and verification limits.
 
 ## Side questions and diagnostics

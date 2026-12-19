@@ -1,0 +1,1 @@
+- Update bundled Codex to 0.178.0 and verify the selected default model provider after saving it.

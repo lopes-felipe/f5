@@ -16,13 +16,13 @@ import {
   codexThreadItemDisposition,
 } from "@t3tools/shared/codexProtocolManifest";
 
-describe("Codex 0.170.0 protocol manifest", () => {
+describe("Codex 0.178.0 protocol manifest", () => {
   it("classifies every notification, request, and thread item exactly once", () => {
-    expect(CODEX_NOTIFICATION_METHODS).toHaveLength(88);
-    expect(CODEX_SERVER_REQUEST_METHODS).toHaveLength(11);
+    expect(CODEX_NOTIFICATION_METHODS).toHaveLength(90);
+    expect(CODEX_SERVER_REQUEST_METHODS).toHaveLength(10);
     expect(CODEX_THREAD_ITEM_TYPES).toHaveLength(19);
-    expect(Object.keys(CODEX_NOTIFICATION_DISPOSITIONS)).toHaveLength(88);
-    expect(Object.keys(CODEX_SERVER_REQUEST_DISPOSITIONS)).toHaveLength(11);
+    expect(Object.keys(CODEX_NOTIFICATION_DISPOSITIONS)).toHaveLength(90);
+    expect(Object.keys(CODEX_SERVER_REQUEST_DISPOSITIONS)).toHaveLength(10);
     expect(Object.keys(CODEX_THREAD_ITEM_DISPOSITIONS)).toHaveLength(19);
 
     for (const method of CODEX_NOTIFICATION_METHODS) {
@@ -52,7 +52,7 @@ describe("Codex 0.170.0 protocol manifest", () => {
     );
     expect(codexThreadItemDisposition("functionCallOutput")).toBe("internal-duplicate");
     // Older CLIs still send this server request; its handler stays.
-    expect(codexServerRequestDisposition("currentTime/read")).toBe("canonical");
+    expect(codexServerRequestDisposition("currentTime/read")).toBeUndefined();
   });
 
   it("extracts generated tagged unions without accepting unrelated string literals", () => {

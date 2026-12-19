@@ -32,7 +32,12 @@ export function codexRequestShapeProbe(
       'buildCodexReadMarkParams("thread", "revision")',
     ],
     ["thread/memory/read", "v2/ThreadMemoryReadParams", 'buildCodexMemoryReadParams("thread")'],
-    ["initialize", "InitializeParams", 'buildCodexInitializeParams("0.170.0")'],
+    ["initialize", "InitializeParams", 'buildCodexInitializeParams("0.178.0")'],
+    [
+      "modelProvider/default/set",
+      "v2/ModelProviderDefaultSetParams",
+      'buildCodexProviderDefaultSetParams("team")',
+    ],
     ["modelProvider/list", "v2/ModelProviderListParams", "{}"],
     [
       "modelProvider/config/write",
@@ -92,7 +97,7 @@ export function codexRequestShapeProbe(
     ],
   ] as const;
   const lines = [
-    `import { buildCodexGatewayLoginParams, buildCodexGatewayReadParams, buildCodexProviderWriteParams, buildCodexResourceReadParams } from ${JSON.stringify(builderPath.replace(/codexAppServerManager\.ts$/, "codex/codexConfigurationRequests.ts"))};`,
+    `import { buildCodexProviderDefaultSetParams, buildCodexGatewayLoginParams, buildCodexGatewayReadParams, buildCodexProviderWriteParams, buildCodexResourceReadParams } from ${JSON.stringify(builderPath.replace(/codexAppServerManager\.ts$/, "codex/codexConfigurationRequests.ts"))};`,
     EXACT_CODEX_REQUEST,
     `import { buildCodexInitializeParams, buildCodexThreadOpenRequestParams, buildCodexThreadRevertParams, buildCodexThreadForkParams, buildCodexTurnStartParams, buildCodexTurnSteerParams } from ${JSON.stringify(builderPath)};`,
     'import { ThreadId } from "@t3tools/contracts";',
