@@ -1303,6 +1303,7 @@ export const makeCodexAdapter = (options?: CodexAdapterLiveOptions) =>
       string,
       { readonly turnId: string; readonly evidence: CodexTerminalFailureEvidence }
     >();
+    const pendingAsides = new Map<string, () => void>();
     const limitsByThread = new Map<
       string,
       Map<string, { snapshot: CodexLimitSnapshot; observedAt: string; spendObservedAt: string }>
@@ -1353,6 +1354,7 @@ export const makeCodexAdapter = (options?: CodexAdapterLiveOptions) =>
             }
           });
         const markIncomplete = (event: ProviderEvent) => {
+          if (event.method === "f5/aside/completed") pendingAsides.get(event.id)?.();
           const key = notificationContextKey(event);
           openDeltaSlots.delete(key);
           openDiagnostics.delete(key);
@@ -2022,9 +2024,25 @@ export const makeCodexAdapter = (options?: CodexAdapterLiveOptions) =>
         enforcesReadOnlyWorkflow: true,
       },
       getChromeReadiness,
-      executeNativeOperation: (input, onReceipt) =>
+      executeNativeOperation: (input, onReceipt, onText, persistence) =>
         Effect.tryPromise({
-          try: (signal) => manager.executeNativeOperation(input, onReceipt, signal),
+          try: (signal) =>
+            manager.executeNativeOperation(
+              input,
+              onReceipt,
+              signal,
+              onText,
+              persistence
+                ? async (id, publish) => {
+                    pendingAsides.set(id, () => persistence.settle(id, false));
+                    try {
+                      await persistence.publish(id, publish);
+                    } finally {
+                      pendingAsides.delete(id);
+                    }
+                  }
+                : undefined,
+            ),
           catch: (cause) => {
             if (
               input.command.kind === "aside" &&

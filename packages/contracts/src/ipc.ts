@@ -1652,6 +1652,7 @@ export interface NativeApi {
   };
   /** Private provider form/URL answers; never go through orchestration commands. */
   nativeOperations?: {
+    onAsideDelta?: (listener: (delta: import("./ws").NativeAsideDelta) => void) => () => void;
     markRead?: (input: { threadId: ThreadId }) => Promise<void>;
     historyRecovery?: (input: NativeHistoryRecoveryInput) => Promise<NativeHistoryRecovery | null>;
     resolve: (input: NativeOperationResolutionInput) => Promise<NativeOperationRecord>;

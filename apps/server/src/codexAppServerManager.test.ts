@@ -5921,6 +5921,46 @@ describe("Release 5 native operations", () => {
     generation: 1,
     command: { kind: "aside" as const, question: "Why?" },
   };
+  it("streams only the matching sample, clamps persistent and clears an unusable answer", async () => {
+    const { manager, context, sendRequest } = createThreadControlHarness();
+    context.session.model = "gpt-6.3-astra";
+    Object.assign(context, {
+      cliVersion: "0.178.0",
+      nextRequestId: 9,
+      requestedRuntime: { effort: "persistent" },
+    });
+    const onText = vi.fn();
+    const notify = (requestId: number, delta: string) =>
+      (
+        manager as unknown as { handleServerNotification: (ctx: unknown, event: unknown) => void }
+      ).handleServerNotification(context, {
+        method: "thread/sample/textDelta",
+        params: { requestId, delta },
+      });
+    sendRequest.mockImplementation(async (_context, method) => {
+      if (method === "thread/turns/list") return { data: [{ id: "last", status: "completed" }] };
+      notify(8, "stale");
+      notify(9, "provisional");
+      await vi.waitFor(() => expect(onText).toHaveBeenCalledWith("provisional"));
+      return { text: null };
+    });
+    const saved = vi.fn(async (_id: unknown, publish: () => void) => {
+      publish();
+      notify(9, "too late");
+      await manager.interruptTurn(asideInput.threadId);
+      throw new Error("confirmation failed");
+    });
+    await expect(
+      manager.executeNativeOperation(asideInput, undefined, undefined, onText, saved),
+    ).resolves.toMatchObject({ text: null, persistenceWarning: expect.any(String) });
+    expect(sendRequest).toHaveBeenCalledWith(
+      context,
+      "thread/sample",
+      expect.objectContaining({ stream: true, effort: "low" }),
+    );
+    expect(saved).toHaveBeenCalledOnce();
+    expect(onText.mock.calls).toEqual([["provisional"]]);
+  });
   it.each(["completed", "failed", "interrupted"])(
     "samples a %s turn without a turn/start",
     async (status) => {

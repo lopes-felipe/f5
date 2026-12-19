@@ -102,6 +102,7 @@ export interface ProviderServiceShape {
     ) => Effect.Effect<import("@t3tools/contracts").NativeOperationRecord, ProviderServiceError>;
     readonly execute: (
       input: import("@t3tools/contracts").NativeOperationInput,
+      onText?: (text: string) => void,
     ) => Effect.Effect<import("@t3tools/contracts").NativeOperationRecord, ProviderServiceError>;
     readonly executeWithApply?: (
       input: import("@t3tools/contracts").NativeOperationInput,
@@ -375,6 +376,7 @@ export interface ProviderServiceShape {
    *
    * Fan-out is owned by ProviderService (not by a standalone event-bus service).
    */
+  readonly asidePersistence?: import("../codex/asidePersistence.ts").AsidePersistence;
   readonly streamEvents: Stream.Stream<ProviderRuntimeEvent>;
 }
 
