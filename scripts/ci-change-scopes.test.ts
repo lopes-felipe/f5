@@ -64,6 +64,16 @@ function references(source: string): string[] {
 /** File walking and reference resolution for one checkout; tests use a fixture tree. */
 function scanner(root: string, self?: string) {
   const relativeTo = (path: string) => posix(Path.relative(root, path));
+  // Each scanner sees one immutable checkout. The job scopes overlap heavily.
+  const referencesByFile = new Map<string, string[]>();
+  function fileReferences(file: string) {
+    let parsed = referencesByFile.get(file);
+    if (!parsed) {
+      parsed = references(readFileSync(file, "utf8"));
+      referencesByFile.set(file, parsed);
+    }
+    return parsed;
+  }
 
   function sourceFiles(directoryOrFile: string, skip: (path: string) => boolean = () => false) {
     const start = Path.join(root, directoryOrFile);
@@ -89,34 +99,41 @@ function scanner(root: string, self?: string) {
     return files;
   }
 
-  /** Repo-relative path a reference points at, or null for external packages. */
-  function target(file: string, reference: string): string | null {
+  const inside = (path: string, apps: readonly string[]) =>
+    apps.some((app) => path === app || path.startsWith(app + "/"));
+
+  // Relative string literals can also be globs or invalid filenames.
+  const isFile = (path: string) => existsSync(path) && statSync(path).isFile();
+
+  /** Resolve the exact file only for references that can reach a requested app. */
+  function target(file: string, reference: string, apps?: readonly string[]): string | null {
     if (reference.startsWith(".")) {
       const resolved = Path.resolve(Path.dirname(file), reference);
-      const candidates = [
-        resolved,
-        ...sourceExtensions.map((extension) => resolved + extension),
-        ...sourceExtensions.map((extension) => Path.join(resolved, "index" + extension)),
-      ];
-      const existing = candidates.find((path) => existsSync(path) && statSync(path).isFile());
-      return relativeTo(existing ?? resolved);
+      // Adding an extension or looking up index.* cannot enter another app.
+      const path = relativeTo(resolved);
+      if (apps && !inside(path, apps)) return null;
+      if (isFile(resolved)) return path;
+      for (const base of [resolved, Path.join(resolved, "index")]) {
+        for (const extension of sourceExtensions) {
+          const candidate = base + extension;
+          if (isFile(candidate)) return relativeTo(candidate);
+        }
+      }
+      return path;
     }
     for (const [name, packageRoot] of Object.entries(packageRoots))
       if (reference === name || reference.startsWith(name + "/")) return packageRoot + "/";
     return null;
   }
 
-  const targets = (file: string) =>
-    references(readFileSync(file, "utf8")).flatMap((reference) => target(file, reference) ?? []);
-
-  const inside = (path: string, apps: readonly string[]) =>
-    apps.some((app) => path === app || path.startsWith(app + "/"));
+  const targets = (file: string, apps?: readonly string[]) =>
+    fileReferences(file).flatMap((reference) => target(file, reference, apps) ?? []);
 
   /** Every reference from `files` that lands inside one of the `apps`. */
   function crossings(files: readonly string[], apps: readonly string[]) {
     const found = new Map<string, { importer: string; target: string }>();
     for (const file of files)
-      for (const path of targets(file))
+      for (const path of targets(file, apps))
         if (inside(path, apps)) {
           const crossing = { importer: relativeTo(file), target: path.replace(/\/$/, "") };
           found.set(crossing.importer + " -> " + crossing.target, crossing);
@@ -134,12 +151,7 @@ function scanner(root: string, self?: string) {
       const file = pending.pop()!;
       for (const path of targets(file)) {
         const next = Path.join(root, path);
-        if (
-          seen.has(next) ||
-          !sourceExtensions.includes(Path.extname(next)) ||
-          !existsSync(next) ||
-          !statSync(next).isFile()
-        )
+        if (seen.has(next) || !sourceExtensions.includes(Path.extname(next)) || !isFile(next))
           continue;
         seen.add(next);
         pending.push(next);
@@ -286,6 +298,31 @@ describe("CI change scopes", () => {
             .filter((path) => path.startsWith("apps/server/"))
             .toSorted(),
         ).toEqual(["apps/server/src/limits.ts", "apps/server/src/shared.ts"]);
+      },
+    );
+  });
+
+  it("resolves files and directory indexes across overlapping job scopes", () => {
+    withFixture(
+      {
+        "apps/desktop/src/window.ts": [
+          'import "../../mobile/src/screen";',
+          'import "../../mobile/src/features";',
+          'import "../../mobile-extra/src/other";',
+        ].join("\n"),
+        "apps/mobile/src/screen.tsx": "",
+        "apps/mobile/src/features/index.ts": "",
+        "apps/mobile-extra/src/other.ts": "",
+      },
+      (root) => {
+        const fixture = scanner(root);
+        const files = fixture.sourceFiles("apps/desktop");
+        expect(fixture.crossings(files, ["apps/web"])).toEqual([]);
+        expect(fixture.crossings(files, ["apps/mobile"])).toEqual([
+          { importer: "apps/desktop/src/window.ts", target: "apps/mobile/src/features/index.ts" },
+          { importer: "apps/desktop/src/window.ts", target: "apps/mobile/src/screen.tsx" },
+        ]);
+        expect(fixture.reachable(files)).toContain("apps/mobile-extra/src/other.ts");
       },
     );
   });
