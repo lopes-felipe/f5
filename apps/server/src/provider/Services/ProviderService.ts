@@ -107,7 +107,11 @@ export interface ProviderServiceShape {
       input: import("@t3tools/contracts").NativeOperationInput,
       apply: (result: unknown) => Effect.Effect<void, ProviderServiceError>,
       prepare?: Effect.Effect<void, ProviderServiceError>,
-      options?: { readonly background?: boolean },
+      options?: {
+        readonly background?: boolean;
+        /** Internal admission for a saved planning revision. Never supplied by RPC clients. */
+        readonly planningRevision?: boolean;
+      },
     ) => Effect.Effect<import("@t3tools/contracts").NativeOperationRecord, ProviderServiceError>;
     readonly list: (
       threadId: ThreadId,
@@ -234,6 +238,11 @@ export interface ProviderServiceShape {
    * `null` when the thread has no provider binding.
    */
   readonly getSessionCapabilities: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ProviderSessionCapabilities | null, ProviderServiceError>;
+
+  /** Resume an idle Codex binding with its saved cursor, without sending a user turn. */
+  readonly resumeForCompaction?: (
     threadId: ThreadId,
   ) => Effect.Effect<ProviderSessionCapabilities | null, ProviderServiceError>;
 

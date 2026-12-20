@@ -325,6 +325,7 @@ export function markBranchPlanSaved(
     ...updatePlanningBranch(workflow, branchId, (branch) => ({
       ...branch,
       status: "plan_saved" as const,
+      condenseBeforeReview: false,
       planTurnId: input.turnId ?? branch.planTurnId,
       error: null,
       errorStage: null,
@@ -347,6 +348,7 @@ export function markBranchError(
     ...updatePlanningBranch(workflow, branchId, (branch) => ({
       ...branch,
       status: "error" as const,
+      revisionCompactionId: null,
       error: input.error,
       errorStage: input.stage,
       updatedAt: input.updatedAt,

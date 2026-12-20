@@ -2243,7 +2243,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
       input: import("@t3tools/contracts").NativeOperationInput,
       apply?: (result: unknown) => Effect.Effect<void, import("../Errors.ts").ProviderServiceError>,
       prepare?: Effect.Effect<void, import("../Errors.ts").ProviderServiceError>,
-      background = false,
+      { background = false, planningRevision = false } = {},
     ) =>
       Effect.gen(function* () {
         if (!nativeCoordinator)
@@ -2305,11 +2305,16 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
               if (!routed.adapter.executeNativeOperation)
                 return yield* nativeError("The provider does not implement this operation.");
               const binding = yield* directory.getBinding(input.threadId);
-              if (
-                Option.isSome(binding) &&
-                readPersistedInstructionContext(binding.value.runtimePayload)
-                  ?.workflowExecutionProfile
-              )
+              const profile = Option.isSome(binding)
+                ? readPersistedInstructionContext(binding.value.runtimePayload)
+                    ?.workflowExecutionProfile
+                : undefined;
+              const authorCompaction =
+                planningRevision &&
+                input.command.kind === "compact" &&
+                routed.adapter.provider === "codex" &&
+                profile === "attended-readonly";
+              if (profile && !authorCompaction)
                 return yield* nativeError(
                   "Native operations are unavailable during a workflow stage.",
                 );
@@ -2523,9 +2528,8 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
             return yield* routed.adapter.inspectNativeOperation(input);
           }),
         ),
-      execute: (input) => executeNativeOperation(input, undefined, undefined, true),
-      executeWithApply: (input, apply, prepare, options) =>
-        executeNativeOperation(input, apply, prepare, options?.background),
+      execute: (input) => executeNativeOperation(input, undefined, undefined, { background: true }),
+      executeWithApply: executeNativeOperation,
     };
     const renameThread: NonNullable<ProviderServiceShape["renameThread"]> = (threadId, title) =>
       withProviderThreadAccess(
@@ -3653,6 +3657,30 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
         });
       });
 
+    const resumeForCompaction: NonNullable<ProviderServiceShape["resumeForCompaction"]> = (
+      threadId,
+    ) =>
+      withSessionOperation(
+        threadId,
+        Effect.gen(function* () {
+          const binding = Option.getOrUndefined(yield* directory.getBinding(threadId));
+          if (
+            binding?.provider !== "codex" ||
+            binding.resumeCursor == null ||
+            readPersistedActiveTurnId(binding.runtimePayload) !== undefined ||
+            hasNativeOperationReservation(threadId)
+          )
+            return null;
+          yield* resolveRoutableSessionUnlocked({
+            threadId,
+            binding: Option.some(binding),
+            operation: "ProviderService.resumeForCompaction",
+            allowRecovery: true,
+          });
+          return yield* getSessionCapabilities(threadId);
+        }),
+      );
+
     const assertSessionAction: ProviderServiceShape["assertSessionAction"] = (input) =>
       Effect.gen(function* () {
         const capabilities = yield* getSessionCapabilities(input.threadId);
@@ -4774,6 +4802,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
       getCapabilities,
       classifyTurnInput,
       getSessionCapabilities,
+      resumeForCompaction,
       assertSessionAction,
       mcpApps,
       readThread: (threadId) => withProviderThreadAccess(threadId, readThread(threadId)),

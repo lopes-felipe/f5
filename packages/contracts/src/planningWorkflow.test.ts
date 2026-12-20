@@ -103,6 +103,19 @@ describe("planningWorkflow contracts", () => {
     expect(Schema.decodeUnknownSync(PlanningWorkflow)(encoded).templateVersion).toBe(2);
   });
 
+  it("preserves a pending pre-review condense across a workflow reload", () => {
+    const record = makeWorkflowRecord(new Date().toISOString());
+    const decode = Schema.decodeUnknownSync(PlanningWorkflow);
+    const workflow = decode({
+      ...record,
+      templateVersion: 2,
+      branchA: { ...record.branchA, status: "authoring", condenseBeforeReview: true },
+    });
+    const restored = decode(Schema.encodeSync(PlanningWorkflow)(workflow));
+    expect(restored.branchA.condenseBeforeReview).toBe(true);
+    expect(restored.branchB.condenseBeforeReview).toBeUndefined();
+  });
+
   it("defaults selfReviewEnabled to true when omitted", () => {
     const now = new Date().toISOString();
     const record = makeWorkflowRecord(now);

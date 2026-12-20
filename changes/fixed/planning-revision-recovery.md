@@ -1,0 +1,1 @@
+- Planning workflows can compact a full author conversation and resume the revision with the saved plan and reviews. Retry no longer mistakes a message sent before compaction for the revision.
