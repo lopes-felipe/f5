@@ -354,6 +354,26 @@ export const makeWorkflowService = Effect.gen(function* () {
       }),
     );
 
+  // Delivery checks and dispatch can outlive a sibling's recovery. Commit only
+  // the branch that advanced and return the merged state to the next retry step.
+  const savePlanningBranch = (workflow: PlanningWorkflow, branchId: WorkflowBranchId) =>
+    withWorkflowGate(
+      workflow.id,
+      Effect.gen(function* () {
+        const current = yield* readWorkflow(orchestrationEngine, workflow.id);
+        if (!current || isArchivedWorkflow(current) || isDeletedWorkflow(current))
+          return current ?? workflow;
+        const branch = requirePlanningBranch(workflow, branchId);
+        const next = {
+          ...updatePlanningBranch(current, branchId, () => branch),
+          updatedAt:
+            current.updatedAt > workflow.updatedAt ? current.updatedAt : workflow.updatedAt,
+        };
+        yield* writeWorkflow(next);
+        return next;
+      }),
+    );
+
   /**
    * Fail one branch's revision visibly (error with Retry), unless the branch moved
    * on since `input.workflow` was read. The sibling branch is left alone.
@@ -779,7 +799,11 @@ export const makeWorkflowService = Effect.gen(function* () {
             detail: squashed instanceof Error ? squashed.message : Cause.pretty(cause),
             failedAt: new Date().toISOString(),
           });
-          if (failed) yield* upsertWorkflow(failed);
+          if (!failed) return;
+          const author =
+            input.kind === "authoring" && workflowForAuthorThread([failed], input.threadId);
+          if (author) yield* savePlanningBranch(failed, author.branchId);
+          else yield* upsertWorkflow(failed);
         }).pipe(
           Effect.catchCause((markCause) =>
             Effect.logError("WorkflowService.autoRetryDispatch failure could not be recorded", {
@@ -885,7 +909,7 @@ export const makeWorkflowService = Effect.gen(function* () {
             return;
           }
           const failedAt = new Date().toISOString();
-          yield* upsertWorkflow(
+          yield* savePlanningBranch(
             markPlanningReviewError(
               workflow,
               input.branchId,
@@ -893,6 +917,7 @@ export const makeWorkflowService = Effect.gen(function* () {
               `${input.originalError} | Automatic retry failed: ${Cause.pretty(cause)}`,
               failedAt,
             ),
+            input.branchId,
           );
           // The failed retry frees its slot; nothing else would admit the next queued review.
           const launchSnapshot = yield* orchestrationEngine.getReadModel();
@@ -1226,6 +1251,10 @@ export const makeWorkflowService = Effect.gen(function* () {
       // time, so the record lands before any event the dispatch itself causes.
       const deferRejection = !isDocumentWorkflow(workflow);
       const beforeRejection = { workflow, branch };
+      const saveRepairError = (failed: PlanningWorkflow) =>
+        input.branchId
+          ? savePlanningBranch(failed, input.branchId).pipe(Effect.asVoid)
+          : upsertWorkflow(failed);
       // A repair turn that cannot be dispatched fails its stage visibly (with Retry) instead
       // of leaving it running with no turn. Returns whether the turn was dispatched.
       const dispatchRepair = <A, E, R>(
@@ -1242,7 +1271,7 @@ export const makeWorkflowService = Effect.gen(function* () {
                   cause: Cause.pretty(cause),
                 }).pipe(
                   Effect.andThen(
-                    upsertWorkflow(failed("The format repair turn could not be started.")),
+                    saveRepairError(failed("The format repair turn could not be started.")),
                   ),
                   Effect.as(Option.none()),
                 ),
@@ -1270,7 +1299,7 @@ export const makeWorkflowService = Effect.gen(function* () {
             : (branch.authorFormatRepairAttempts ?? 0)
           : (workflow.merge.formatRepairAttempts ?? 0)) < 1
       ) {
-        yield* upsertWorkflow(
+        yield* saveRepairError(
           branch && input.branchId
             ? markBranchError(workflow, input.branchId, {
                 error: budgetError.message,
@@ -1288,7 +1317,7 @@ export const makeWorkflowService = Effect.gen(function* () {
             ? (branch.revisionFormatRepairAttempts ?? 0)
             : (branch.authorFormatRepairAttempts ?? 0);
         if (formatRepairAttempts >= 1) {
-          yield* upsertWorkflow(
+          yield* saveRepairError(
             markBranchError(workflow, input.branchId, {
               error,
               stage,
@@ -1303,7 +1332,10 @@ export const makeWorkflowService = Effect.gen(function* () {
           ...retryBase.branch!,
           ...(stage === "revision"
             ? { revisionFormatRepairAttempts: formatRepairAttempts + 1 }
-            : { authorFormatRepairAttempts: formatRepairAttempts + 1 }),
+            : {
+                authorFormatRepairAttempts: formatRepairAttempts + 1,
+                condenseBeforeReview: input.condenseBeforeReview ?? false,
+              }),
           // A condense repair is a new command, saved with the branch so a restart before its
           // dispatch resends the repair rather than the original condense turn.
           ...(retryBase.branch!.condenseTargetChars != null
@@ -1313,12 +1345,14 @@ export const makeWorkflowService = Effect.gen(function* () {
             : {}),
           updatedAt: input.createdAt,
         };
-        const retryWorkflow: PlanningWorkflow = {
-          ...updatePlanningBranch(retryBase.workflow, input.branchId, () => repairedBranch),
-          updatedAt: input.createdAt,
-        };
+        const retryWorkflow = yield* savePlanningBranch(
+          {
+            ...updatePlanningBranch(retryBase.workflow, input.branchId, () => repairedBranch),
+            updatedAt: input.createdAt,
+          },
+          input.branchId,
+        );
         const retryBranch = requirePlanningBranch(retryWorkflow, input.branchId);
-        yield* upsertWorkflow(retryWorkflow);
         const retry: WorkflowRetryContext = {
           kind: "retry",
           formatRepair: true,
@@ -1340,7 +1374,6 @@ export const makeWorkflowService = Effect.gen(function* () {
               branch: retryBranch,
               createdAt: input.createdAt,
               retry,
-              condenseBeforeReview: input.condenseBeforeReview,
             }),
             failBranch,
           );
@@ -1375,7 +1408,7 @@ export const makeWorkflowService = Effect.gen(function* () {
         )?.planMarkdown;
         const reviews = yield* reviewFeedbackForBranch(workflow, branch, input.snapshot);
         if (!originalPlan || reviews.length === 0) {
-          yield* upsertWorkflow(
+          yield* saveRepairError(
             markBranchError(retryWorkflow, input.branchId, {
               error: `${error} Revision inputs could not be reconstructed.`,
               stage,
@@ -2707,10 +2740,9 @@ export const makeWorkflowService = Effect.gen(function* () {
                   turnId: replacementTurnId,
                   updatedAt,
                 });
-          if (nextWorkflow !== workflow) {
-            yield* upsertWorkflow(nextWorkflow);
-          }
-          return nextWorkflow;
+          return nextWorkflow === workflow
+            ? workflow
+            : yield* savePlanningBranch(nextWorkflow, authorBranchId);
         }
 
         const turnId = getFinishedLatestTurnId(thread);
@@ -2843,10 +2875,9 @@ export const makeWorkflowService = Effect.gen(function* () {
               turnId,
               updatedAt,
             });
-        if (nextWorkflow !== workflow) {
-          yield* upsertWorkflow(nextWorkflow);
-        }
-        return nextWorkflow;
+        return nextWorkflow === workflow
+          ? workflow
+          : yield* savePlanningBranch(nextWorkflow, authorBranchId);
       }
 
       const reviewMatch = workflowForReviewThread([workflow], threadId);
@@ -2875,10 +2906,9 @@ export const makeWorkflowService = Effect.gen(function* () {
           finishedTurn.turnId,
           finishedTurn.assistantMessageId,
         );
-        if (nextWorkflow !== workflow) {
-          yield* upsertWorkflow(nextWorkflow);
-        }
-        return nextWorkflow;
+        return nextWorkflow === workflow
+          ? workflow
+          : yield* savePlanningBranch(nextWorkflow, reviewMatch.branchId);
       }
 
       if (
@@ -5600,7 +5630,7 @@ export const makeWorkflowService = Effect.gen(function* () {
                 requirePlanningBranch(retryWorkflow, reviewMatch.branchId).reviews.find(
                   (entry) => entry.threadId === event.payload.threadId,
                 )?.retryCount ?? 0;
-              yield* upsertWorkflow(retryWorkflow);
+              yield* savePlanningBranch(retryWorkflow, reviewMatch.branchId);
               yield* forkPlanningReviewAutoRetry({
                 workflowId: retryWorkflow.id,
                 branchId: reviewMatch.branchId,
@@ -5618,7 +5648,7 @@ export const makeWorkflowService = Effect.gen(function* () {
               formatSessionError(event.payload.session, "Review failed."),
               event.occurredAt,
             );
-            yield* upsertWorkflow(failedReviewWorkflow);
+            yield* savePlanningBranch(failedReviewWorkflow, reviewMatch.branchId);
             if (failedReviewWorkflow !== baseWorkflow) {
               // A failed review frees a slot: admit the next pending review of the mesh.
               const launchSnapshot = yield* orchestrationEngine.getReadModel();
@@ -5653,7 +5683,7 @@ export const makeWorkflowService = Effect.gen(function* () {
                 retryWorkflow,
                 authorMatch.branchId,
               ).retryCount;
-              yield* upsertWorkflow(retryWorkflow);
+              yield* savePlanningBranch(retryWorkflow, authorMatch.branchId);
               yield* forkAutoRetry({
                 kind: "authoring",
                 workflowId: retryWorkflow.id,
@@ -5704,12 +5734,13 @@ export const makeWorkflowService = Effect.gen(function* () {
               return;
             }
 
-            yield* upsertWorkflow(
+            yield* savePlanningBranch(
               markBranchError(baseWorkflow, authorMatch.branchId, {
                 error: formatSessionError(event.payload.session, "Authoring failed."),
                 stage: branch.status === "revising" ? "revision" : "authoring",
                 updatedAt: event.occurredAt,
               }),
+              authorMatch.branchId,
             );
             return;
           }
@@ -6827,7 +6858,7 @@ export const makeWorkflowService = Effect.gen(function* () {
           );
           if (completedWorkflow === retriedWorkflow) {
             retriedWorkflow = setReviewRunning(retriedWorkflow, branchId, review.threadId);
-            yield* upsertWorkflow(retriedWorkflow);
+            retriedWorkflow = yield* savePlanningBranch(retriedWorkflow, branchId);
           } else {
             retriedWorkflow = completedWorkflow;
           }
@@ -6863,7 +6894,7 @@ export const makeWorkflowService = Effect.gen(function* () {
               ...updatePlanningBranch(retriedWorkflow, branchId, () => nextBranch),
               updatedAt,
             };
-            yield* upsertWorkflow(retriedWorkflow);
+            retriedWorkflow = yield* savePlanningBranch(retriedWorkflow, branchId);
           } else {
             retriedWorkflow = completedWorkflow;
           }
@@ -7288,6 +7319,7 @@ export const makeWorkflowService = Effect.gen(function* () {
             ...updatePlanningBranch(retriedWorkflow, branchId, () => repairedBranch),
             updatedAt,
           };
+          retriedWorkflow = yield* savePlanningBranch(retriedWorkflow, branchId);
         }
         for (const review of originalBranch.reviews) {
           if (
@@ -7309,7 +7341,7 @@ export const makeWorkflowService = Effect.gen(function* () {
               allowPossibleDuplicate: input.allowPossibleDuplicate ?? false,
             });
             retriedWorkflow = setReviewPending(retriedWorkflow, branchId, review.threadId);
-            yield* upsertWorkflow(retriedWorkflow);
+            retriedWorkflow = yield* savePlanningBranch(retriedWorkflow, branchId);
             continue;
           }
           if (mode === "queued" || mode === "retry") {
@@ -7320,7 +7352,7 @@ export const makeWorkflowService = Effect.gen(function* () {
                 review.threadId,
                 originalBranch.error,
               );
-              yield* upsertWorkflow(retriedWorkflow);
+              retriedWorkflow = yield* savePlanningBranch(retriedWorkflow, branchId);
             }
             continue;
           }
@@ -7336,7 +7368,7 @@ export const makeWorkflowService = Effect.gen(function* () {
               continue;
             }
             retriedWorkflow = setReviewRunning(retriedWorkflow, branchId, review.threadId);
-            yield* upsertWorkflow(retriedWorkflow);
+            retriedWorkflow = yield* savePlanningBranch(retriedWorkflow, branchId);
             continue;
           }
           // Requeue rather than dispatch: the launcher keeps the running-review cap and
@@ -7347,7 +7379,7 @@ export const makeWorkflowService = Effect.gen(function* () {
             priorFailure: review.error ?? undefined,
           });
           retriedWorkflow = setReviewPending(retriedWorkflow, branchId, review.threadId);
-          yield* upsertWorkflow(retriedWorkflow);
+          retriedWorkflow = yield* savePlanningBranch(retriedWorkflow, branchId);
         }
 
         if (originalStage !== "authoring" && originalStage !== "revision") {
@@ -7391,7 +7423,7 @@ export const makeWorkflowService = Effect.gen(function* () {
             })),
             updatedAt,
           };
-          yield* upsertWorkflow(retriedWorkflow);
+          retriedWorkflow = yield* savePlanningBranch(retriedWorkflow, branchId);
           condenseRetried = true;
           continue;
         }
@@ -7426,7 +7458,7 @@ export const makeWorkflowService = Effect.gen(function* () {
             ...updatePlanningBranch(retriedWorkflow, branchId, () => nextBranch),
             updatedAt,
           };
-          yield* upsertWorkflow(retriedWorkflow);
+          retriedWorkflow = yield* savePlanningBranch(retriedWorkflow, branchId);
           continue;
         }
         if (originalStage === "authoring") {
@@ -7497,23 +7529,10 @@ export const makeWorkflowService = Effect.gen(function* () {
           ...updatePlanningBranch(retriedWorkflow, branchId, () => nextBranch),
           updatedAt,
         };
-        yield* upsertWorkflow(retriedWorkflow);
+        retriedWorkflow = yield* savePlanningBranch(retriedWorkflow, branchId);
       }
 
-      if (
-        (reviewRetries.size > 0 || requeuedReviewDeliveries.size > 0) &&
-        !retriesLegacyReviewSetup
-      ) {
-        yield* maybeStartReviews(retriedWorkflow, snapshot, updatedAt, reviewRetries);
-        const refreshed = yield* orchestrationEngine.getReadModel();
-        retriedWorkflow =
-          refreshed.planningWorkflows.find((entry) => entry.id === retriedWorkflow.id) ??
-          retriedWorkflow;
-      }
-
-      if (retriesLegacyReviewSetup) {
-        // The launcher reads the stored record, so the repaired branches are saved first.
-        yield* upsertWorkflow(retriedWorkflow);
+      if (reviewRetries.size > 0 || requeuedReviewDeliveries.size > 0 || retriesLegacyReviewSetup) {
         yield* maybeStartReviews(retriedWorkflow, snapshot, updatedAt, reviewRetries);
         const refreshed = yield* orchestrationEngine.getReadModel();
         retriedWorkflow =
@@ -7953,18 +7972,16 @@ function startAuthoringTurn({
   branch,
   createdAt,
   retry,
-  condenseBeforeReview,
 }: {
   orchestrationEngine: OrchestrationEngineShape;
   workflow: PlanningWorkflow;
   branch: WorkflowBranch;
   createdAt: string;
   retry?: WorkflowRetryContext;
-  condenseBeforeReview?: boolean | undefined;
 }) {
   const budgetError = workflowBudgetError(workflow);
   if (budgetError) return Effect.fail(budgetError);
-  const prompt = condenseBeforeReview
+  const prompt = branch.condenseBeforeReview
     ? buildPreReviewCondensePrompt(workflowPlanSoftTarget(workflow))
     : (isDocumentWorkflow(workflow) ? buildDocumentAuthorPrompt : buildAuthorPrompt)({
         workflow,

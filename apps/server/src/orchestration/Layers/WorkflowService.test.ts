@@ -10100,6 +10100,7 @@ describe("WorkflowService", () => {
       const branchC = harness.getSnapshot().planningWorkflows[0]!.additionalBranches![0]!;
       expect(branchC).toMatchObject({ status: "authoring", planTurnId: null });
       expect(branchC.authorFormatRepairAttempts).toBe(1);
+      expect(branchC.condenseBeforeReview ?? false).toBe(pressure);
       return;
     }
     // Length is otherwise measured only before the merge: the reply is Author C's plan.
@@ -11412,61 +11413,119 @@ describe("WorkflowService", () => {
     ).toBe(false);
   });
 
-  it("auto-retries authoring turns on retryable session errors", async () => {
-    vi.useFakeTimers();
-    const workflow = makeWorkflow({
-      branchA: {
-        ...makeWorkflow().branchA,
-        status: "authoring",
-      },
-    });
-    harness = await createHarness(
-      makeReadModel({
-        workflow,
-        threads: [
-          makeThread({
-            id: ThreadId.makeUnsafe("author-a"),
-            session: {
-              threadId: ThreadId.makeUnsafe("author-a"),
-              status: "running",
-              providerName: "codex",
-              runtimeMode: "full-access",
-              activeTurnId: TurnId.makeUnsafe("author-turn"),
-              lastError: null,
-              updatedAt: NOW,
-            },
-          }),
-        ],
-      }),
-    );
-    await harness.start();
-
-    await harness.emit(
-      makeEvent("thread.session-set", {
-        threadId: ThreadId.makeUnsafe("author-a"),
-        session: {
-          threadId: ThreadId.makeUnsafe("author-a"),
-          status: "error",
-          providerName: "codex",
-          runtimeMode: "full-access",
-          activeTurnId: null,
-          lastError: "429 too many requests for api key pool",
-          updatedAt: NOW,
+  it.each([false, true])(
+    "auto-retries authoring with pending condensation %s",
+    async (condenseBeforeReview) => {
+      vi.useFakeTimers();
+      const workflow = makeWorkflow({
+        branchA: {
+          ...makeWorkflow().branchA,
+          status: "authoring",
+          condenseBeforeReview,
+          authorFormatRepairAttempts: condenseBeforeReview ? 1 : 0,
         },
-      }),
-    );
+      });
+      harness = await createHarness(
+        makeReadModel({
+          workflow,
+          threads: [
+            makeThread({
+              id: ThreadId.makeUnsafe("author-a"),
+              session: {
+                threadId: ThreadId.makeUnsafe("author-a"),
+                status: "running",
+                providerName: "codex",
+                runtimeMode: "full-access",
+                activeTurnId: TurnId.makeUnsafe("author-turn"),
+                lastError: null,
+                updatedAt: NOW,
+              },
+            }),
+          ],
+        }),
+      );
+      await harness.start();
 
-    await vi.advanceTimersByTimeAsync(1);
+      await harness.emit(
+        makeEvent("thread.session-set", {
+          threadId: ThreadId.makeUnsafe("author-a"),
+          session: {
+            threadId: ThreadId.makeUnsafe("author-a"),
+            status: "error",
+            providerName: "codex",
+            runtimeMode: "full-access",
+            activeTurnId: null,
+            lastError: "429 too many requests for api key pool",
+            updatedAt: NOW,
+          },
+        }),
+      );
 
-    expect(lastWorkflowUpsert(harness.dispatched)?.workflow.branchA.status).toBe("authoring");
-    expect(lastWorkflowUpsert(harness.dispatched)?.workflow.branchA.retryCount).toBe(1);
-    expect(lastWorkflowUpsert(harness.dispatched)?.workflow.branchA.error).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
 
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(turnStartsForThread(harness.dispatched, ThreadId.makeUnsafe("author-a"))).toHaveLength(
-      1,
-    );
-  });
+      expect(lastWorkflowUpsert(harness.dispatched)?.workflow.branchA.status).toBe("authoring");
+      expect(lastWorkflowUpsert(harness.dispatched)?.workflow.branchA.retryCount).toBe(1);
+      expect(lastWorkflowUpsert(harness.dispatched)?.workflow.branchA.error).toBeNull();
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      const turns = turnStartsForThread(harness.dispatched, ThreadId.makeUnsafe("author-a"));
+      expect(turns).toHaveLength(1);
+      expect(turns[0]!.message.text.includes("Condense the plan")).toBe(condenseBeforeReview);
+    },
+  );
+
+  it.each(["fresh", "accepted"] as const)(
+    "keeps sibling recovery settled when a %s author retry finishes its delivery recheck",
+    async (mode) => {
+      const base = makeWorkflow();
+      const workflow = makeWorkflow({
+        branchA: {
+          ...base.branchA,
+          status: "revising",
+          revisionCompactionId: CommandId.makeUnsafe("pending-compaction"),
+        },
+        branchB: {
+          ...base.branchB,
+          status: "error",
+          errorStage: "authoring",
+          error: "Author disconnected",
+          condenseBeforeReview: true,
+          authorFormatRepairAttempts: 1,
+        },
+        merge: { ...base.merge, status: "not_started", threadId: null },
+      });
+      const recovered = { ...workflow.branchA, revisionCompactionId: null };
+      const initial = makeReadModel({
+        workflow,
+        threads: [workflow.branchA, workflow.branchB].map((branch) =>
+          makeThread({ id: branch.authorThreadId }),
+        ),
+      });
+      harness = await createHarness(initial, {
+        recheckDelivery: (threadId) =>
+          Effect.sync(() => {
+            // Branch A finishes native recovery while B is waiting on the provider.
+            harness!.setSnapshot({
+              ...initial,
+              planningWorkflows: [{ ...workflow, branchA: recovered, totalCostUsd: 0.25 }],
+            });
+            return mode === "accepted" ? makeProviderTurnDelivery(threadId, "accepted") : null;
+          }),
+      });
+      await Effect.runPromise(harness.service.retryWorkflow({ workflowId: workflow.id }));
+      const saved = harness.getSnapshot().planningWorkflows[0]!;
+      expect(saved.branchA).toEqual(recovered);
+      expect(saved.totalCostUsd).toBe(0.25);
+      expect(saved.branchB.status).toBe("authoring");
+      const turns = turnStartsForThread(harness.dispatched, workflow.branchB.authorThreadId);
+      if (mode === "fresh") {
+        expect(turns).toHaveLength(1);
+        expect(turns[0]!.message.text).toContain("Condense the plan");
+      } else {
+        expect(turns).toHaveLength(0);
+      }
+    },
+  );
 
   const makeAuthoringRetryHarness = async () => {
     const workflow = makeWorkflow({

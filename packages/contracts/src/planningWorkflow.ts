@@ -147,6 +147,8 @@ export const WorkflowBranch = Schema.Struct({
   revisionTurnId: Schema.NullOr(TrimmedNonEmptyString),
   /** Automatic context recovery in progress, before sending the pinned plan and reviews. */
   revisionCompactionId: Schema.optional(Schema.NullOr(CommandId)),
+  /** An author retry must still shorten the draft before reviews start. */
+  condenseBeforeReview: Schema.optional(Schema.Boolean),
   reviews: Schema.Array(WorkflowReview),
   status: WorkflowBranchStatus,
   error: Schema.NullOr(Schema.String),
