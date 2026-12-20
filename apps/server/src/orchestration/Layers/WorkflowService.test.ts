@@ -13457,6 +13457,23 @@ describe("WorkflowService", () => {
       await harness.start();
       const branch = harness.getSnapshot().planningWorkflows[0]!.branchA;
       expect(branch.revisionCompactionId).toBeTruthy();
+      await harness.emit(
+        makeEvent("thread.session-set", {
+          threadId: branch.authorThreadId,
+          session: {
+            threadId: branch.authorThreadId,
+            providerName: "codex",
+            status: "ready",
+            runtimeMode: "full-access",
+            activeTurnId: null,
+            lastError: null,
+            turnCostUsd: 0.25,
+            updatedAt: NOW,
+          },
+        }),
+      );
+      await waitFor(() => harness!.getSnapshot().planningWorkflows[0]?.totalCostUsd === 0.25);
+      expect(turnStartsForThread(harness.dispatched, branch.authorThreadId)).toHaveLength(0);
       for (const requestId of ["stale", branch.revisionCompactionId]) {
         await harness.emit(
           makeEvent("thread.activity-appended", {

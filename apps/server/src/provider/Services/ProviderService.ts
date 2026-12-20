@@ -107,7 +107,11 @@ export interface ProviderServiceShape {
       input: import("@t3tools/contracts").NativeOperationInput,
       apply: (result: unknown) => Effect.Effect<void, ProviderServiceError>,
       prepare?: Effect.Effect<void, ProviderServiceError>,
-      options?: { readonly background?: boolean },
+      options?: {
+        readonly background?: boolean;
+        /** Internal admission for a saved planning revision. Never supplied by RPC clients. */
+        readonly planningRevision?: boolean;
+      },
     ) => Effect.Effect<import("@t3tools/contracts").NativeOperationRecord, ProviderServiceError>;
     readonly list: (
       threadId: ThreadId,

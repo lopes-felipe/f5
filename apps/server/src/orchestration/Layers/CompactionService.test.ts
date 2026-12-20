@@ -294,6 +294,26 @@ async function createHarness(input?: {
   };
 }
 
+function installRevisionAttempt(harness: Awaited<ReturnType<typeof createHarness>>) {
+  const { entry } = workflowArchiveFixture("planning");
+  if (entry.kind !== "planning") throw new Error("Expected a planning workflow");
+  const event = makeCompactRequestedEvent("author-recovery");
+  const commandId = CommandId.makeUnsafe("workflow:compact-plan-revision:author");
+  const workflow = {
+    ...entry.workflow,
+    archivedAt: null,
+    projectId: PROJECT_ID,
+    branchA: {
+      ...entry.workflow.branchA,
+      status: "revising" as const,
+      authorThreadId: THREAD_ID,
+      revisionCompactionId: commandId,
+    },
+  };
+  harness.mutateReadModel((model) => ({ ...model, planningWorkflows: [workflow] }));
+  return { ...event, commandId, payload: { ...event.payload, trigger: "automatic" as const } };
+}
+
 function installApplyReviewsAttempt(
   harness: Awaited<ReturnType<typeof createHarness>>,
 ): WorkflowCompactionRequest {
@@ -533,8 +553,9 @@ describe("CompactionService", () => {
         execute: () => Effect.die("unused"),
         list: () => Effect.succeed([]),
         inspect: () => Effect.die("unused"),
-        executeWithApply: (input, apply) =>
+        executeWithApply: (input, apply, _prepare, options) =>
           Effect.gen(function* () {
+            expect(options?.planningRevision).toBe(status === "stopped");
             operations.push(input.command.kind + ":" + input.generation);
             yield* apply({ native: true });
             return { ...input, state: "completed" as const, createdAt: NOW, updatedAt: NOW };
@@ -580,7 +601,11 @@ describe("CompactionService", () => {
           session: { ...thread.session!, providerName: "codex", status },
         })),
       }));
-      harness.emit(makeCompactRequestedEvent("event-native"));
+      harness.emit(
+        status === "stopped"
+          ? installRevisionAttempt(harness)
+          : makeCompactRequestedEvent("event-native"),
+      );
       await Effect.runPromise(harness.service.drain);
       expect(operations).toEqual(status === "ready" ? ["compact:4"] : ["resume", "compact:4"]);
       expect(
@@ -631,6 +656,41 @@ describe("CompactionService", () => {
     },
   );
 
+  it("estimates replacement instructions instead of the discarded planning transcript", async () => {
+    const harness = await createHarness();
+    disposers.push(harness.dispose);
+    const event = installRevisionAttempt(harness);
+    harness.mutateReadModel((model) => ({
+      ...model,
+      threads: model.threads.map((thread) => ({
+        ...thread,
+        estimatedContextTokens: 160_000,
+        modelContextWindowTokens: 200_000,
+        messages: thread.messages.map((message) => ({ ...message, text: "x".repeat(100_000) })),
+      })),
+    }));
+    harness.emit(event);
+    await Effect.runPromise(harness.service.drain);
+    const record = harness.dispatched.find((command) => command.type === "thread.compacted.record");
+    expect(record?.compaction.estimatedTokens).toBeGreaterThan(0);
+    expect(record?.compaction.estimatedTokens).toBeLessThan(25_000);
+    expect(record?.compaction.summary).toContain("Compacted summary");
+  });
+
+  it("ignores a stale planning command without resuming or compacting the author", async () => {
+    const harness = await createHarness();
+    disposers.push(harness.dispose);
+    const event = installRevisionAttempt(harness);
+    harness.emit({
+      ...event,
+      commandId: CommandId.makeUnsafe("workflow:compact-plan-revision:stale"),
+    });
+    await Effect.runPromise(harness.service.drain);
+    expect(harness.dispatched.some((command) => command.type === "thread.compacted.record")).toBe(
+      false,
+    );
+  });
+
   it("does not record compaction success when stopSession fails", async () => {
     const harness = await createHarness({
       stopSession: () =>
@@ -642,8 +702,9 @@ describe("CompactionService", () => {
     });
     disposers.push(harness.dispose);
 
-    const requestId = CommandId.makeUnsafe("workflow:compact-plan-revision:stop-fail");
-    harness.emit({ ...makeCompactRequestedEvent("event-stop-fail"), commandId: requestId });
+    const event = installRevisionAttempt(harness);
+    const requestId = event.commandId;
+    harness.emit(event);
     await Effect.runPromise(harness.service.drain);
     expect(harness.dispatched).toContainEqual(
       expect.objectContaining({

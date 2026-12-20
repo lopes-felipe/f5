@@ -2243,7 +2243,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
       input: import("@t3tools/contracts").NativeOperationInput,
       apply?: (result: unknown) => Effect.Effect<void, import("../Errors.ts").ProviderServiceError>,
       prepare?: Effect.Effect<void, import("../Errors.ts").ProviderServiceError>,
-      background = false,
+      { background = false, planningRevision = false } = {},
     ) =>
       Effect.gen(function* () {
         if (!nativeCoordinator)
@@ -2305,11 +2305,16 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
               if (!routed.adapter.executeNativeOperation)
                 return yield* nativeError("The provider does not implement this operation.");
               const binding = yield* directory.getBinding(input.threadId);
-              if (
-                Option.isSome(binding) &&
-                readPersistedInstructionContext(binding.value.runtimePayload)
-                  ?.workflowExecutionProfile
-              )
+              const profile = Option.isSome(binding)
+                ? readPersistedInstructionContext(binding.value.runtimePayload)
+                    ?.workflowExecutionProfile
+                : undefined;
+              const authorCompaction =
+                planningRevision &&
+                input.command.kind === "compact" &&
+                routed.adapter.provider === "codex" &&
+                profile === "attended-readonly";
+              if (profile && !authorCompaction)
                 return yield* nativeError(
                   "Native operations are unavailable during a workflow stage.",
                 );
@@ -2523,9 +2528,8 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
             return yield* routed.adapter.inspectNativeOperation(input);
           }),
         ),
-      execute: (input) => executeNativeOperation(input, undefined, undefined, true),
-      executeWithApply: (input, apply, prepare, options) =>
-        executeNativeOperation(input, apply, prepare, options?.background),
+      execute: (input) => executeNativeOperation(input, undefined, undefined, { background: true }),
+      executeWithApply: executeNativeOperation,
     };
     const renameThread: NonNullable<ProviderServiceShape["renameThread"]> = (threadId, title) =>
       withProviderThreadAccess(

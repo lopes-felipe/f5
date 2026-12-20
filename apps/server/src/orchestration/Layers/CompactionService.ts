@@ -1,5 +1,7 @@
 import { timeOrderedUuid } from "@t3tools/shared/ids";
 import { estimateModelContextWindowTokens } from "@t3tools/shared/model";
+import { isArchivedWorkflow, isDeletedWorkflow } from "@t3tools/shared/workflowArchive";
+import { planningBranches } from "@t3tools/shared/workflowParticipants";
 import { makeShutdownSourceScope, registerShutdown } from "../../shutdown.ts";
 import { hasNativeOperationReservation } from "../../provider/nativeOperations.ts";
 import {
@@ -158,6 +160,9 @@ const make = Effect.gen(function* () {
       createdAt: input.createdAt,
     });
 
+  const isRevisionRequest = (event: ThreadCompactRequestedEvent) =>
+    event.commandId?.startsWith("workflow:compact-plan-revision:") === true;
+
   const failPlanningCompaction = (event: ThreadCompactRequestedEvent, detail: string) =>
     appendActivity({
       threadId: event.payload.threadId,
@@ -177,6 +182,23 @@ const make = Effect.gen(function* () {
       if (!thread) {
         return;
       }
+      // A command ID prefix is not authorization. Only the current author of a
+      // saved revision can compact an attended read-only workflow session.
+      const author =
+        isRevisionRequest(event) &&
+        event.payload.direction === null &&
+        event.payload.trigger === "automatic"
+          ? readModel.planningWorkflows
+              .filter((workflow) => !isArchivedWorkflow(workflow) && !isDeletedWorkflow(workflow))
+              .flatMap(planningBranches)
+              .find(
+                (branch) =>
+                  branch.status === "revising" &&
+                  branch.authorThreadId === event.payload.threadId &&
+                  branch.revisionCompactionId === event.commandId,
+              )
+          : undefined;
+      if (isRevisionRequest(event) && !author) return;
       thread = yield* readThreadAfterContextBoundary(thread, Option.getOrUndefined(sql));
       if (
         thread.compaction &&
@@ -273,6 +295,8 @@ const make = Effect.gen(function* () {
                     ),
                   );
               },
+              undefined,
+              { planningRevision: !!author },
             )
             .pipe(
               Effect.catch((error) =>
@@ -441,21 +465,41 @@ const make = Effect.gen(function* () {
         }
       }
 
+      const compaction: ThreadCompaction = {
+        summary: formattedSummary,
+        trigger: event.payload.trigger,
+        estimatedTokens: transcript.estimatedTokens,
+        modelContextWindowTokens: transcript.modelContextWindowTokens,
+        createdAt: completedAt,
+        direction: event.payload.direction,
+        pivotMessageId: event.payload.pivotMessageId,
+        fromTurnCount: transcript.fromTurnCount,
+        toTurnCount: transcript.toTurnCount,
+      };
+      // Revision preflight consumes this projection immediately. Charge the
+      // replacement instructions and summary, not the discarded transcript.
+      const estimatedTokens = author
+        ? yield* Effect.promise(() =>
+            estimateProviderInstructionTokens({
+              provider: author.authorSlot.provider,
+              model: author.authorSlot.model,
+              interactionMode: "plan",
+              instructionContext: buildThreadInstructionContext({
+                thread: { ...latestThread, compaction, interactionMode: "plan" },
+                project: latestReadModel.projects.find(
+                  (entry) => entry.id === latestThread.projectId,
+                ),
+                cwd,
+                workflowExecutionProfile: "attended-readonly",
+              }),
+            }),
+          )
+        : transcript.estimatedTokens;
       yield* orchestrationEngine.dispatch({
         type: "thread.compacted.record",
         commandId: compactionCommandId("record"),
         threadId: latestThread.id,
-        compaction: {
-          summary: formattedSummary,
-          trigger: event.payload.trigger,
-          estimatedTokens: transcript.estimatedTokens,
-          modelContextWindowTokens: transcript.modelContextWindowTokens,
-          createdAt: completedAt,
-          direction: event.payload.direction,
-          pivotMessageId: event.payload.pivotMessageId,
-          fromTurnCount: transcript.fromTurnCount,
-          toTurnCount: transcript.toTurnCount,
-        },
+        compaction: { ...compaction, estimatedTokens },
         createdAt: completedAt,
       });
 
@@ -467,7 +511,7 @@ const make = Effect.gen(function* () {
         payload: {
           requestId: event.commandId,
           trigger: event.payload.trigger,
-          estimatedTokens: transcript.estimatedTokens,
+          estimatedTokens,
           modelContextWindowTokens: transcript.modelContextWindowTokens,
         },
         createdAt: completedAt,
@@ -721,7 +765,7 @@ const make = Effect.gen(function* () {
         );
       }
       const event = item;
-      const planning = event.commandId?.startsWith("workflow:compact-plan-revision:");
+      const planning = isRevisionRequest(event);
       return processEvent(event).pipe(
         Effect.tap((completed) =>
           planning && !completed
@@ -819,7 +863,7 @@ const make = Effect.gen(function* () {
             return Effect.void;
           }
           if (pendingThreadIds.has(event.payload.threadId)) {
-            if (event.commandId?.startsWith("workflow:compact-plan-revision:"))
+            if (isRevisionRequest(event))
               return failPlanningCompaction(
                 event,
                 "Another compaction is already running. Retry when it finishes.",

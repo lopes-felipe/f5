@@ -4983,7 +4983,15 @@ export const makeWorkflowService = Effect.gen(function* () {
         if (author) {
           const branch = requirePlanningBranch(author.workflow, author.branchId);
           if (branch.revisionCompactionId) {
-            yield* finishRevisionCompaction(author.workflow, branch, snapshot);
+            const current =
+              event.type === "thread.session-set"
+                ? yield* recordWorkflowTurnCost(
+                    author.workflow,
+                    event.payload.session.turnCostUsd,
+                    event.occurredAt,
+                  )
+                : author.workflow;
+            yield* finishRevisionCompaction(current, branch, snapshot);
             return;
           }
         }
