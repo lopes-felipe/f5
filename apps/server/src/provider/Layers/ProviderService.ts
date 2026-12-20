@@ -3653,6 +3653,30 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
         });
       });
 
+    const resumeForCompaction: NonNullable<ProviderServiceShape["resumeForCompaction"]> = (
+      threadId,
+    ) =>
+      withSessionOperation(
+        threadId,
+        Effect.gen(function* () {
+          const binding = Option.getOrUndefined(yield* directory.getBinding(threadId));
+          if (
+            binding?.provider !== "codex" ||
+            binding.resumeCursor == null ||
+            readPersistedActiveTurnId(binding.runtimePayload) !== undefined ||
+            hasNativeOperationReservation(threadId)
+          )
+            return null;
+          yield* resolveRoutableSessionUnlocked({
+            threadId,
+            binding: Option.some(binding),
+            operation: "ProviderService.resumeForCompaction",
+            allowRecovery: true,
+          });
+          return yield* getSessionCapabilities(threadId);
+        }),
+      );
+
     const assertSessionAction: ProviderServiceShape["assertSessionAction"] = (input) =>
       Effect.gen(function* () {
         const capabilities = yield* getSessionCapabilities(input.threadId);
@@ -4774,6 +4798,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
       getCapabilities,
       classifyTurnInput,
       getSessionCapabilities,
+      resumeForCompaction,
       assertSessionAction,
       mcpApps,
       readThread: (threadId) => withProviderThreadAccess(threadId, readThread(threadId)),

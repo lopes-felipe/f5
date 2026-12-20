@@ -150,6 +150,7 @@ function makeCompactRequestedEvent(
 async function createHarness(input?: {
   readonly nativeOperations?: ProviderServiceShape["nativeOperations"];
   readonly getSessionCapabilities?: ProviderServiceShape["getSessionCapabilities"];
+  readonly resumeForCompaction?: ProviderServiceShape["resumeForCompaction"];
   readonly compactConversation?: ProviderServiceShape["compactConversation"];
   readonly runOneOffPrompt?: ProviderServiceShape["runOneOffPrompt"];
   readonly stopSession?: ProviderServiceShape["stopSession"];
@@ -221,6 +222,7 @@ async function createHarness(input?: {
     listStartingWorkspaces: () => Effect.succeed([]),
     listSessions: () => Effect.succeed([]),
     ...(input?.nativeOperations ? { nativeOperations: input.nativeOperations } : {}),
+    ...(input?.resumeForCompaction ? { resumeForCompaction: input.resumeForCompaction } : {}),
     getSessionCapabilities: input?.getSessionCapabilities ?? (() => Effect.succeed(null)),
     assertSessionAction: () => Effect.die(new Error("assertSessionAction is unused here")),
     getCapabilities: () => Effect.succeed({ sessionModelSwitch: "restart-session" }),
@@ -523,39 +525,69 @@ describe("CompactionService", () => {
       await Effect.runPromise(coordinator.abandon(THREAD_ID, record.operationId));
     }
   });
-  it("records native whole compaction without stopping the session or generating a summary", async () => {
-    const operations: string[] = [];
-    const nativeOperations: NonNullable<ProviderServiceShape["nativeOperations"]> = {
-      execute: () => Effect.die("unused"),
-      list: () => Effect.succeed([]),
-      inspect: () => Effect.die("unused"),
-      executeWithApply: (input, apply) =>
-        Effect.gen(function* () {
-          operations.push(input.command.kind);
-          yield* apply({ native: true });
-          return { ...input, state: "completed" as const, createdAt: NOW, updatedAt: NOW };
-        }),
-    };
-    const harness = await createHarness({
-      nativeOperations,
-      getSessionCapabilities: () =>
-        Effect.succeed({
-          generation: 4,
-          discovery: "discovered",
-          checkedAt: NOW,
-          actions: [{ action: "nativeCompaction", supported: true }],
-        }),
-      stopSession: () => Effect.die("native compaction must keep the session"),
-      runOneOffPrompt: () => Effect.die("native compaction must not make a summary"),
-    });
-    disposers.push(harness.dispose);
-    harness.emit(makeCompactRequestedEvent("event-native"));
-    await Effect.runPromise(harness.service.drain);
-    expect(operations).toEqual(["compact"]);
-    expect(
-      harness.dispatched.find((command) => command.type === "thread.compacted.record"),
-    ).toMatchObject({ compaction: { kind: "native", direction: null } });
-  });
+  it.each(["ready", "stopped"] as const)(
+    "records native whole compaction for a %s Codex session without generating a summary",
+    async (status) => {
+      const operations: string[] = [];
+      const nativeOperations: NonNullable<ProviderServiceShape["nativeOperations"]> = {
+        execute: () => Effect.die("unused"),
+        list: () => Effect.succeed([]),
+        inspect: () => Effect.die("unused"),
+        executeWithApply: (input, apply) =>
+          Effect.gen(function* () {
+            operations.push(input.command.kind + ":" + input.generation);
+            yield* apply({ native: true });
+            return { ...input, state: "completed" as const, createdAt: NOW, updatedAt: NOW };
+          }),
+      };
+      const active = {
+        generation: 4,
+        discovery: "discovered",
+        checkedAt: NOW,
+        actions: [{ action: "nativeCompaction", supported: true }],
+      } as const;
+      const harness = await createHarness({
+        nativeOperations,
+        getSessionCapabilities: () =>
+          Effect.succeed(
+            status === "ready"
+              ? active
+              : {
+                  ...active,
+                  generation: 3,
+                  actions: [
+                    {
+                      action: "nativeCompaction",
+                      supported: false,
+                      unavailableReason: { code: "no-session", message: "Stopped" },
+                    },
+                  ],
+                },
+          ),
+        resumeForCompaction: () =>
+          Effect.sync(() => {
+            operations.push("resume");
+            return active;
+          }),
+        stopSession: () => Effect.die("native compaction must keep the session"),
+        runOneOffPrompt: () => Effect.die("native compaction must not make a summary"),
+      });
+      disposers.push(harness.dispose);
+      harness.mutateReadModel((model) => ({
+        ...model,
+        threads: model.threads.map((thread) => ({
+          ...thread,
+          session: { ...thread.session!, providerName: "codex", status },
+        })),
+      }));
+      harness.emit(makeCompactRequestedEvent("event-native"));
+      await Effect.runPromise(harness.service.drain);
+      expect(operations).toEqual(status === "ready" ? ["compact:4"] : ["resume", "compact:4"]);
+      expect(
+        harness.dispatched.find((command) => command.type === "thread.compacted.record"),
+      ).toMatchObject({ compaction: { kind: "native", direction: null } });
+    },
+  );
 
   it.each(["from", "up_to"] as const)(
     "keeps %s compaction on the F5 summary path",
@@ -610,8 +642,18 @@ describe("CompactionService", () => {
     });
     disposers.push(harness.dispose);
 
-    harness.emit(makeCompactRequestedEvent("event-stop-fail"));
+    const requestId = CommandId.makeUnsafe("workflow:compact-plan-revision:stop-fail");
+    harness.emit({ ...makeCompactRequestedEvent("event-stop-fail"), commandId: requestId });
     await Effect.runPromise(harness.service.drain);
+    expect(harness.dispatched).toContainEqual(
+      expect.objectContaining({
+        type: "thread.activity.append",
+        activity: expect.objectContaining({
+          kind: "thread.compaction.failed",
+          payload: expect.objectContaining({ requestId }),
+        }),
+      }),
+    );
 
     expect(harness.dispatched.some((command) => command.type === "thread.compacted.record")).toBe(
       false,

@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { PlanningWorkflowId, ProjectId, ThreadId, type PlanningWorkflow } from "@t3tools/contracts";
+import {
+  CommandId,
+  PlanningWorkflowId,
+  ProjectId,
+  ThreadId,
+  type PlanningWorkflow,
+} from "@t3tools/contracts";
 
 import { deriveTimelinePhases, deriveWorkflowThreadLabels } from "./workflowSidebarTimeline";
 import { overallStateFromPhases } from "./workflowTimelineTypes";
@@ -1021,6 +1027,23 @@ describe("deriveWorkflowThreadLabels", () => {
     expect(labels.get(ThreadId.makeUnsafe("author-b"))).toBe("Branch B");
     expect(labels.get(ThreadId.makeUnsafe("merge"))).toBe("Merge");
     expect(labels.has(ThreadId.makeUnsafe("unknown"))).toBe(false);
+  });
+
+  it("shows the recovering author while its sibling can revise", () => {
+    const base = makeWorkflow();
+    const workflow: PlanningWorkflow = {
+      ...base,
+      branchA: {
+        ...base.branchA,
+        status: "revising",
+        revisionCompactionId: CommandId.makeUnsafe("recover"),
+      },
+      branchB: { ...base.branchB, status: "revising" },
+    };
+    expect(deriveTimelinePhases(workflow)[REVISION]!.steps.map((step) => step.label)).toEqual([
+      "Branch A (compacting)",
+      "Branch B",
+    ]);
   });
 
   it("marks a condensing branch's revision step and keeps its thread label", () => {

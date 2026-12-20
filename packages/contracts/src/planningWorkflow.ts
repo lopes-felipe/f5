@@ -145,6 +145,8 @@ export const WorkflowBranch = Schema.Struct({
   planFilePath: Schema.NullOr(TrimmedNonEmptyString),
   planTurnId: Schema.NullOr(TrimmedNonEmptyString),
   revisionTurnId: Schema.NullOr(TrimmedNonEmptyString),
+  /** Automatic context recovery in progress, before sending the pinned plan and reviews. */
+  revisionCompactionId: Schema.optional(Schema.NullOr(CommandId)),
   reviews: Schema.Array(WorkflowReview),
   status: WorkflowBranchStatus,
   error: Schema.NullOr(Schema.String),

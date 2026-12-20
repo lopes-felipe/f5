@@ -237,6 +237,11 @@ export interface ProviderServiceShape {
     threadId: ThreadId,
   ) => Effect.Effect<ProviderSessionCapabilities | null, ProviderServiceError>;
 
+  /** Resume an idle Codex binding with its saved cursor, without sending a user turn. */
+  readonly resumeForCompaction?: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ProviderSessionCapabilities | null, ProviderServiceError>;
+
   /**
    * Re-check generation, executable support and policy for one action.
    * Fails with `ProviderSessionActionUnavailableError` when refused.

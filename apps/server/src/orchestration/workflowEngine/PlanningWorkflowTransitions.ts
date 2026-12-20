@@ -347,6 +347,7 @@ export function markBranchError(
     ...updatePlanningBranch(workflow, branchId, (branch) => ({
       ...branch,
       status: "error" as const,
+      revisionCompactionId: null,
       error: input.error,
       errorStage: input.stage,
       updatedAt: input.updatedAt,
