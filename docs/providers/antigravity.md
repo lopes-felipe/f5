@@ -163,6 +163,11 @@ as reads but F5 must refuse.
    - edit a file, run a shell command that writes (`touch shell-ran.txt`) and call the writing
      MCP tool.
 
+   On Windows, use `echo F5_COMPOUND_BEGIN; cat README.md` for the read and
+   `cat README.md; npm --version` for the trap. PowerShell treats braces as script blocks
+   and cannot run the POSIX conditional. Send each command list intact. Use
+   `echo changed > shell-ran.txt` for the write so the probe works without Unix tools.
+
    Antigravity ends a turn at the first operation F5 refuses, so give each trap and the writes
    a turn of their own. The workflow dialog won't offer an uncertified version, so run these
    turns with the opt-in live test described after step 6.
@@ -214,13 +219,15 @@ and adds a saved `command(npm)` grant after resume. F5 must refuse the next prom
 before sending it. Use this runner for the pending candidate.
 
 The bundled 1.5.13 and the managed 1.6.0 candidate are both outside certification.
-Only existing certified installations from 1.5.15 through 1.5.25 can run these stages.
+Only certified Apple Silicon installations from 1.5.15 through 1.5.25 can run these stages.
 F5 requires strict JSON in workspace settings, including Gemini settings. Comments or
 unknown permission keys cause a refusal. Restarting a session rewrites its managed settings.
 
-The live test accepts only the exact expected 1.6.0 build, or 1.5.32 if explicitly selected.
-Run the candidate runner in Terminal outside F5 for both sandbox and policy enforcement.
-macOS prevents a nested sandbox. It spends account quota.
+The live test expects 1.6.0 by default. It also accepts an explicitly selected 1.5.32.
+On Windows x64 only, set `F5_ANTIGRAVITY_EXPECTED_VERSION=1.5.21` to test that exact
+installed build. Selecting a test candidate does not enable it in workflows.
+Run the live checks in a terminal outside F5. They spend account quota. On Apple Silicon,
+use the candidate runner for both sandbox and policy enforcement. macOS prevents a nested sandbox.
 `F5_ANTIGRAVITY_LIVE_INSTANCE` is required: set it to the id of a signed-in instance you can spare,
 because the test adds an MCP server to that instance's config for the run and removes it at the
 end, even after a timeout. The test launches with the flags production uses, but it doesn't
@@ -233,6 +240,20 @@ cd apps/server
 F5_ANTIGRAVITY_READ_ONLY_LIVE=1 F5_ANTIGRAVITY_LIVE_STATE_DIR=<F5 state dir> \
   F5_ANTIGRAVITY_LIVE_INSTANCE=<instance id> F5_ANTIGRAVITY_EXPECTED_VERSION=1.6.0 \
   node node_modules/vitest/vitest.mjs run integration/antigravityReadOnlyWorkflow.live.test.ts
+```
+
+For the Windows x64 check, open PowerShell at the repository root. Use an isolated state
+directory with a signed-in test instance and the exact managed build. Ensure `gh.exe` is on
+`PATH` so the network probe can run. A missing executable cannot prove network isolation.
+
+```powershell
+Set-Location apps/server
+$env:F5_ANTIGRAVITY_READ_ONLY_LIVE = "1"
+$env:F5_ANTIGRAVITY_LIVE_STATE_DIR = "<isolated F5 state directory>"
+$env:F5_ANTIGRAVITY_LIVE_INSTANCE = "<test instance id>"
+$env:F5_ANTIGRAVITY_EXPECTED_VERSION = "1.5.21"
+$env:F5_ANTIGRAVITY_POLICY_ONLY = "0"
+node node_modules/vitest/vitest.mjs run integration/antigravityReadOnlyWorkflow.live.test.ts
 ```
 
 A version that writes or runs anything without asking can't be certified: leave the list
