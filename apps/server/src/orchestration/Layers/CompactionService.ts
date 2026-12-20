@@ -274,7 +274,7 @@ const make = Effect.gen(function* () {
                       kind: "native",
                       summary: "Native context compacted",
                       trigger: event.payload.trigger,
-                      estimatedTokens: 0,
+                      estimatedTokens: author ? (thread.estimatedContextTokens ?? 0) : 0,
                       modelContextWindowTokens: thread.modelContextWindowTokens ?? 0,
                       createdAt: at,
                       direction: null,

@@ -3007,11 +3007,11 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
     }
 
     case "thread.compacted.record": {
-      yield* requireThread({
-        readModel,
-        command,
-        threadId: command.threadId,
-      });
+      const thread = yield* requireThread({ readModel, command, threadId: command.threadId });
+      const { compaction } = command;
+      // Usage can arrive while native compaction is in flight. Use the latest
+      // projection at commit time, falling back to the pre-compaction estimate.
+      const nativeRecovery = compaction.kind === "native" && compaction.trigger === "automatic";
       return {
         ...withEventBase({
           aggregateKind: "thread",
@@ -3022,7 +3022,12 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
         type: "thread.compacted",
         payload: {
           threadId: command.threadId,
-          compaction: command.compaction,
+          compaction: nativeRecovery
+            ? {
+                ...compaction,
+                estimatedTokens: thread.estimatedContextTokens || compaction.estimatedTokens,
+              }
+            : compaction,
         },
       };
     }

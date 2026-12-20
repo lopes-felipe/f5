@@ -13368,9 +13368,14 @@ describe("WorkflowService", () => {
       });
     });
 
-    it.each(["reviews_saved", "error"] as const)(
-      "recovers a full author from %s and sends the pinned artifacts once",
-      async (statusA) => {
+    it.each([
+      { statusA: "reviews_saved", usage: 7_500 },
+      { statusA: "error", usage: 7_500 },
+      { statusA: "reviews_saved", usage: 202_509 },
+      { statusA: "reviews_saved", usage: 0 },
+    ] as const)(
+      "recovers a full author from $statusA with $usage projected tokens and sends the pinned artifacts once",
+      async ({ statusA, usage }) => {
         const fixture = revisionFixture({
           statusA,
           statusB: statusA === "error" ? "revised" : "reviews_saved",
@@ -13405,7 +13410,7 @@ describe("WorkflowService", () => {
           createdAt: at,
           trigger: "automatic" as const,
           summary: "Native context compacted",
-          estimatedTokens: 0,
+          estimatedTokens: usage,
           modelContextWindowTokens: 258_400,
           direction: null,
           pivotMessageId: null,
@@ -13425,13 +13430,34 @@ describe("WorkflowService", () => {
           ...model,
           threads: model.threads.map((t) =>
             t.id === threadId
-              ? { ...t, compaction, activities: [activity], estimatedContextTokens: 0 }
+              ? { ...t, compaction, activities: [activity], estimatedContextTokens: usage }
               : t,
           ),
         });
         const event = makeEvent("thread.activity-appended", { threadId, activity }, at);
         await harness.emit(event);
         await harness.emit(event);
+        if (usage !== 7_500) {
+          // Completion arrived before provider usage. Neither a legacy zero
+          // placeholder nor the original full context proves the revision fits.
+          await waitFor(
+            () => harness!.getSnapshot().planningWorkflows[0]?.branchA.status === "error",
+          );
+          expect(turnStartsForThread(harness.dispatched, threadId)).toHaveLength(0);
+          const latest = harness.getSnapshot();
+          harness.setSnapshot({
+            ...latest,
+            threads: latest.threads.map((t) =>
+              t.id === threadId ? { ...t, estimatedContextTokens: 7_500 } : t,
+            ),
+          });
+          await Effect.runPromise(
+            harness.service.retryWorkflow({ workflowId: fixture.workflow.id }),
+          );
+          expect(
+            harness.dispatched.filter((cmd) => cmd.type === "thread.compact.request"),
+          ).toHaveLength(1);
+        }
         await waitFor(() => turnStartsForThread(harness!.dispatched, threadId).length > 0);
         const turns = turnStartsForThread(harness.dispatched, threadId);
         expect(turns).toHaveLength(1);

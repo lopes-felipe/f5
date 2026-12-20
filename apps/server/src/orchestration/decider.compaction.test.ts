@@ -94,6 +94,61 @@ async function createThreadReadModel(input?: { readonly running?: boolean }) {
 }
 
 describe("decider compaction validation", () => {
+  it.each([
+    { usage: 202_509, expected: 202_509, timing: "before the usage report" },
+    { usage: 7_500, expected: 7_500, timing: "after the usage report" },
+  ])(
+    "preserves the latest context when native recovery commits $timing",
+    async ({ usage, expected }) => {
+      const model = await createThreadReadModel({ running: true });
+      const thread = model.threads[0]!;
+      const readModel = {
+        ...model,
+        threads: [
+          {
+            ...thread,
+            estimatedContextTokens: usage,
+            session: {
+              ...thread.session!,
+              providerName: "codex" as const,
+              estimatedContextTokens: usage,
+            },
+          },
+        ],
+      };
+      const result = await Effect.runPromise(
+        decideOrchestrationCommand({
+          readModel,
+          command: {
+            type: "thread.compacted.record",
+            commandId: CommandId.makeUnsafe("native-recovery"),
+            threadId: thread.id,
+            createdAt: NOW,
+            compaction: {
+              kind: "native",
+              trigger: "automatic",
+              summary: "Native context compacted",
+              estimatedTokens: 202_509,
+              modelContextWindowTokens: 258_400,
+              direction: null,
+              pivotMessageId: null,
+              fromTurnCount: null,
+              toTurnCount: null,
+              createdAt: NOW,
+            },
+          },
+        }),
+      );
+      const event = Array.isArray(result) ? result[0] : result;
+      const projected = await Effect.runPromise(projectEvent(readModel, { ...event, sequence: 4 }));
+      expect(projected.threads[0]).toMatchObject({
+        estimatedContextTokens: expected,
+        session: { estimatedContextTokens: expected },
+        compaction: { estimatedTokens: expected },
+      });
+    },
+  );
+
   it("emits thread.compact-requested for a valid full compaction request", async () => {
     const readModel = await createThreadReadModel();
 

@@ -15,6 +15,7 @@ import {
   OrchestrationProposedPlanId,
   PlanningWorkflowId,
   type PlanningWorkflow,
+  type ThreadCompaction,
   ThreadId,
   type ThreadTurnStartCommand,
   TurnId,
@@ -8129,7 +8130,7 @@ export function prepareRevisionTurn({
   }>;
   thread?:
     | (WorkflowFitThread & {
-        readonly compaction?: { readonly createdAt: string } | null;
+        readonly compaction?: Pick<ThreadCompaction, "createdAt" | "kind"> | null;
       })
     | undefined;
   createdAt: string;
@@ -8146,6 +8147,11 @@ export function prepareRevisionTurn({
     originalPlanCreatedAt !== undefined &&
     !!thread?.compaction &&
     thread.compaction.createdAt > originalPlanCreatedAt;
+  if (includeOriginalPlan && thread.compaction.kind === "native" && !thread.estimatedContextTokens)
+    return {
+      rejection:
+        "Context usage is unknown after native compaction. Retry when the author reports usage.",
+    };
   const documentType = planningWorkflowDocumentType(workflow);
   const renderRevisionPrompt = (promptReviews: typeof reviews) =>
     (documentType ? buildDocumentRevisionPrompt : buildRevisionPrompt)({

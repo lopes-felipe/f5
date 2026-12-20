@@ -598,6 +598,7 @@ describe("CompactionService", () => {
         ...model,
         threads: model.threads.map((thread) => ({
           ...thread,
+          estimatedContextTokens: 202_509,
           session: { ...thread.session!, providerName: "codex", status },
         })),
       }));
@@ -610,7 +611,13 @@ describe("CompactionService", () => {
       expect(operations).toEqual(status === "ready" ? ["compact:4"] : ["resume", "compact:4"]);
       expect(
         harness.dispatched.find((command) => command.type === "thread.compacted.record"),
-      ).toMatchObject({ compaction: { kind: "native", direction: null } });
+      ).toMatchObject({
+        compaction: {
+          kind: "native",
+          direction: null,
+          estimatedTokens: status === "stopped" ? 202_509 : 0,
+        },
+      });
     },
   );
 
