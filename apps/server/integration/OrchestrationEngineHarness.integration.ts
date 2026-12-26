@@ -17,6 +17,7 @@ import {
   type OrchestrationEvent,
   type OrchestrationCommand,
   type OrchestrationThread,
+  type ThreadTurnStartCommand,
 } from "@t3tools/contracts";
 import {
   Effect,
@@ -24,6 +25,7 @@ import {
   Layer,
   ManagedRuntime,
   Option,
+  Queue,
   Ref,
   Schedule,
   Schema,
@@ -74,6 +76,13 @@ import { SessionNotesServiceLive } from "../src/orchestration/Layers/SessionNote
 import { CodeReviewWorkflowServiceLive } from "../src/orchestration/Layers/CodeReviewWorkflowService.ts";
 import { InvestigationWorkflowServiceLive } from "../src/orchestration/Layers/InvestigationWorkflowService.ts";
 import { WorkflowServiceLive } from "../src/orchestration/Layers/WorkflowService.ts";
+import { WorkflowCompletionRuntimeLive } from "../src/orchestration/Layers/WorkflowCompletionRuntime.ts";
+import { ProviderContinuationRequestsLive } from "../src/provider/ProviderContinuationRequests.ts";
+import { NextTurnQueueStoreLive } from "../src/nextTurnQueue/Layers/NextTurnQueueStore.ts";
+import { NextTurnQueueStore } from "../src/nextTurnQueue/Services/NextTurnQueueStore.ts";
+import { CheckpointDiffQueryLive } from "../src/checkpointing/Layers/CheckpointDiffQuery.ts";
+import { ProjectionThreadRepositoryLive } from "../src/persistence/Layers/ProjectionThreads.ts";
+import { ProjectionProjectRepositoryLive } from "../src/persistence/Layers/ProjectionProjects.ts";
 import { makeAdapterRegistryMock } from "../src/provider/testUtils/providerAdapterRegistryMock.ts";
 import {
   OrchestrationEngineService,
@@ -183,6 +192,7 @@ const tryRuntimePromise = <A>(operation: string, run: () => Promise<A>) =>
   });
 
 export interface OrchestrationIntegrationHarness {
+  readonly takeQueuedTurn: Effect.Effect<ThreadTurnStartCommand>;
   readonly rootDir: string;
   readonly workspaceDir: string;
   readonly dbPath: string;
@@ -454,12 +464,6 @@ export const makeOrchestrationIntegrationHarness = (
     const sessionNotesServiceLayer = SessionNotesServiceLive.pipe(
       Layer.provideMerge(runtimeServicesLayer),
     );
-    const workflowServiceLayer = WorkflowServiceLive.pipe(
-      Layer.provideMerge(runtimeServicesLayer),
-      Layer.provideMerge(OrchestrationProjectionSnapshotQueryLive),
-      Layer.provideMerge(textGenerationLayer),
-      Layer.provideMerge(gitCoreLayer),
-    );
     const codeReviewWorkflowServiceLayer = CodeReviewWorkflowServiceLive.pipe(
       Layer.provideMerge(runtimeServicesLayer),
       Layer.provideMerge(OrchestrationProjectionSnapshotQueryLive),
@@ -470,9 +474,10 @@ export const makeOrchestrationIntegrationHarness = (
       Layer.provideMerge(OrchestrationProjectionSnapshotQueryLive),
       Layer.provideMerge(textGenerationLayer),
     );
+    const notified = yield* Queue.unbounded<ThreadId>();
     const nextTurnQueueDispatcherLayer = Layer.succeed(NextTurnQueueDispatcher, {
       start: Effect.void,
-      notify: () => Effect.void,
+      notify: (id) => Queue.offer(notified, id).pipe(Effect.asVoid),
       drain: Effect.void,
       submitAndSettle: () => Effect.die("unsupported in orchestration harness"),
       getSnapshot: () => Effect.die("unsupported in orchestration harness"),
@@ -492,6 +497,25 @@ export const makeOrchestrationIntegrationHarness = (
       changes: Stream.empty,
       summaryChanges: Stream.empty,
     });
+    const workflowServiceLayer = WorkflowServiceLive.pipe(
+      Layer.provide(
+        CheckpointDiffQueryLive.pipe(
+          Layer.provide(ProjectionProjectRepositoryLive),
+          Layer.provide(ProjectionThreadRepositoryLive),
+        ),
+      ),
+      Layer.provide(
+        WorkflowCompletionRuntimeLive.pipe(
+          Layer.provide(nextTurnQueueDispatcherLayer),
+          Layer.provide(ProviderContinuationRequestsLive),
+          Layer.provide(NextTurnQueueStoreLive),
+        ),
+      ),
+      Layer.provideMerge(runtimeServicesLayer),
+      Layer.provideMerge(OrchestrationProjectionSnapshotQueryLive),
+      Layer.provideMerge(textGenerationLayer),
+      Layer.provideMerge(gitCoreLayer),
+    );
     const providerTurnDeliveryWorkerLayer = ProviderTurnDeliveryWorkerLive.pipe(
       Layer.provideMerge(runtimeServicesLayer),
       Layer.provideMerge(providerCommandReactorLayer),
@@ -504,6 +528,7 @@ export const makeOrchestrationIntegrationHarness = (
       Layer.provideMerge(projectSkillSyncServiceLayer),
       Layer.provideMerge(sessionNotesServiceLayer),
       Layer.provideMerge(workflowServiceLayer),
+      Layer.provideMerge(NextTurnQueueStoreLive),
       Layer.provideMerge(codeReviewWorkflowServiceLayer),
       Layer.provideMerge(investigationWorkflowServiceLayer),
       Layer.provideMerge(nextTurnQueueDispatcherLayer),
@@ -522,6 +547,14 @@ export const makeOrchestrationIntegrationHarness = (
     );
 
     const runtime = ManagedRuntime.make(layer);
+    const queue = yield* Effect.promise(() =>
+      runtime.runPromise(Effect.service(NextTurnQueueStore)),
+    );
+    const takeQueuedTurn = Effect.gen(function* () {
+      const threadId = yield* Queue.take(notified);
+      const state = yield* queue.listByThread(threadId).pipe(Effect.orDie);
+      return state.items[0]!.command;
+    });
     const engine = yield* tryRuntimePromise("load OrchestrationEngine service", () =>
       runtime.runPromise(Effect.service(OrchestrationEngineService)),
     ).pipe(Effect.orDie);
@@ -710,6 +743,7 @@ export const makeOrchestrationIntegrationHarness = (
       workspaceDir,
       dbPath,
       adapterHarness,
+      takeQueuedTurn,
       engine,
       snapshotQuery,
       providerService,

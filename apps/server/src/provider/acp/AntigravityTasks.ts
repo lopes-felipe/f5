@@ -102,12 +102,13 @@ export class AntigravityTasks {
       });
     return events;
   }
-  finish(): TaskEvent[] {
+  finish(parentCompleted = false): TaskEvent[] {
     const events = [...this.active].map((id) => ({
       type: "task.completed" as const,
       payload: {
         taskId: RuntimeTaskId.make(id),
         status: "stopped" as const,
+        ...(parentCompleted ? { disposition: "parent" as const } : {}),
         summary: "Turn ended. Individual agent status is unavailable.",
       },
     }));

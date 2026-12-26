@@ -8,6 +8,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as SqlSchema from "effect/unstable/sql/SqlSchema";
 
 import { toPersistenceDecodeError, toPersistenceSqlError } from "../Errors.ts";
+import { workflowBackgroundWork } from "./WorkflowBackgroundWork.ts";
 import {
   DismissThreadBackgroundWorkInput,
   ExpireThreadBackgroundWorkInput,
@@ -33,6 +34,10 @@ const ThreadBackgroundWorkDbRow = ThreadBackgroundWorkEntry.mapFields(
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const lifecycle = workflowBackgroundWork(sql);
+  const protectedLaunch = sql`EXISTS (SELECT 1 FROM (${lifecycle.protectedLaunches}) p
+    WHERE p.thread_id = projection_thread_background_work.thread_id
+    AND p.item_id = projection_thread_background_work.provider_work_item_id)`;
 
   // Progress is a heartbeat, not a task start. Unknown or completed tasks must
   // not become active merely because delayed progress arrives.
@@ -100,7 +105,8 @@ const make = Effect.gen(function* () {
         provider_instance_id = excluded.provider_instance_id,
         provider_session_identity = excluded.provider_session_identity,
         native_parent_session_id = COALESCE(projection_thread_background_work.native_parent_session_id, excluded.native_parent_session_id),
-        turn_id = COALESCE(excluded.turn_id, projection_thread_background_work.turn_id),
+        turn_id = CASE WHEN ${row.classification ?? null} IS NOT NULL THEN excluded.turn_id
+          ELSE COALESCE(projection_thread_background_work.turn_id, excluded.turn_id) END,
         classification = CASE
           WHEN ${row.classification ?? null} IS NULL
             THEN projection_thread_background_work.classification
@@ -202,8 +208,12 @@ const make = Effect.gen(function* () {
     `,
   });
 
-  const expireStaleQuery = SqlSchema.void({
+  const expireStaleQuery = SqlSchema.findAll({
     Request: ExpireThreadBackgroundWorkInput,
+    Result: Schema.Struct({
+      threadId: ThreadBackgroundWorkEntry.fields.threadId,
+      item: Schema.String,
+    }),
     execute: ({ freshSince, expiredAt }) => sql`
       UPDATE projection_thread_background_work
       SET
@@ -212,6 +222,8 @@ const make = Effect.gen(function* () {
         updated_at = ${expiredAt},
         completed_at = ${expiredAt}
       WHERE active = 1 AND last_seen_at < ${freshSince}
+        AND NOT ${protectedLaunch}
+      RETURNING thread_id AS "threadId", provider_work_item_id AS item
     `,
   });
 
@@ -287,7 +299,7 @@ const make = Effect.gen(function* () {
       WHERE
         active = 1
         AND classification IN ('working', 'monitoring')
-        AND last_seen_at >= ${freshSince}
+        AND (last_seen_at >= ${freshSince} OR ${protectedLaunch})
     `,
   });
 
@@ -302,7 +314,7 @@ const make = Effect.gen(function* () {
           thread_id = ${threadId}
           AND active = 1
           AND classification IN ('working', 'monitoring')
-          AND last_seen_at >= ${freshSince}
+          AND (last_seen_at >= ${freshSince} OR ${protectedLaunch})
       ) THEN 1 ELSE 0 END AS found
     `,
   });
@@ -311,7 +323,7 @@ const make = Effect.gen(function* () {
     Effect.gen(function* () {
       yield* sql`
         DELETE FROM projection_thread_background_work
-        WHERE rowid IN (
+        WHERE active = 0 AND rowid IN (
           SELECT rowid
           FROM (
             SELECT
@@ -327,13 +339,17 @@ const make = Effect.gen(function* () {
       `;
       yield* sql`
         DELETE FROM projection_thread_background_work
-        WHERE rowid IN (
+        WHERE active = 0 AND rowid IN (
           SELECT rowid
           FROM projection_thread_background_work
           ORDER BY active DESC, updated_at DESC, thread_id ASC, provider_work_item_id ASC
           LIMIT -1 OFFSET ${MAX_BACKGROUND_WORK_ROWS_TOTAL}
         )
       `;
+      yield* sql`DELETE FROM workflow_background_launches WHERE thread_id NOT IN
+        (SELECT thread_id FROM (${lifecycle.activeThreads}) WHERE thread_id IS NOT NULL)`;
+      yield* sql`DELETE FROM workflow_background_turns WHERE thread_id NOT IN
+        (SELECT thread_id FROM (${lifecycle.activeThreads}) WHERE thread_id IS NOT NULL)`;
     }).pipe(Effect.mapError(toPersistenceSqlError("ThreadBackgroundWorkRepository.prune")));
 
   const upsertTransition: ThreadBackgroundWorkRepositoryShape["upsertTransition"] = (row) =>
@@ -347,9 +363,20 @@ const make = Effect.gen(function* () {
     );
 
   const expireStale: ThreadBackgroundWorkRepositoryShape["expireStale"] = (input) =>
-    expireStaleQuery(input).pipe(
-      Effect.mapError(toPersistenceSqlError("ThreadBackgroundWorkRepository.expireStale")),
-    );
+    sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const changed = new Set<import("@t3tools/contracts").ThreadId>();
+          for (const row of yield* expireStaleQuery(input)) {
+            const expired =
+              yield* sql`UPDATE workflow_background_launches SET outcome = 'expired', needs_result = 1
+          WHERE thread_id = ${row.threadId} AND item_id = ${row.item} AND outcome = 'active' RETURNING 1`;
+            if (expired.length) changed.add(row.threadId);
+          }
+          return [...changed];
+        }),
+      )
+      .pipe(Effect.mapError(toPersistenceSqlError("ThreadBackgroundWorkRepository.expireStale")));
 
   const dismiss: ThreadBackgroundWorkRepositoryShape["dismiss"] = (input) =>
     (input.workItemIds !== undefined && input.workItemIds.length === 0
@@ -393,6 +420,24 @@ const make = Effect.gen(function* () {
     );
 
   return {
+    readWorkflowWork: lifecycle.read,
+    recordLifecycle: (event, row) =>
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const changed = yield* lifecycle.record(event, row);
+            if (row) yield* upsertQuery(row);
+            if (event.type === "session.exited")
+              yield* markThreadInactiveQuery({
+                threadId: event.threadId,
+                completedAt: event.createdAt,
+              });
+            return changed;
+          }),
+        )
+        .pipe(
+          Effect.mapError(toPersistenceSqlError("ThreadBackgroundWorkRepository.recordLifecycle")),
+        ),
     getOwnedEntries: ({ threadId, workItemIds }) =>
       workItemIds.length === 0
         ? Effect.succeed([])

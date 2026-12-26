@@ -724,6 +724,7 @@ async function findDetachedInvokeRecord(
  */
 export const readAntigravityChildrenAtWork = Effect.fn("readAntigravityChildrenAtWork")(
   function* (input: {
+    readonly previouslyActive?: boolean;
     readonly profileDirectory: string;
     readonly rootSessionId: string;
     readonly toolCallIds: ReadonlyArray<string>;
@@ -735,7 +736,8 @@ export const readAntigravityChildrenAtWork = Effect.fn("readAntigravityChildrenA
         profileRoot === undefined
           ? undefined
           : await listDetachedChildIds(profileRoot, input.rootSessionId);
-      if (profileRoot === undefined || childIds === undefined) return [];
+      if (profileRoot === undefined || childIds === undefined)
+        return input.previouslyActive ? input.toolCallIds : [];
       const reported = new Set(
         (await readInbox(profileRoot, input.rootSessionId)).map((message) =>
           // The runtime's idle notice identifies the child in its metadata.
@@ -760,6 +762,10 @@ export const readAntigravityChildrenAtWork = Effect.fn("readAntigravityChildrenA
     return yield* Effect.tryPromise({
       try: read,
       catch: (cause) => new AntigravityChildWorkReadError({ cause }),
-    }).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+    }).pipe(
+      Effect.orElseSucceed(
+        (): ReadonlyArray<string> => (input.previouslyActive ? input.toolCallIds : []),
+      ),
+    );
   },
 );

@@ -1668,6 +1668,7 @@ export function mapToRuntimeEvents(
         type: "task.started",
         payload: {
           taskId: asRuntimeTaskId(taskId),
+          parentBookkeeping: true,
           ...(asString(msg?.collaboration_mode_kind)
             ? { taskType: asString(msg?.collaboration_mode_kind) }
             : {}),

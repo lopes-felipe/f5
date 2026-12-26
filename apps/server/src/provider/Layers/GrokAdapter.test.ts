@@ -86,7 +86,7 @@ it.layer(GrokAdapterHardeningTestLayer)("GrokAdapterLive ACP hardening", (it) =>
               event.type === "task.completed" ||
               event.type === "turn.completed"),
         ),
-        Stream.takeUntil((event) => event.type === "turn.completed"),
+        Stream.takeUntil((event) => event.type === "task.completed"),
         Stream.runCollect,
         Effect.forkScoped({ startImmediately: true }),
       );
@@ -98,11 +98,12 @@ it.layer(GrokAdapterHardeningTestLayer)("GrokAdapterLive ACP hardening", (it) =>
       const observed = yield* Fiber.join(events);
       assert.deepEqual(
         observed.map((event) => event.type),
-        ["task.started", "task.completed", "turn.completed"],
+        ["task.started", "turn.completed", "task.completed"],
       );
       const completion = observed.find((event) => event.type === "task.completed");
       assert.deepEqual(completion?.payload, {
         taskId: RuntimeTaskId.make("background-command"),
+        disposition: "unobserved",
         status: "failed",
         summary: "command failed",
       });

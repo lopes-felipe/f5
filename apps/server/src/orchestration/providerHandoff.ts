@@ -4,6 +4,7 @@
  * ahead of the user's request. No model call is made; the selection is a pure
  * function of the thread, the budget and the request.
  */
+import { workflowStageBlock } from "@t3tools/shared/proposedPlan";
 import {
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type OrchestrationMessage,
@@ -63,7 +64,10 @@ export function captureSideChatContext(
     effectiveMode: "full" as const,
     messages: source.messages.slice(-200).map((message) => ({
       ...message,
-      text: message.text.slice(0, HANDOFF_MESSAGE_MAX_CHARS),
+      text: (message.role === "assistant"
+        ? workflowStageBlock(message.text).text
+        : message.text
+      ).slice(0, HANDOFF_MESSAGE_MAX_CHARS),
     })),
     summary: source.summary?.slice(0, HANDOFF_SUMMARY_MAX_CHARS) ?? null,
   };
@@ -304,7 +308,9 @@ function renderWithinBudget(
   const selected = new Map<string, string>();
   const priority = priorityOrder(input.source.messages);
   for (const message of priority) {
-    const text = stripContextHandoffBlocks(message.text).trim();
+    const text = stripContextHandoffBlocks(
+      message.role === "assistant" ? workflowStageBlock(message.text).text : message.text,
+    ).trim();
     const capped = truncateForHandoff(text, HANDOFF_MESSAGE_MAX_CHARS);
     const cost = renderMessageEntry(message, capped).length + ENTRY_SEPARATOR_CHARS;
     if (cost <= remaining) {

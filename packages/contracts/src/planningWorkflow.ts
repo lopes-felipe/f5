@@ -195,7 +195,35 @@ export const WorkflowMerge = Schema.Struct({
 });
 export type WorkflowMerge = typeof WorkflowMerge.Type;
 
+export const WorkflowStageCompletion = Schema.Struct({
+  stage: Schema.Literals(["implementation", "apply-feedback"]),
+  root: Schema.NullOr(CommandId),
+  revision: NonNegativeInt,
+  turns: Schema.Array(TurnId),
+  pending: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      outcome: Schema.String,
+    }),
+  ),
+  passive: Schema.Array(Schema.String),
+  required: Schema.Array(Schema.String),
+  waiting: Schema.Array(Schema.String),
+  processed: Schema.Array(Schema.String),
+  continuation: Schema.optional(
+    Schema.Struct({
+      commandId: CommandId,
+      createdAt: IsoDateTime,
+      results: Schema.Array(Schema.String),
+    }),
+  ),
+  assistantMessageId: Schema.optional(MessageId),
+});
+export type WorkflowStageCompletion = typeof WorkflowStageCompletion.Type;
+
 export const WorkflowImplementation = Schema.Struct({
+  completion: Schema.optional(WorkflowStageCompletion),
+  waitingReason: Schema.optional(Schema.Literals(["work", "results", "implementation"])),
   localWorkspaceRoot: Schema.optional(FilesystemPath),
   implementationDispatchCommandId: WorkflowStageDispatchCommandId,
   implementationSlot: WorkflowModelSlot,

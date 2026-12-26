@@ -39,7 +39,7 @@ describe("Grok background tasks", () => {
     expect(completions.drain(tasks)).toEqual([
       {
         type: "task.completed",
-        payload: { taskId: "shell-1", status: "completed" },
+        payload: { taskId: "shell-1", status: "completed", disposition: "unobserved" },
       },
     ]);
   });
@@ -66,7 +66,12 @@ describe("Grok background tasks", () => {
         {
           type: "task.completed",
           turnId,
-          payload: { taskId: "shell-1", status: "failed", summary: "failed" },
+          payload: {
+            taskId: "shell-1",
+            status: "failed",
+            summary: "failed",
+            disposition: "unobserved",
+          },
         },
       ]);
       expect(tasks.has("shell-1")).toBe(false);
@@ -82,7 +87,7 @@ describe("Grok background tasks", () => {
       {
         type: "task.started",
         turnId,
-        payload: { taskId: id, taskType, description },
+        payload: { taskId: id, taskType, description, toolUseId: "call-1" },
       },
     ]);
     expect(update(output)).toEqual([]);
@@ -104,7 +109,12 @@ describe("Grok background tasks", () => {
       {
         type: "task.started",
         turnId,
-        payload: { taskId: "shell-1", taskType: "shell", description: "Background command" },
+        payload: {
+          taskId: "shell-1",
+          taskType: "shell",
+          description: "Background command",
+          toolUseId: "call-1",
+        },
       },
     ]);
   });

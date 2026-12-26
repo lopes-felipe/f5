@@ -1,4 +1,5 @@
 import { timeOrderedUuid } from "@t3tools/shared/ids";
+import { ownsResultSubmission } from "../../orchestration/Layers/WorkflowCompletionRuntime.ts";
 import { isBoundScheduledSubmission, scheduledSendGate } from "../../scheduledTasks/sendGate.ts";
 import { registerShutdown } from "../../shutdown.ts";
 import { makeQueueRetryScheduler } from "../retryScheduler.ts";
@@ -918,6 +919,14 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
           }
         }
       }
+      const resultCommand = item.command.commandId.startsWith("workflow:results:")
+        ? item.command
+        : null;
+      if (resultCommand && !ownsResultSubmission(yield* engine.getReadModel(), resultCommand)) {
+        yield* store.softDelete({ itemId: item.itemId, expectedUpdatedAt: item.updatedAt });
+        yield* publishChanged(threadId);
+        return;
+      }
       const leaseOwner = `next-turn-queue:${process.pid}:${crypto.randomUUID()}`;
       const claimed = yield* store.claim({
         itemId: item.itemId,
@@ -998,6 +1007,7 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
                 expectedTurnId: claimed.item.command.expectedTurnId,
               }
             : { ...command, type: "thread.turn.start" },
+          resultCommand ? (model) => ownsResultSubmission(model, resultCommand) : undefined,
         ),
       );
       yield* finishDispatch(item.itemId);
@@ -1542,6 +1552,11 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
           Effect.provideService(ServerSettingsService, restartSettingsOption.value),
         )
       : recoverRestartTurnMarkers;
+    const markers = yield* sqlOption.value<{
+      threadId: ThreadId;
+    }>`SELECT thread_id AS "threadId" FROM restart_turn_markers`.pipe(
+      Effect.mapError(storageError),
+    );
     const resumed = yield* recovery.pipe(
       Effect.provideService(SqlClient.SqlClient, sqlOption.value),
       Effect.provideService(OrchestrationEngineService, engine),
@@ -1549,6 +1564,16 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
       Effect.mapError(storageError),
     );
     for (const threadId of resumed) yield* notify(threadId);
+    if (markers.length) {
+      const remaining = yield* sqlOption.value<{
+        threadId: ThreadId;
+      }>`SELECT thread_id AS "threadId" FROM restart_turn_markers`.pipe(
+        Effect.mapError(storageError),
+      );
+      const pending = new Set(remaining.map((marker) => marker.threadId));
+      for (const marker of markers)
+        if (!pending.has(marker.threadId)) yield* publishChanged(marker.threadId);
+    }
   });
 
   let safetySweepCount = 0;

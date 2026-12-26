@@ -2,6 +2,7 @@ import { isDocumentWorkflow, documentReaderPassPhase } from "@t3tools/shared/doc
 import type { PlanningWorkflowSummary as PlanningWorkflow } from "@t3tools/contracts";
 import {
   canRetryFailedPlanningWorkflow,
+  implementationWaitingLabel,
   planningWorkflowBranchFailureStage,
 } from "@t3tools/shared/planningWorkflow";
 import {
@@ -109,6 +110,8 @@ export function planningWorkflowStatusLabel(workflow: PlanningWorkflow): string 
     if (phase === "polishing") return "Polishing";
   }
   if (workflow.implementation) {
+    const waiting = implementationWaitingLabel(workflow.implementation);
+    if (waiting) return waiting;
     switch (workflow.implementation.status) {
       case "implementing":
         return "Implementing";

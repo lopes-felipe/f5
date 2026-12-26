@@ -3083,7 +3083,9 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                 yield* ctx.acp.awaitEventBarrier;
                 for (const eventData of nativeChildren.length
                   ? ctx.antigravityTasks.settleDetached(nativeChildren)
-                  : ctx.antigravityTasks.finish())
+                  : ctx.antigravityTasks.finish(
+                      !nativeFailure && result.stopReason !== "cancelled",
+                    ))
                   yield* offerRuntimeEvent({
                     ...eventData,
                     ...(yield* makeEventStamp(ctx)),
@@ -3102,6 +3104,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                         profileDirectory,
                         rootSessionId: ctx.acpSessionId,
                         toolCallIds: observed,
+                        previouslyActive: true,
                       });
                       for (const eventData of ctx.antigravityTasks.settleDetached(atWork, observed))
                         yield* offerRuntimeEvent({
@@ -3156,7 +3159,6 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                     },
                   });
                 ctx.completedTurnId = prepared.turnId;
-                if (PROVIDER === "grok") yield* emitBackgroundTaskCompletions(ctx, prepared.turnId);
                 const usageLimit =
                   nativeFailure?.class === "usage_limit"
                     ? {
@@ -3202,6 +3204,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                     stopReason: result.stopReason ?? null,
                   },
                 });
+                if (PROVIDER === "grok") yield* emitBackgroundTaskCompletions(ctx, prepared.turnId);
               }
 
               return {

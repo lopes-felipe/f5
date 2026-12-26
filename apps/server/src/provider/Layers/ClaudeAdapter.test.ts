@@ -2373,6 +2373,63 @@ describe("ClaudeAdapterLive", () => {
     }).pipe(Effect.provide(harness.layer));
   });
 
+  it.effect("binds a background shell notification to its synthetic result turn", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: "claudeAgent",
+        runtimeMode: "full-access",
+      });
+      const parent = yield* adapter.sendTurn({
+        threadId: THREAD_ID,
+        input: "render",
+        attachments: [],
+      });
+      emitBashToolStart(harness.query, { toolUseId: "render-tool" });
+      emitBackgroundToolResult(harness.query, { taskId: "renderer", toolUseId: "render-tool" });
+      emitClaudeSuccessResult(harness.query);
+      const events = yield* adapter.streamEvents.pipe(
+        Stream.takeUntil((e) => e.type === "turn.completed"),
+        Stream.runCollect,
+      );
+      const launch = events.find((e) => e.type === "task.started");
+      assert.equal(launch?.turnId, parent.turnId);
+      assert.equal(launch?.payload.resultHandling, "native");
+      assert.equal(launch?.payload.toolUseId, "render-tool");
+      harness.query.emit({
+        type: "system",
+        subtype: "task_notification",
+        task_id: "renderer",
+        status: "completed",
+        uuid: "shell-done",
+        session_id: BACKGROUND_SESSION_ID,
+      } as unknown as SDKMessage);
+      harness.query.emit({
+        type: "assistant",
+        uuid: "checking",
+        parent_tool_use_id: null,
+        session_id: BACKGROUND_SESSION_ID,
+        message: { content: [{ type: "text", text: "Verifying" }] },
+      } as unknown as SDKMessage);
+      const wake = yield* adapter.streamEvents.pipe(
+        Stream.takeUntil((e) => e.type === "turn.started"),
+        Stream.runCollect,
+      );
+      assert.equal(wake.find((e) => e.type === "task.completed")?.turnId, parent.turnId);
+      const started = wake.find((e) => e.type === "turn.started");
+      assert.notEqual(started?.turnId, parent.turnId);
+      assert.deepEqual(started?.payload.backgroundResults, ["renderer"]);
+      yield* adapter.sendTurn({ threadId: THREAD_ID, input: "another message", attachments: [] });
+      const forced = yield* adapter.streamEvents.pipe(
+        Stream.takeUntil((e) => e.type === "turn.completed"),
+        Stream.runCollect,
+      );
+      assert.equal(forced.find((e) => e.type === "turn.completed")?.payload.state, "cancelled");
+    }).pipe(Effect.provide(harness.layer));
+  });
+
   for (const notificationFirst of [true, false]) {
     it.effect(`closes background tools once with notification-first=${notificationFirst}`, () => {
       const harness = makeHarness();
@@ -9500,7 +9557,10 @@ describe("ClaudeAdapterLive", () => {
       return Effect.gen(function* () {
         const adapter = yield* ClaudeAdapter;
 
-        const runtimeEventsFiber = yield* Stream.take(adapter.streamEvents, 10).pipe(
+        const runtimeEventsFiber = yield* adapter.streamEvents.pipe(
+          Stream.takeUntil(
+            (e) => e.type === "task.completed" && e.payload.taskId === "task-bg-failed",
+          ),
           Stream.runCollect,
           Effect.forkChild,
         );
@@ -9541,6 +9601,10 @@ describe("ClaudeAdapterLive", () => {
 
         const completion = runtimeEvents.find(
           (event) => event.type === "item.completed" && String(event.itemId) === "tool-bg-failed",
+        );
+        assert.equal(
+          runtimeEvents.find((e) => e.type === "task.completed")?.payload.status,
+          "failed",
         );
         assert.equal(completion?.type, "item.completed");
         if (completion?.type === "item.completed") {

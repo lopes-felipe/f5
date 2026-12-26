@@ -181,6 +181,7 @@ function normalizeFixtureEvent(rawEvent: Record<string, unknown>): ProviderRunti
 }
 
 export interface TestProviderAdapterHarness {
+  readonly emitBackgroundEvent: (event: FixtureProviderRuntimeEvent) => Effect.Effect<void>;
   readonly adapter: ProviderAdapterShape<ProviderAdapterError>;
   readonly provider: "codex";
   readonly queueTurnResponse: (
@@ -594,6 +595,18 @@ export const makeTestProviderAdapterHarness = (options?: MakeTestProviderAdapter
     return {
       adapter,
       provider,
+      emitBackgroundEvent: (event) =>
+        Effect.gen(function* () {
+          const state = sessions.get(ThreadId.makeUnsafe(event.threadId));
+          if (!state) return yield* Effect.die(new Error("No active test session"));
+          yield* emit(
+            normalizeFixtureEvent({
+              ...event,
+              ...state.eventIdentity,
+              sessionId: RuntimeSessionId.makeUnsafe(event.threadId),
+            }),
+          );
+        }),
       queueTurnResponse,
       queueTurnResponseForNextSession,
       getStartCount,

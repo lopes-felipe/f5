@@ -66,6 +66,7 @@ export class GrokBackgroundTaskCompletions {
         ...(task.turnId !== undefined && task.turnId === turnId ? { turnId } : {}),
         payload: {
           taskId: task.payload.taskId,
+          disposition: "unobserved",
           status: result.failed ? "failed" : "completed",
           ...(result.output ? { summary: result.output.split("\n")[0]!.slice(0, 1000) } : {}),
         },
@@ -155,7 +156,12 @@ export function buildGrokBackgroundTaskEvents(input: {
     tasks.set(id, task);
     events.push({
       type: "task.started",
-      payload: { taskId: task.payload.taskId, taskType, description },
+      payload: {
+        taskId: task.payload.taskId,
+        taskType,
+        description,
+        ...(toolUseId ? { toolUseId } : {}),
+      },
       ...attribution(task),
     });
     return task;

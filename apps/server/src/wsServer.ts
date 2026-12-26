@@ -980,6 +980,7 @@ export type ServerCoreRuntimeServices =
 
 export type ServerRuntimeServices =
   | ServerCoreRuntimeServices
+  | import("./provider/ProviderContinuationRequests.ts").ProviderContinuationRequests
   | CheckpointStore
   | GitManager
   | GitCore

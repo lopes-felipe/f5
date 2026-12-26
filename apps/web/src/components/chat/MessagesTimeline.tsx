@@ -2,6 +2,7 @@ import { settleListScroll } from "./settleListScroll";
 import { AttachmentImage } from "../AttachmentImage";
 import { ThreadFindContext } from "./threadFindContext";
 import { watchThreadFindHighlights } from "./threadFindHighlights";
+import { workflowStageBlock } from "@t3tools/shared/proposedPlan";
 import {
   HtmlRenderVersionsContext,
   newestHtmlRenderVersions,
@@ -3582,10 +3583,12 @@ function AssistantMessageRowContent(props: {
     showReasoningExpanded,
     timestampFormat,
   } = useTimelineRowContext();
-  const messageText = row.message.text || (row.message.streaming ? "" : "(empty response)");
-  const settledText = !row.message.streaming && row.message.text.length > 0;
+  const rawText = row.message.streaming
+    ? row.message.text
+    : workflowStageBlock(row.message.text).text;
+  const messageText = rawText || (row.message.streaming ? "" : "(empty response)");
+  const settledText = !row.message.streaming && rawText.length > 0;
   const messageId = row.message.id;
-  const rawText = row.message.text;
   const reasoning = messageReasoningContent(row.message);
   const reasoningText = reasoning.text;
   const reasoningTokens = row.message.reasoningTokens ?? 0;

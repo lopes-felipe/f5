@@ -6,7 +6,9 @@ import type {
   ThreadId,
   TurnId,
 } from "@t3tools/contracts";
-import { Effect, Layer, Option, Queue, ServiceMap } from "effect";
+import { Effect, Layer, Option, Queue, ServiceMap, PubSub, Stream } from "effect";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
+import { workflowBackgroundWork } from "../persistence/Layers/WorkflowBackgroundWork.ts";
 
 export interface ProviderContinuationRequest {
   readonly requestId: string;
@@ -25,6 +27,8 @@ export interface ProviderContinuationRequest {
   readonly clearIfCurrent: Effect.Effect<void>;
 }
 interface ProviderContinuationRequestsShape {
+  readonly pendingFor: (threadId: ThreadId) => ProviderContinuationRequest | undefined;
+  readonly changes: Stream.Stream<ThreadId>;
   /** Refused admission must stop the native wake; a request is never silently discarded. */
   readonly offer: (request: ProviderContinuationRequest) => Effect.Effect<boolean>;
   readonly take: Effect.Effect<ProviderContinuationRequest>;
@@ -35,47 +39,71 @@ export class ProviderContinuationRequests extends ServiceMap.Service<
   ProviderContinuationRequestsShape
 >()("t3/provider/ProviderContinuationRequests") {}
 
-export const makeProviderContinuationRequests = Effect.gen(function* () {
-  const queue = yield* Queue.dropping<ProviderContinuationRequest>(
-    MAX_NATIVE_CONTINUATION_REQUESTS,
-  );
-  const pending = new Map<ThreadId, ProviderContinuationRequest>();
-  let closed = false;
-  yield* Effect.addFinalizer(() =>
-    Effect.gen(function* () {
-      closed = true;
-      yield* Queue.shutdown(queue);
-      const requests = [...pending.values()];
-      pending.clear();
-      yield* Effect.forEach(
-        requests,
-        (request) => request.clearIfCurrent.pipe(Effect.ignoreCause),
-        { concurrency: 4, discard: true },
-      );
-    }),
-  );
-  return {
-    offer: (request) =>
+const makeRequests = (record?: ReturnType<typeof workflowBackgroundWork>["nativeWake"]) =>
+  Effect.gen(function* () {
+    const queue = yield* Queue.dropping<ProviderContinuationRequest>(
+      MAX_NATIVE_CONTINUATION_REQUESTS,
+    );
+    const pending = new Map<ThreadId, ProviderContinuationRequest>();
+    const changes = yield* PubSub.unbounded<ThreadId>();
+    let closed = false;
+    yield* Effect.addFinalizer(() =>
       Effect.gen(function* () {
-        if (closed) return false;
-        const previous = pending.get(request.threadId);
-        if (previous === request) return true;
-        if (previous && (yield* previous.status) === "pending") return false;
-        if (pending.size >= MAX_NATIVE_CONTINUATION_REQUESTS) return false;
-        pending.set(request.threadId, request);
-        const accepted = yield* Queue.offer(queue, request);
-        if (!accepted && pending.get(request.threadId) === request)
-          pending.delete(request.threadId);
-        return accepted;
+        closed = true;
+        yield* Queue.shutdown(queue);
+        const requests = [...pending.values()];
+        pending.clear();
+        yield* Effect.forEach(
+          requests,
+          (request) => request.clearIfCurrent.pipe(Effect.ignoreCause),
+          { concurrency: 4, discard: true },
+        );
       }),
-    take: Queue.take(queue),
-    settle: (request) =>
-      Effect.sync(() => {
-        if (pending.get(request.threadId) === request) pending.delete(request.threadId);
-      }),
-  } satisfies ProviderContinuationRequestsShape;
-});
+    );
+    return {
+      pendingFor: (id) => pending.get(id),
+      changes: Stream.fromPubSub(changes),
+      offer: (request) =>
+        Effect.gen(function* () {
+          if (closed) return false;
+          const previous = pending.get(request.threadId);
+          if (previous === request) return true;
+          if (previous && (yield* previous.status) === "pending") return false;
+          if (pending.size >= MAX_NATIVE_CONTINUATION_REQUESTS) return false;
+          pending.set(request.threadId, request);
+          const saved =
+            !record ||
+            (yield* record(request, false).pipe(
+              Effect.tapError((error) => Effect.logError("Unable to persist native wake", error)),
+              Effect.isSuccess,
+            ));
+          const accepted = saved && (yield* Queue.offer(queue, request));
+          if (!accepted && pending.get(request.threadId) === request)
+            pending.delete(request.threadId);
+          yield* PubSub.publish(changes, request.threadId);
+          return accepted;
+        }),
+      take: Queue.take(queue),
+      settle: (request) =>
+        Effect.gen(function* () {
+          if (pending.get(request.threadId) === request) {
+            if (record && (yield* request.status) !== "adopted") {
+              yield* record(request, true).pipe(
+                Effect.catch((error) =>
+                  Effect.logError("Unable to record rejected native wake", error),
+                ),
+              );
+            }
+            pending.delete(request.threadId);
+            yield* PubSub.publish(changes, request.threadId);
+          }
+        }),
+    } satisfies ProviderContinuationRequestsShape;
+  });
+export const makeProviderContinuationRequests = makeRequests();
 export const ProviderContinuationRequestsLive = Layer.effect(
   ProviderContinuationRequests,
-  makeProviderContinuationRequests,
+  Effect.flatMap(SqlClient.SqlClient.asEffect(), (sql) =>
+    makeRequests(workflowBackgroundWork(sql).nativeWake),
+  ),
 );
