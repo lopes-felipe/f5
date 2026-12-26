@@ -11,7 +11,10 @@ import { parseGenericCliVersion } from "./providerSnapshot.ts";
 
 /** First Claude Code release that honors `onFailure` on SDK hook matchers. */
 export const CLAUDE_HOOK_ON_FAILURE_MIN_VERSION = "2.1.317";
-const VERSION_TIMEOUT_MS = 10_000;
+/** First CLI releases accepting the respective inline initialize fields. */
+export const CLAUDE_MCP_INITIALIZE_DELIVERY_MIN_VERSION = "2.1.326";
+export const CLAUDE_SETTINGS_INITIALIZE_DELIVERY_MIN_VERSION = "2.1.327";
+const VERSION_TIMEOUT_MS = 2_000;
 /** A wrapper can start another binary without changing itself, so answers expire. */
 const VERSION_TTL_MS = 10 * 60_000;
 /** Failed or hung probes are cached briefly so they cannot add the timeout to every launch. */
@@ -52,21 +55,21 @@ export function clearClaudeExecutableVersionCache(): void {
  * `claude --version` of a custom executable, cached per file identity. Undefined when the
  * executable cannot run or prints no version; callers then keep the older behavior.
  */
-export function readClaudeExecutableVersion(
+export async function readClaudeExecutableVersion(
   binaryPath: string,
   environment: NodeJS.ProcessEnv,
   cwd?: string,
 ): Promise<string | undefined> {
-  let invocation: ReturnType<typeof resolveClaudeCliInvocation>;
+  let invocation: Awaited<ReturnType<typeof resolveClaudeCliInvocation>>;
   try {
-    invocation = resolveClaudeCliInvocation(
+    invocation = await resolveClaudeCliInvocation(
       binaryPath,
       ["--version"],
       environment,
       cwd ? { cwd } : {},
     );
   } catch {
-    return Promise.resolve(undefined);
+    return undefined;
   }
   const key = claudeVersionCacheKey(invocation);
   const cached = versions.get(key);
@@ -109,4 +112,75 @@ export function claudeHookOnFailureSupported(
     executableVersion !== undefined &&
     compareCliVersions(executableVersion, CLAUDE_HOOK_ON_FAILURE_MIN_VERSION) >= 0
   );
+}
+
+/**
+ * Why this executable can't run a read-only workflow stage, or undefined when it can. In a
+ * stage F5's hook is what refuses a write, ahead of any allow rule. An executable that does not
+ * honor `onFailure: "block"` treats a hook that times out as "no decision" and goes on to its
+ * allow rules, so the stage would only be read-only while the hook answers.
+ */
+export function claudeReadOnlyStageRuntimeConflict(
+  binaryPath: string | null | undefined,
+  executableVersion: string | undefined,
+): string | undefined {
+  if (claudeHookOnFailureSupported(binaryPath, executableVersion)) return undefined;
+  const found =
+    executableVersion === undefined
+      ? "F5 couldn't read its version"
+      : `it reports version ${executableVersion}`;
+  return `Claude can't run read-only workflow stages with the custom executable \`${binaryPath}\`: ${found}, and a stage needs Claude Code ${CLAUDE_HOOK_ON_FAILURE_MIN_VERSION} or later, which blocks a tool when F5's check doesn't answer. Update it, or clear the executable path in the Claude provider settings to use the bundled runtime.`;
+}
+
+/** Inline settings travel over initialize from Claude Code 2.1.327. */
+export async function claudeSettingsDelivery(
+  binaryPath: string | undefined,
+  environment: NodeJS.ProcessEnv,
+  cwd?: string,
+) {
+  const version =
+    binaryPath && !isDefaultClaudeBinary(binaryPath)
+      ? await readClaudeExecutableVersion(binaryPath, environment, cwd)
+      : undefined;
+  return claudeInitializeDelivery(
+    binaryPath,
+    version,
+    CLAUDE_SETTINGS_INITIALIZE_DELIVERY_MIN_VERSION,
+  );
+}
+
+export function supportsClaudeVersion(
+  binaryPath: string | null | undefined,
+  executableVersion: string | undefined,
+  minimum: string,
+): boolean {
+  return (
+    isDefaultClaudeBinary(binaryPath) ||
+    (executableVersion !== undefined && compareCliVersions(executableVersion, minimum) >= 0)
+  );
+}
+
+// Read-only stages rely on the mandatory hook and F5's classifier. In 2.1.351
+// Plan otherwise invokes Auto, which can discard safe reads before canUseTool
+// when there is no classifier verdict. Never opt a workflow into unchecked asks.
+export function claudeReadOnlyStageSettings(
+  binaryPath: string | undefined,
+  version: string | undefined,
+) {
+  return {
+    disableAllHooks: true,
+    disableSkillShellExecution: true,
+    ...(supportsClaudeVersion(binaryPath, version, "2.1.351")
+      ? { useAutoModeDuringPlan: false }
+      : {}),
+  };
+}
+
+/** Keep inline values off argv when supported. MCP delivery starts at 2.1.326. */
+export function claudeInitializeDelivery(
+  binaryPath: string | null | undefined,
+  executableVersion: string | undefined,
+  minimum = CLAUDE_MCP_INITIALIZE_DELIVERY_MIN_VERSION,
+): "initialize" | "argv" {
+  return supportsClaudeVersion(binaryPath, executableVersion, minimum) ? "initialize" : "argv";
 }

@@ -30,6 +30,8 @@ import {
   projectSearchEntriesQueryOptions,
 } from "../lib/projectReactQuery";
 import { cn } from "../lib/utils";
+import { workspaceQueryKey } from "../lib/projectQueryKeys";
+import { useThreadEnvironmentId } from "../environmentCapabilities";
 import { useWatchedWorkspacePaths } from "../lib/workspaceWatch";
 import { readNativeApi } from "../nativeApi";
 import { insertFileMentionIntoComposer } from "./composerFileMentionInsertion";
@@ -222,6 +224,7 @@ export default function FileBrowserPanel({
   entryLimit,
   onOpenFile,
 }: FileBrowserPanelProps) {
+  const environmentId = useThreadEnvironmentId(threadId);
   const queryClient = useQueryClient();
   const [searchQuery, setSearchQuery] = useState("");
   const [highlightedSearchIndex, setHighlightedSearchIndex] = useState(-1);
@@ -244,6 +247,7 @@ export default function FileBrowserPanel({
     queries: directoryPaths.map((relativePath) =>
       projectListDirectoryQueryOptions({
         cwd,
+        environmentId,
         relativePath,
         includeIgnored,
         limit: directoryLimit,
@@ -253,7 +257,7 @@ export default function FileBrowserPanel({
   });
   const directoryQueries = entriesQuery.queries;
   // Loaded directories refresh when entries are added, removed or renamed.
-  useWatchedWorkspacePaths(cwd, [], directoryPaths);
+  useWatchedWorkspacePaths(environmentId === "local" ? cwd : null, [], directoryPaths);
   const trimmedSearchQuery = searchQuery.trim();
   const searchMode = !workspaceUnavailable && trimmedSearchQuery.length > 0;
   const [debouncedSearchQuery, searchDebouncer] = useDebouncedValue(
@@ -265,6 +269,7 @@ export default function FileBrowserPanel({
   const searchEntriesQuery = useQuery(
     projectSearchEntriesQueryOptions({
       cwd,
+      environmentId,
       query: activeSearchQuery,
       enabled: searchMode && activeSearchQuery.length > 0,
       limit: SEARCH_ENTRIES_LIMIT,
@@ -444,14 +449,21 @@ export default function FileBrowserPanel({
   );
 
   const refreshEntries = useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: [...providerQueryKeys.fileContentAll, cwd] });
-    void queryClient.invalidateQueries({ queryKey: projectQueryKeys.listDirectories(cwd) });
+    void queryClient.invalidateQueries({
+      queryKey: workspaceQueryKey(environmentId, [...providerQueryKeys.fileContentAll, cwd]),
+    });
+    void queryClient.invalidateQueries({
+      queryKey: workspaceQueryKey(environmentId, projectQueryKeys.listDirectories(cwd)),
+    });
     if (activeSearchQuery.length > 0) {
       void queryClient.invalidateQueries({
-        queryKey: projectQueryKeys.searchEntries(cwd, activeSearchQuery, SEARCH_ENTRIES_LIMIT),
+        queryKey: workspaceQueryKey(
+          environmentId,
+          projectQueryKeys.searchEntries(cwd, activeSearchQuery, SEARCH_ENTRIES_LIMIT),
+        ),
       });
     }
-  }, [activeSearchQuery, cwd, queryClient]);
+  }, [activeSearchQuery, cwd, environmentId, queryClient]);
 
   const handleEntryDragStart = useCallback(
     (event: ReactDragEvent<HTMLButtonElement>, entry: ProjectEntry) => {

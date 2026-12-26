@@ -44,6 +44,13 @@ export const STORAGE_SETTINGS_DESCRIPTORS = [
     targetSelector: '[data-settings-search-target="storage.backup"]',
   },
   {
+    ...SETTINGS_ITEM_ROUTES["storage.transfer"],
+    label: "Transfer settings",
+    description: "Export your changed settings, import them, or copy them from another profile.",
+    keywords: ["export", "import", "copy", "profile", "json", "migrate", "move", "sync"],
+    targetSelector: '[data-settings-search-target="storage.transfer"]',
+  },
+  {
     ...SETTINGS_ITEM_ROUTES["storage.backup-credentials"],
     label: "Include encrypted credentials",
     description: "Protect credentials in an exported backup with a password.",

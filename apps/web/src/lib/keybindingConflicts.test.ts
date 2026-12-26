@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { KeybindingWhenNode, ResolvedKeybindingsConfig } from "@t3tools/contracts";
+import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 
 import {
   findConflictsForCandidateKeybinding,
@@ -70,6 +71,18 @@ describe("parseKeybindingShortcutValue", () => {
 });
 
 describe("findKeybindingConflicts", () => {
+  it("finds no default binding that collides with the work log issue shortcuts", () => {
+    const issueCommands = new Set(["timeline.nextIssue", "timeline.previousIssue"]);
+    expect(
+      findKeybindingConflicts(DEFAULT_RESOLVED_KEYBINDINGS).filter(
+        (conflict) =>
+          issueCommands.has(conflict.winner.command) ||
+          issueCommands.has(conflict.shadowed.command),
+      ),
+    ).toEqual([]);
+    expect(formatKeybindingCommandLabel("timeline.nextIssue")).toBe("Jump to next work log issue");
+  });
+
   it("reports overlapping shortcuts and keeps later bindings as winners", () => {
     const conflicts = findKeybindingConflicts([
       {

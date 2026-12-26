@@ -4,7 +4,8 @@ import { ComputerBackendSelection } from "./computerAutomation";
 import { NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas";
 import { ProviderModelOptions } from "./model";
 import { ProviderInstanceId } from "./providerInstance";
-import { ProviderSessionCapabilities } from "./sessionCapabilities";
+import { ShipPolicyMode } from "./shipPolicy";
+import { ProviderSessionCapabilities, ProviderExtensionStatuses } from "./sessionCapabilities";
 import {
   ApprovalRequestId,
   CommandId,
@@ -29,6 +30,7 @@ import {
   ProviderSandboxMode,
   ProviderStartOptions,
   ProviderUserInputAnswers,
+  ReadOnlyEnforcement,
   WorkflowTurnExecutionProfile,
   RuntimeMode,
   ThreadSessionNotes,
@@ -44,6 +46,7 @@ const ProviderSessionStatus = Schema.Literals([
 ]);
 
 export const ProviderSession = Schema.Struct({
+  extensionStatuses: Schema.optional(ProviderExtensionStatuses),
   provider: ProviderKind,
   providerInstanceId: Schema.optional(ProviderInstanceId),
   status: ProviderSessionStatus,
@@ -56,6 +59,11 @@ export const ProviderSession = Schema.Struct({
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
   lastError: Schema.optional(TrimmedNonEmptyStringSchema),
+  /**
+   * Set by an adapter on a read-only stage it started: the enforcement the stage actually runs
+   * under, which can be stricter than the one requested (Codex under managed requirements).
+   */
+  readOnlyEnforcement: Schema.optional(ReadOnlyEnforcement),
   /** Set by ProviderService for the session generation it started or resumed. */
   capabilities: Schema.optional(ProviderSessionCapabilities),
   computerBackendSelection: Schema.optional(ComputerBackendSelection),
@@ -73,6 +81,10 @@ export const ProviderSessionStartInput = Schema.Struct({
   cwd: Schema.optional(FilesystemPath),
   projectTitle: Schema.optional(TrimmedNonEmptyStringSchema),
   threadTitle: Schema.optional(TrimmedNonEmptyStringSchema),
+  /** The effective Branch prefix, for the branch-naming guidance agents receive. */
+  branchNamePrefix: Schema.optional(Schema.String),
+  /** The project's effective ship policy mode, for the delivery guidance agents receive. */
+  shipPolicyMode: Schema.optional(ShipPolicyMode),
   turnCount: Schema.optional(NonNegativeInt),
   priorWorkSummary: Schema.optional(TrimmedNonEmptyStringSchema),
   preservedTranscriptBefore: Schema.optional(TrimmedNonEmptyStringSchema),
@@ -87,8 +99,12 @@ export const ProviderSessionStartInput = Schema.Struct({
   modelSelection: Schema.optional(ModelSelection),
   interactionMode: Schema.optional(ProviderInteractionMode),
   workflowExecutionProfile: Schema.optional(WorkflowTurnExecutionProfile),
+  /** Resolved by the provider service for read-only workflow stages; adapters launch to match. */
+  readOnlyEnforcement: Schema.optional(ReadOnlyEnforcement),
   /** Started for an automation's turn: nobody is there to answer a consent dialog. */
   unattended: Schema.optional(Schema.Boolean),
+  /** Start a new native conversation and discard any previously stored cursor. */
+  discardResumeCursor: Schema.optional(Schema.Boolean),
   resumeCursor: Schema.optional(Schema.Unknown),
   approvalPolicy: Schema.optional(ProviderApprovalPolicy),
   sandboxMode: Schema.optional(ProviderSandboxMode),

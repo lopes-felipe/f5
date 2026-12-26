@@ -1,0 +1,2 @@
+- Check the allowed sites and document identity before and after each agent browser wait poll. Restrict script evaluation to loopback pages.
+- Block off-allowlist network requests from agent-controlled preview tabs and require explicit agent access for named browser profiles.

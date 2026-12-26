@@ -300,8 +300,8 @@ moves it, and the paths below are then relative to that directory.
 
 - `upstream/policy.md` is free text that both triage and port prompts include. Edit it like any
   other file; it may change together with code. Prompts include up to 16 KiB of it.
-- `upstream/rules.json` holds reason keys, path rules that skip commits without the LLM (mobile,
-  marketing, CI, docs, tests), `autoSkipConfidence` (0.85) and, from `schemaVersion` 2, the
+- `upstream/rules.json` holds reason keys, path rules that skip commits without the LLM (marketing,
+  CI, docs, tests), `autoSkipConfidence` (0.85) and, from `schemaVersion` 2, the
   `areas` taxonomy (`key`, `label`, `aliases`) that triage picks areas from. Aliases map the
   model's names to a key (`claude` → `providers`). Expiry needs the `aged-out` reason key and
   area ignoring needs `area-ignored`.

@@ -1,0 +1,1 @@
+- The sidebar footer no longer has an Archive button. Open Archive from the command palette.

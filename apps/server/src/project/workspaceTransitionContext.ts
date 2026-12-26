@@ -10,6 +10,10 @@ export interface WorkspaceWrite {
   readonly operationId?: string;
   readonly version?: number;
   readonly observation?: boolean;
+  /** Revalidate the checkout just before opening the write transaction. */
+  readonly verifyObservation?: Effect.Effect<void, OrchestrationCommandInvariantError>;
+  /** Persist the preparation records alongside the metadata event. */
+  readonly commitObservation?: Effect.Effect<void, OrchestrationCommandInvariantError>;
 }
 export const WorkspaceWriteContext = ServiceMap.Reference<WorkspaceWrite | null>(
   "f5/WorkspaceWriteContext",
@@ -19,7 +23,7 @@ export const WorkspaceWriteContext = ServiceMap.Reference<WorkspaceWrite | null>
 /** Trusted branch observers and creation handoffs must prove the checkout and CAS its old reference. */
 export const dispatchVerifiedWorkspace = (
   engine: Pick<OrchestrationEngineShape, "dispatch" | "getReadModel">,
-  git: Pick<GitCoreShape, "inspectCheckoutIdentity">,
+  git: Pick<GitCoreShape, "inspectCheckoutIdentity" | "inspectWorktreeGroup">,
   command: Extract<OrchestrationCommand, { type: "thread.meta.update" }>,
   options: { allowMissing?: boolean; observation?: boolean } = {},
 ) =>
@@ -44,8 +48,19 @@ export const dispatchVerifiedWorkspace = (
         }),
       );
     if (!options.allowMissing) {
-      const identity = yield* git.inspectCheckoutIdentity(path ?? project!.workspaceRoot);
-      if (identity.branch !== branch)
+      const group =
+        path && git.inspectWorktreeGroup
+          ? yield* git.inspectWorktreeGroup({
+              path,
+              branch,
+              projectRoot: project!.workspaceRoot,
+              threadId: thread.id,
+            })
+          : null;
+      const matches = group
+        ? group.ready
+        : (yield* git.inspectCheckoutIdentity(path ?? project!.workspaceRoot)).branch === branch;
+      if (!matches)
         return yield* Effect.fail(
           new OrchestrationCommandInvariantError({
             commandType: command.type,

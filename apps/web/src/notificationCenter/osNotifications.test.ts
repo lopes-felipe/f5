@@ -75,6 +75,30 @@ describe("presentOsNotification", () => {
     expect(onActivate).toHaveBeenCalledWith(input.target);
   });
 
+  it.each(["Win32", "MacIntel"])(
+    "applies persistent browser delivery on %s only when supported",
+    async (platform) => {
+      vi.stubGlobal("navigator", { platform });
+      try {
+        const show = vi.fn(async () => false);
+        await presentOsNotification(
+          { ...input, requireInteraction: true },
+          {
+            bridge: bridge(show),
+            NotificationConstructor: MockNotification,
+            onActivate: vi.fn(),
+          },
+        );
+        expect(show).toHaveBeenCalledWith(expect.objectContaining({ requireInteraction: true }));
+        expect(MockNotification.last?.options?.requireInteraction).toBe(
+          platform === "Win32" ? true : undefined,
+        );
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
   it("falls back to a browser notification when the desktop handler throws", async () => {
     const onActivate = vi.fn();
     MockNotification.last = null;

@@ -1,12 +1,16 @@
 import { AgentBridgeSettings } from "../AgentBridgeSettings";
 import { useSettingsRouteContext } from "../SettingsRouteContext";
 import { McpServersSettings } from "../McpServersSettings";
+import { BrowserSettings } from "../BrowserSettings";
 
 export { TOOLS_SETTINGS_DESCRIPTORS } from "./ToolsSettings.descriptors";
 
-/** Global Tools page. Project MCP servers are edited from the project scope. */
+/**
+ * Global Tools & access page: MCP servers, Agent Bridge, and browser and computer access.
+ * Project MCP servers are edited from the project scope.
+ */
 export function ToolsSettings() {
-  const { hasProjects, settings } = useSettingsRouteContext();
+  const { hasProjects, projects, focusedMcpServer } = useSettingsRouteContext();
 
   return (
     <>
@@ -14,10 +18,10 @@ export function ToolsSettings() {
       <McpServersSettings
         selectedProject={null}
         hasProjects={hasProjects}
-        codexBinaryPath={settings.codexBinaryPath}
-        codexHomePath={settings.codexHomePath}
-        claudeBinaryPath={settings.claudeBinaryPath}
+        projects={projects}
+        focusServer={focusedMcpServer}
       />
+      <BrowserSettings />
     </>
   );
 }

@@ -1,13 +1,21 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
+import { currentDesktopBootstrapToken } from "@t3tools/shared/desktopBootstrapToken";
+import { profileRegistryPath } from "@t3tools/shared/profilePaths";
+import { fallbackDefaultProfile } from "@t3tools/shared/profileIdentity";
 import {
   DEFAULT_MODEL_BY_PROVIDER,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   F5_PROTOCOL_HEADER,
+  F5_PROTOCOL_MIN_SERVER_HEADER,
+  F5_PROTOCOL_REQUEST_HEADERS,
   F5_PROTOCOL_VERSION,
   F5_UPGRADE_REQUIRED_CLOSE_CODE,
   ORCHESTRATION_WS_METHODS,
+  ProfileId,
   ProjectId,
+  ResourceUsage,
+  ServerDoctorReport,
   ServerHealth,
   ThreadId,
   UPSTREAM_PORTS_WS_METHODS,
@@ -21,6 +29,7 @@ import { Deferred, Effect, Layer, Option, Schema, Scope, Stream } from "effect";
 import { recordSlowRpcRoute, resetServerHealthForTest } from "./observability/serverHealth.ts";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
+import { writeBackupArchive } from "./backupArchive.ts";
 import * as Http from "node:http";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -32,6 +41,7 @@ import {
 import { DesktopComputerHost } from "./computer/DesktopComputerHost";
 import { browserOpenSocketPath } from "./browser/BrowserOpenLauncher";
 import { type OpenShape } from "./open";
+import { homedir } from "node:os";
 import { makeSqlitePersistenceLive } from "./persistence/Layers/Sqlite";
 import { WorkspaceTransition } from "./project/Services/WorkspaceTransition.ts";
 import { WorktreePreparation } from "./project/Services/WorktreePreparation.ts";
@@ -250,6 +260,154 @@ describe("WebSocket Server", () => {
       profile: { isDefault: true, slug: "default", isActive: true },
     });
   });
+
+  it("welcomes as the host's VM profile from a Linux VM guest, and refuses profile changes", async () => {
+    const hostProfileId = Schema.decodeUnknownSync(ProfileId)("3f4e411d2db24ee2929521c467030696");
+    const stateDir = makeTempDir("f5-guest-identity-");
+    h.server = await createTestServer({
+      stateDir,
+      profilesRoot: path.dirname(profileRegistryPath(stateDir)),
+      guestProfileId: hostProfileId,
+    });
+    const addr = h.server.address();
+    const port = typeof addr === "object" && addr !== null ? addr.port : 0;
+    const [ws, welcome] = await connectAndAwaitWelcome(port);
+    connections.push(ws);
+
+    const served = {
+      id: hostProfileId,
+      slug: "linux-vm",
+      name: "Linux VM",
+      isDefault: false,
+      executionEnvironment: "linux-vm",
+      isActive: true,
+    };
+    expect(welcome.data).toMatchObject({ profile: served });
+    const listed = await sendRequest(ws, WS_METHODS.profilesList, {});
+    expect(listed.error).toBeUndefined();
+    expect(listed.result).toEqual({ profiles: [expect.objectContaining(served)] });
+    const created = await sendRequest(ws, WS_METHODS.profilesCreate, { name: "Side" });
+    expect(created.error?.message).toMatch(/managed from a host profile/);
+
+    // A registry change pushes the same rewrite, without the guest registry's diagnostic.
+    const pushed = waitForPush(ws, WS_CHANNELS.profilesUpdated);
+    fs.writeFileSync(profileRegistryPath(stateDir), "{ not json");
+    expect((await pushed).data).toEqual({ profiles: [expect.objectContaining(served)] });
+  });
+
+  it("rewrites the fallback welcome profile in a Linux VM guest", async () => {
+    const hostProfileId = Schema.decodeUnknownSync(ProfileId)("3f4e411d2db24ee2929521c467030696");
+    const stateDir = makeTempDir("f5-guest-fallback-");
+    // The fallback reports the configured port, and the welcome schema rejects 0.
+    const probe = Http.createServer();
+    await new Promise<void>((resolve) => probe.listen({ host: "127.0.0.1", port: 0 }, resolve));
+    const probeAddress = probe.address();
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+    h.server = await createTestServer({
+      stateDir,
+      port: typeof probeAddress === "object" && probeAddress ? probeAddress.port : 0,
+      guestProfileId: hostProfileId,
+      // A served profile the guest registry doesn't hold, so no record is active.
+      profile: {
+        ...fallbackDefaultProfile(stateDir),
+        id: Schema.decodeUnknownSync(ProfileId)("b".repeat(32)),
+      },
+    });
+    const addr = h.server.address();
+    const port = typeof addr === "object" && addr !== null ? addr.port : 0;
+    const [ws, welcome] = await connectAndAwaitWelcome(port);
+    connections.push(ws);
+
+    expect(welcome.data).toMatchObject({
+      profile: {
+        id: hostProfileId,
+        slug: "linux-vm",
+        name: "Linux VM",
+        isDefault: false,
+        executionEnvironment: "linux-vm",
+        isActive: true,
+        port,
+      },
+    });
+    const listed = await sendRequest(ws, WS_METHODS.profilesList, {});
+    expect(listed.result).toEqual({ profiles: [] });
+  });
+
+  it("routes the connection-check RPCs and refuses them while remote environments are off", async () => {
+    vi.stubEnv("F5_EXPERIMENTAL_REMOTE_ENVIRONMENTS", "0");
+    try {
+      h.server = await createTestServer({ cwd: "/test/project" });
+      const addr = h.server.address();
+      const port = typeof addr === "object" && addr !== null ? addr.port : 0;
+      const [ws] = await connectAndAwaitWelcome(port);
+      connections.push(ws);
+
+      const listed = await sendRequest(ws, WS_METHODS.environmentsList, {});
+      expect(listed.result).toEqual([]);
+      const suggested = await sendRequest(ws, WS_METHODS.environmentsSuggestHosts, {});
+      expect(suggested.error?.message).toContain("Remote environments are disabled.");
+      const tested = await sendRequest(ws, WS_METHODS.environmentsTest, { host: "devbox" });
+      expect(tested.error?.message).toContain("Remote environments are disabled.");
+      // An alias F5 cannot pass to ssh fails the contract before reaching any service.
+      const malformed = await sendRequest(ws, WS_METHODS.environmentsTest, { host: "a; id" });
+      expect(malformed.error).toBeDefined();
+      expect(malformed.error?.message).not.toContain("Remote environments are disabled.");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  const remoteCapable = process.platform === "darwin" || process.platform === "linux";
+  const advertised = async (stateDir?: string) => {
+    h.server = await createTestServer({ cwd: "/test/project", ...(stateDir ? { stateDir } : {}) });
+    const addr = h.server.address();
+    const port = typeof addr === "object" && addr !== null ? addr.port : 0;
+    const [ws, welcome] = await connectAndAwaitWelcome(port);
+    connections.push(ws);
+    const metadata = (await (await fetch(`http://127.0.0.1:${port}/api/bootstrap`)).json()) as {
+      capabilities: string[];
+    };
+    // Removing an unknown remote touches only the temporary state directory: no SSH, no ~/.ssh.
+    const removed = await sendRequest(ws, WS_METHODS.environmentsRemove, { id: "a".repeat(32) });
+    return {
+      welcome: welcome.data.bootstrap?.capabilities.includes("remote-environments") ?? false,
+      http: metadata.capabilities.includes("remote-environments"),
+      refused: removed.error?.message?.includes("Remote environments are disabled.") ?? false,
+    };
+  };
+
+  it.skipIf(!remoteCapable)(
+    "advertises remote environments exactly when the service runs",
+    async () => {
+      vi.stubEnv("F5_REMOTE_ENVIRONMENTS", "1");
+      try {
+        expect(await advertised()).toEqual({ welcome: true, http: true, refused: false });
+        await closeTestServer();
+        vi.stubEnv("F5_REMOTE_ENVIRONMENTS", "off");
+        expect(await advertised()).toEqual({ welcome: false, http: false, refused: true });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it.skipIf(!remoteCapable)(
+    "starts without remote environments when their saved records cannot be read",
+    async () => {
+      vi.stubEnv("F5_REMOTE_ENVIRONMENTS", "1");
+      try {
+        const stateDir = makeTempDir("f5-remote-records-unreadable-");
+        // A directory where the records file belongs fails the read for root users too.
+        fs.mkdirSync(path.join(stateDir, "remote-environments.json"));
+        expect(await advertised(stateDir)).toEqual({ welcome: false, http: false, refused: true });
+        expect(fs.statSync(path.join(stateDir, "remote-environments.json")).isDirectory()).toBe(
+          true,
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   it("answers a method that lives in a route table rather than the switch", async () => {
     h.server = await createTestServer({ cwd: "/test/project" });
@@ -497,12 +655,61 @@ describe("WebSocket Server", () => {
     expect(response.status).toBe(200);
     expect(await response.text()).toContain("static-root");
     expect(response.headers.get("cache-control")).toBe("no-cache");
+    expect(response.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+    expect(response.headers.get("content-security-policy")).toContain("object-src 'none'");
+    expect(response.headers.get("content-security-policy")).toContain("base-uri 'self'");
+    expect(response.headers.get("content-security-policy")).not.toContain("script-src");
+    expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(response.headers.get("permissions-policy")).toBe(
+      "camera=(), microphone=(), geolocation=()",
+    );
+    expect(response.headers.get("x-frame-options")).toBe("DENY");
+    const etag = response.headers.get("etag")!;
+    const modified = response.headers.get("last-modified")!;
+    expect(etag).toMatch(/^W\/"/u);
+    expect(Date.parse(modified)).not.toBeNaN();
+    const url = `http://127.0.0.1:${port}/index.html`;
+    const conditionals: ReadonlyArray<Record<string, string>> = [
+      {
+        "If-None-Match": '"unrelated", ' + etag.slice(2),
+        "If-Modified-Since": new Date(0).toUTCString(),
+      },
+      { "If-Modified-Since": modified },
+    ];
+    for (const headers of conditionals) {
+      const unchanged = await fetch(url, { method: "HEAD", headers });
+      expect(unchanged.status).toBe(304);
+      expect(unchanged.headers.get("etag")).toBe(etag);
+      expect(unchanged.headers.get("cache-control")).toBe("no-cache");
+      expect(await unchanged.text()).toBe("");
+    }
+    const nonMatch = await fetch(url, {
+      headers: { "If-None-Match": '"different"', "If-Modified-Since": modified },
+    });
+    expect(nonMatch.status).toBe(200);
+    await nonMatch.text();
+    const indexPath = path.join(staticDir, "index.html");
+    const replacementPath = path.join(staticDir, "next.html");
+    const fixedTime = new Date("2020-01-01T00:00:00Z");
+    fs.utimesSync(indexPath, fixedTime, fixedTime);
+    const beforeReplacement = await fetch(url, { method: "HEAD" });
+    fs.writeFileSync(replacementPath, "<h1>static-next</h1>", "utf8");
+    fs.utimesSync(replacementPath, fixedTime, fixedTime);
+    fs.renameSync(replacementPath, indexPath);
+    const replacement = await fetch(url, {
+      headers: { "If-None-Match": beforeReplacement.headers.get("etag")! },
+    });
+    expect(replacement.status).toBe(200);
+    expect(await replacement.text()).toContain("static-next");
     fs.writeFileSync(path.join(staticDir, "index.html"), "<h1>updated app</h1>", "utf8");
     const refreshed = await fetch(`http://127.0.0.1:${port}/index.html`, {
-      headers: { "If-None-Match": "old-client" },
+      headers: { "If-None-Match": etag },
     });
     expect(refreshed.status).toBe(200);
     expect(refreshed.headers.get("cache-control")).toBe("no-cache");
+    expect(refreshed.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+    expect(refreshed.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(refreshed.headers.get("x-frame-options")).toBe("DENY");
     expect(await refreshed.text()).toContain("updated app");
   });
 
@@ -510,6 +717,11 @@ describe("WebSocket Server", () => {
     const stateDir = makeTempDir("f5-streamed-state-"),
       staticDir = makeTempDir("f5-streamed-app-");
     fs.mkdirSync(path.join(staticDir, "assets"));
+    fs.mkdirSync(path.join(staticDir, ".vite"));
+    fs.writeFileSync(
+      path.join(staticDir, ".vite", "manifest.json"),
+      JSON.stringify({ "src/main.ts": { file: "assets/main-abcdef12.js" } }),
+    );
     fs.writeFileSync(path.join(staticDir, "index.html"), "<h1>Application shell</h1>");
     fs.writeFileSync(
       path.join(staticDir, "assets", "main-abcdef12.js"),
@@ -522,8 +734,8 @@ describe("WebSocket Server", () => {
     expect(await bundle.text()).toBe("globalThis.bundleLoaded = true;");
     expect(bundle.headers.get("cache-control")).toContain("immutable");
     expect(bundle.headers.get("content-security-policy")).toBeNull();
-    fs.writeFileSync(path.join(staticDir, "assets", "code-highlight-worker.js"), "// worker");
-    const worker = await fetch(`http://127.0.0.1:${port}/assets/code-highlight-worker.js`);
+    fs.writeFileSync(path.join(staticDir, "assets", "custom-abcdef12.js"), "// worker");
+    const worker = await fetch(`http://127.0.0.1:${port}/assets/custom-abcdef12.js`);
     expect(worker.headers.get("cache-control")).toBe("no-cache");
     expect(await worker.text()).toBe("// worker");
     const head = await fetch(`http://127.0.0.1:${port}/assets/main-abcdef12.js`, {
@@ -547,6 +759,19 @@ describe("WebSocket Server", () => {
     expect(navigation.status).toBe(200);
     expect(await navigation.text()).toContain("Application shell");
     expect(navigation.headers.get("cache-control")).toBe("no-cache");
+    expect(navigation.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+    expect(navigation.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(navigation.headers.get("x-frame-options")).toBe("DENY");
+    const cachedNavigation = await fetch(`http://127.0.0.1:${port}/thread/client-route`, {
+      headers: { Accept: "text/html", "If-None-Match": navigation.headers.get("etag")! },
+    });
+    expect(cachedNavigation.status).toBe(304);
+    const htmlHead = await fetch(`http://127.0.0.1:${port}/index.html`, { method: "HEAD" });
+    expect(htmlHead.status).toBe(200);
+    expect(htmlHead.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+    expect(htmlHead.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(htmlHead.headers.get("x-frame-options")).toBe("DENY");
+    expect(await htmlHead.text()).toBe("");
     const request = await fetch(`http://127.0.0.1:${port}/thread/client-route`, {
       headers: { Accept: "application/json" },
     });
@@ -909,6 +1134,8 @@ describe("WebSocket Server", () => {
           Layer.succeed(WorktreePreparation, {
             prepare: () => Effect.void,
             needsPreparation: () => Effect.succeed(false),
+            scriptRunning: () => Effect.succeed(false),
+            stopScript: () => Effect.succeed(false),
             startBackground: () => Effect.void,
             startup: Effect.void,
           }),
@@ -929,6 +1156,8 @@ describe("WebSocket Server", () => {
             notify: () => Effect.void,
             drain: Effect.void,
             getSnapshot: () => Effect.die("unused queue snapshot"),
+            getWorkspaceStatus: () => Effect.succeed(null),
+            setWorkspaceRestorer: () => Effect.void,
             getSummary: Effect.succeed({ threads: [] }),
             submitAndSettle: () => Effect.die("unused queue submission"),
             promote: () => Effect.die("unused queue promote"),
@@ -1031,18 +1260,11 @@ describe("WebSocket Server", () => {
     const persistenceLayer = makeSqlitePersistenceLive(path.join(stateDir, "state.sqlite")).pipe(
       Layer.provide(NodeServices.layer),
     );
-    vi.resetModules();
-    vi.doMock("./serverLayers.ts", async () => ({
-      ...(await vi.importActual<typeof import("./serverLayers.ts")>("./serverLayers.ts")),
-      // The runtime never finishes building, so readiness stays `starting`.
-      makeServerOrchestrationRuntimeLayer: () => Layer.effectDiscard(Effect.never),
-    }));
-    const { createServer: createServerWithStartingRuntime } = await import("./wsServer");
     h.server = await createTestServer({
       cwd: stateDir,
       stateDir,
       persistenceLayer,
-      createServerFactory: createServerWithStartingRuntime,
+      createServerFactory: () => createServer({ orchestrationStartupGate: Effect.never }),
     });
     const addr = h.server.address();
     const port = typeof addr === "object" && addr !== null ? addr.port : 0;
@@ -1342,6 +1564,8 @@ describe("WebSocket Server", () => {
         Layer.succeed(WorktreePreparation, {
           prepare: () => Effect.void,
           needsPreparation: () => Effect.succeed(false),
+          scriptRunning: () => Effect.succeed(false),
+          stopScript: () => Effect.succeed(false),
           startBackground: () => Effect.void,
           startup: Effect.void,
         }),
@@ -1362,6 +1586,8 @@ describe("WebSocket Server", () => {
           notify: () => Effect.void,
           drain: Effect.void,
           getSnapshot: () => Effect.die("unused queue snapshot"),
+          getWorkspaceStatus: () => Effect.succeed(null),
+          setWorkspaceRestorer: () => Effect.void,
           getSummary: Effect.succeed({ threads: [] }),
           submitAndSettle: () => Effect.die("unused queue submission"),
           promote: () => Effect.die("unused queue promote"),
@@ -1513,6 +1739,38 @@ describe("WebSocket Server", () => {
     }
   });
 
+  it("answers authenticated resource summary reads with a bounded payload", async () => {
+    h.server = await createTestServer();
+    const address = h.server.address();
+    if (!address || typeof address === "string") throw new Error("No server address");
+    const [ws] = await connectAndAwaitWelcome(address.port);
+    connections.push(ws);
+    const response = await sendRequest(ws, WS_METHODS.serverGetResourceUsage, { view: "summary" });
+    expect(response.error).toBeUndefined();
+    const summary = Schema.decodeUnknownSync(ResourceUsage)(response.result);
+    expect(summary.version).toBe(1);
+    expect(summary.backendIncarnation).toBeTruthy();
+    expect(summary).not.toHaveProperty("threads");
+    expect(summary).not.toHaveProperty("processes");
+    expect(summary).not.toHaveProperty("history");
+  });
+
+  it("answers server.getDoctorReport with a schema-valid redacted diagnostic report", async () => {
+    h.server = await createTestServer();
+    const address = h.server.address();
+    if (!address || typeof address === "string") throw new Error("No server address");
+    const [ws] = await connectAndAwaitWelcome(address.port);
+    connections.push(ws);
+
+    const response = await sendRequest(ws, WS_METHODS.serverGetDoctorReport);
+    expect(response.error).toBeUndefined();
+    const report = Schema.decodeUnknownSync(ServerDoctorReport)(response.result);
+    expect(report.runtime.mode).toBe("web");
+    expect(report.checks.some((check) => check.id === "env.git")).toBe(true);
+    expect(report.checks.some((check) => check.id === "db.integrity")).toBe(true);
+    expect(report.counts.ok + report.counts.warn + report.counts.error).toBe(report.checks.length);
+  });
+
   it("reports runtime readiness in the welcome and the probe once the runtime is ready", async () => {
     h.server = await createTestServer();
     const address = h.server.address();
@@ -1620,6 +1878,28 @@ describe("WebSocket Server", () => {
     expect(response).toBeDefined();
     expect(response!.error).toBeDefined();
     expect(response!.error!.message).toContain("Invalid request format");
+  });
+
+  it("hands a home-relative editor target to the launcher with its position", async () => {
+    const open = vi.fn<OpenShape["openInEditor"]>(() => Effect.void);
+    h.server = await createTestServer({
+      cwd: "/test",
+      open: { ...defaultOpenService, openInEditor: open },
+    });
+    const address = h.server.address();
+    const [ws] = await connectAndAwaitWelcome(
+      typeof address === "object" && address ? address.port : 0,
+    );
+    connections.push(ws);
+    const response = await sendRequest(ws, WS_METHODS.shellOpenInEditor, {
+      cwd: "~/reports/example.md:12:3",
+      editor: "cursor",
+    });
+    expect(response.error).toBeUndefined();
+    expect(open).toHaveBeenCalledWith({
+      cwd: path.join(homedir(), "reports", "example.md:12:3"),
+      editor: "cursor",
+    });
   });
 
   for (const constructionThrow of [false, true]) {
@@ -1848,6 +2128,13 @@ describe("WebSocket Server", () => {
       headers: { Authorization: "Bearer secret-token" },
     });
     expect(metadata.headers.get("cache-control")).toBe("no-store");
+    const foreignOriginBootstrap = await fetch(`${base}/api/bootstrap`, {
+      headers: {
+        Authorization: "Bearer secret-token",
+        Origin: "https://attacker.example",
+      },
+    });
+    expect(foreignOriginBootstrap.status).toBe(403);
     expect(await metadata.json()).toEqual(SERVER_BOOTSTRAP);
     for (const version of [undefined, "0", "999"]) {
       const response = await fetch(`${base}/api/storage/restore`, {
@@ -1864,6 +2151,18 @@ describe("WebSocket Server", () => {
         protocolVersion: F5_PROTOCOL_VERSION,
       });
     }
+    // The local backend is not a managed remote runtime, so a renderer from another build is
+    // refused even when it reports a floor this server meets.
+    const otherBuild = await fetch(`${base}/api/storage/restore`, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer secret-token",
+        [F5_PROTOCOL_HEADER]: String(F5_PROTOCOL_VERSION + 1),
+        [F5_PROTOCOL_MIN_SERVER_HEADER]: String(F5_PROTOCOL_VERSION),
+      },
+      body: "not a backup",
+    });
+    expect(otherBuild.status).toBe(426);
     const current = await fetch(`${base}/api/storage/restore`, {
       method: "POST",
       headers: {
@@ -1873,6 +2172,63 @@ describe("WebSocket Server", () => {
       body: "not a backup",
     });
     expect(current.status).toBe(400);
+  });
+
+  it("returns a structured wrong-password error before an upload finishes", async () => {
+    const stateDir = makeTempDir("f5-slow-restore-");
+    h.server = await createTestServer({ stateDir, authToken: "secret-token" });
+    const port = (h.server.address() as import("node:net").AddressInfo).port;
+    const sourcePath = path.join(stateDir, "backup-fixture");
+    const archivePath = path.join(stateDir, "test.f5backup");
+    fs.writeFileSync(sourcePath, "data");
+    await writeBackupArchive({
+      output: fs.createWriteStream(archivePath),
+      appVersion: "test",
+      password: "backup password",
+      entries: [{ archivePath: "database.sqlite", sourcePath, encrypt: false }],
+      source: {
+        installationId: "test-installation",
+        profileId: "a".repeat(32),
+        providerHomesDir: stateDir,
+      },
+    });
+    const bytes = fs.readFileSync(archivePath);
+    const result = await new Promise<{ status: number | undefined; text: string }>(
+      (resolve, reject) => {
+        const request = Http.request(
+          {
+            host: "127.0.0.1",
+            port,
+            path: "/api/storage/restore",
+            method: "POST",
+            signal: AbortSignal.timeout(6000),
+            headers: {
+              Authorization: "Bearer secret-token",
+              [F5_PROTOCOL_HEADER]: String(F5_PROTOCOL_VERSION),
+              "X-F5-Backup-Password": "different password",
+              "Content-Length": bytes.length + 4096,
+            },
+          },
+          (response) => {
+            response.setEncoding("utf8");
+            let body = "";
+            response.on("data", (chunk: string) => {
+              body += chunk;
+            });
+            response.on("error", reject);
+            response.on("end", () => resolve({ status: response.statusCode, text: body }));
+          },
+        );
+        request.on("error", reject);
+        request.write(bytes);
+      },
+    );
+    expect(result.status).toBe(400);
+    expect(JSON.parse(result.text)).toMatchObject({
+      error: expect.stringContaining("Incorrect backup password"),
+    });
+    expect(fs.readdirSync(path.join(stateDir, "restore-staging"))).toEqual([]);
+    expect(fs.existsSync(path.join(stateDir, "restore-pending.json"))).toBe(false);
   });
 
   it("serves capability assets with the real request origin in CSP and renderer CORS", async () => {
@@ -1894,7 +2250,11 @@ describe("WebSocket Server", () => {
     const address = h.server.address();
     const port = typeof address === "object" && address ? address.port : 0;
     const base = `http://127.0.0.1:${port}`;
-    const [ws] = await connectAndAwaitWelcome(port, "secret-token", { Origin: "t3://app" });
+    const [ws] = await connectAndAwaitWelcome(
+      port,
+      currentDesktopBootstrapToken("secret-token", Date.now()),
+      { Origin: "t3://app" },
+    );
     connections.push(ws);
     const response = await sendRequest(ws, WS_METHODS.projectsIssueAssetUrl, {
       identity: { kind: "attachments" },
@@ -1936,26 +2296,37 @@ describe("WebSocket Server", () => {
   it("opens an extensionless persisted attachment through a restricted capability URL", async () => {
     const stateDir = makeTempDir("f5-attachment-viewer-");
     fs.mkdirSync(path.join(stateDir, "attachments"), { recursive: true });
-    fs.writeFileSync(path.join(stateDir, "attachments", "saved-document.pdf"), "%PDF-test");
+    const pdfPath = path.join(stateDir, "attachments", "saved-document.pdf");
+    fs.writeFileSync(pdfPath, "%PDF-test");
     h.server = await createTestServer({ cwd: "/test", stateDir, authToken: "secret-token" });
     const address = h.server.address();
     const port = typeof address === "object" && address ? address.port : 0;
     const [ws] = await connectAndAwaitWelcome(port, "secret-token");
     connections.push(ws);
-    const response = await sendRequest(ws, WS_METHODS.projectsIssueAssetUrl, {
-      identity: { kind: "attachments" },
-      files: [{ relativePath: "saved-document", grant: "file" }],
-    });
-    expect(response.error).toBeUndefined();
-    const grants = response.result as Array<{ url: string }>;
-    expect(grants).toHaveLength(1);
-    const url = `http://127.0.0.1:${port}${grants[0]!.url}`;
+    const issuePdf = async () => {
+      const response = await sendRequest(ws, WS_METHODS.projectsIssueAssetUrl, {
+        identity: { kind: "attachments" },
+        files: [{ relativePath: "saved-document", grant: "file" }],
+      });
+      expect(response.error).toBeUndefined();
+      const grants = response.result as Array<{ url: string; fileRevision: string }>;
+      expect(grants).toHaveLength(1);
+      return grants[0]!;
+    };
+    const grant = await issuePdf();
+    expect(grant.fileRevision).toEqual(expect.any(String));
+    expect((await issuePdf()).fileRevision).toBe(grant.fileRevision);
+    fs.chmodSync(pdfPath, 0o600);
+    expect((await issuePdf()).fileRevision).toBe(grant.fileRevision);
+    const url = `http://127.0.0.1:${port}${grant.url}`;
     const document = await fetch(url);
     expect(document.status).toBe(200);
     expect(document.headers.get("content-type")).toBe("application/pdf");
     expect(await document.text()).toBe("%PDF-test");
     expect((await fetch(url, { method: "POST" })).status).toBe(405);
     expect((await fetch(url.replace("saved-document.pdf", "other.pdf"))).status).toBe(400);
+    fs.writeFileSync(pdfPath, "%PDF-test-edited");
+    expect((await issuePdf()).fileRevision).not.toBe(grant.fileRevision);
   });
 
   it("streams generic uploads with protocol, origin, filename, and range checks", async () => {
@@ -2134,9 +2505,13 @@ describe("WebSocket Server", () => {
     const addr = h.server.address();
     const port = typeof addr === "object" && addr !== null ? addr.port : 0;
 
-    const [authorizedWs] = await connectAndAwaitWelcome(port, "secret-token", {
-      Origin: "t3://app",
-    });
+    const [authorizedWs] = await connectAndAwaitWelcome(
+      port,
+      currentDesktopBootstrapToken("secret-token", Date.now()),
+      {
+        Origin: "t3://app",
+      },
+    );
     connections.push(authorizedWs);
   });
 
@@ -2168,17 +2543,22 @@ describe("WebSocket Server", () => {
     expect(preflightResponse.headers.get("access-control-allow-credentials")).toBe("true");
     expect(preflightResponse.headers.get("access-control-allow-methods")).toBe("GET, POST");
     expect(preflightResponse.headers.get("access-control-allow-headers")).toBe(
-      "Authorization, Content-Type, X-F5-Backup-Password, X-F5-Protocol, X-F5-File-Name, X-F5-Upload-Client",
+      "Authorization, Content-Type, X-F5-Backup-Password, X-F5-Protocol, X-F5-Min-Server-Protocol, X-F5-File-Name, X-F5-Upload-Client",
     );
 
-    // The exact headers `uploadAttachment` sends must survive the preflight.
+    // The exact headers `uploadAttachment` and `protocolFetch` send must survive the preflight.
     const uploadPreflight = await fetch(`${origin}/api/attachments/uploads?threadId=draft-cors`, {
       method: "OPTIONS",
       headers: {
         Origin: "t3://app",
         "Access-Control-Request-Method": "POST",
-        "Access-Control-Request-Headers":
-          "authorization, content-type, x-f5-file-name, x-f5-protocol, x-f5-upload-client",
+        "Access-Control-Request-Headers": [
+          "authorization",
+          "content-type",
+          "x-f5-file-name",
+          "x-f5-upload-client",
+          ...Object.keys(F5_PROTOCOL_REQUEST_HEADERS).map((name) => name.toLowerCase()),
+        ].join(", "),
       },
     });
     expect(uploadPreflight.status).toBe(204);
@@ -2330,7 +2710,7 @@ describe("WebSocket Server", () => {
         Origin: "https://attacker.example",
       },
     });
-    expect(attachmentResponse.status).toBe(200);
+    expect(attachmentResponse.status).toBe(403);
     expect(attachmentResponse.headers.get("access-control-allow-origin")).toBeNull();
   });
 
@@ -2427,11 +2807,13 @@ describe("WebSocket Server", () => {
       connectWs(port, "secret-token", 1, { Origin: "https://attacker.example" }),
     ).rejects.toThrow("WebSocket connection failed");
 
+    const closed = new Promise<void>((resolve) => authorizedWs.once("close", () => resolve()));
     const logoutResponse = await fetch(`${origin}/auth/logout`, {
       method: "POST",
       headers: { Cookie: cookie ?? "" },
     });
     expect(logoutResponse.status).toBe(204);
+    await closed;
     expect((await fetch(attachmentUrl, { headers: { Cookie: cookie ?? "" } })).status).toBe(401);
   });
 });

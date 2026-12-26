@@ -8,11 +8,14 @@ A Profile is an independent F5 environment with its own accounts, projects, conv
 
 Create a profile in **Settings → Profiles & Accounts**, then open it and use its account panels to sign in. Account setup works before adding a project. Login output is streamed in memory and is never written to terminal history or server logs. Cancel terminates the owned login process. Only one provider or MCP OAuth login can run per installation at a time; another login receives a visible conflict. F5 never terminates an unrelated callback-port owner.
 
-Codex 0.144.3 and newer versions are allowed for subscription and API-key accounts. Claude uses the bundled Agent SDK 0.3.317. Other drivers and unsupported Claude executables remain preserved but are unavailable in isolated profiles. Managed Codex homes use file-backed credentials and do not share shadow-home overlays. Profile isolation must pass the real-provider release gate below; environment-variable tests alone do not certify platform credential storage.
+Codex 0.144.3 and newer versions are allowed for subscription and API-key accounts. Claude uses the bundled Agent SDK 0.3.351. With `CLAUDE_CONFIG_DIR` set, Claude reads the profile’s `CLAUDE.md` and project instructions. F5 does not link instructions or rules from `~/.claude` into that profile. Other drivers and unsupported Claude executables remain preserved but are unavailable in isolated profiles. Managed Codex homes use file-backed credentials and do not share shadow-home overlays. Profile isolation must pass the real-provider release gate below; environment-variable tests alone do not certify platform credential storage.
 
 Account usage is read through each configured provider instance, using the same home and environment as its sessions. Codex usage caches are instance-local; an unavailable instance never falls back to the machine account. Provider-reported subscription limits can still match when two profiles deliberately sign into the same upstream account.
 
 ## Existing data and layout
+
+Host profiles can add [remote environments](remote-environments.md) to run
+individual projects on SSH hosts.
 
 Default keeps its existing paths and provider logins. No existing data moves. Default continues to inherit shell provider credentials. Other profiles discard ambient provider credentials and use their managed homes; explicit provider API tokens configured on an instance still take precedence. GitHub credentials are profile-owned in every profile, including Default; shell GitHub tokens and workstation gh logins are not inherited.
 
@@ -31,6 +34,8 @@ D-profiles/.trash/               removed profiles
 ```
 
 Production defaults to `~/.f5/userdata`; the dev runner uses `~/.f5/dev`. `--state-dir`, `F5_STATE_DIR`, `T3CODE_STATE_DIR`, `F5_HOME` and `T3CODE_HOME` retain their existing meaning. Default worktrees stay in `<baseDir>/worktrees`. Profile ids are disk-safe identities; slugs are only selection and display names.
+
+The registry is written as version 1 unless it contains a [Linux VM profile](vm-profiles.md), in which case it's written as version 2 until the last one is removed. Builds that predate VM profiles refuse a version 2 registry rather than run a VM profile on the host. Version 2 always means "contains a VM profile", so any other format change must use version 3 or later. A Linux VM profile never starts on the host: builds without the VM runtime show why instead.
 
 SQLite OS locks prevent two processes from opening the same profile or removing a running profile. Locks disappear when the owning process exits, including after a crash. Network filesystems are unsupported for F5 state. A corrupted or newer registry is never rewritten: explicit selection fails closed; an unselected startup uses literal Default state and shows a diagnostic. A crash while holding the short registry mutation lock requires stopping all backends before removing the indicated `registry.lock` file.
 
@@ -121,7 +126,7 @@ Browser authentication cookies include the stable profile ID because cookies are
 
 ### Codex version mismatch
 
-Isolated profiles require Codex 0.144.3 or newer. This minimum is independent of the protocol audit baseline: auditing a newer release does not automatically raise the minimum. Versions older than the audited baseline (0.160.1) show a notice that managed profiles may lack newer protocol features; newer versions show an informational notice. Sign-in and sessions remain available in both cases. Global Codex updates no longer require downgrading or installing a separate executable. Missing executables, failed or unreadable version probes, and versions below the minimum still produce actionable errors.
+Isolated profiles require Codex 0.144.3 or newer. This minimum is independent of the protocol audit baseline: auditing a newer release does not automatically raise the minimum. Versions older than the audited baseline show a notice that managed profiles may lack newer protocol features; newer versions show an informational notice. Sign-in and sessions remain available in both cases. Global Codex updates no longer require downgrading or installing a separate executable. Missing executables, failed or unreadable version probes, and versions below the minimum still produce actionable errors.
 
 Managed homes, file-backed credentials, environment filtering and protection against account-home overrides remain mandatory. Startup and protocol failures retain their cause; F5 never falls back to a host account. Version checks and successful startup do not prove credential isolation: the real-provider release gate above still applies.
 

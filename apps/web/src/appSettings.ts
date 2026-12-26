@@ -1,9 +1,12 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { Effect, Option, Schema, SchemaTransformation } from "effect";
 import {
+  AppIconId,
   CLAUDE_SUBAGENT_EFFORT_OPTIONS,
   type ClaudeSubagentEffort,
+  DEFAULT_APP_ICON_ID,
   DEFAULT_THREAD_TITLE_MODEL_BY_PROVIDER,
+  isKnownProviderKind,
   PROJECT_LIST_ENTRIES_DEFAULT_LIMIT,
   PROJECT_LIST_ENTRIES_MAX_LIMIT,
   ProviderInstanceId,
@@ -33,8 +36,10 @@ import {
   UI_FONT_SIZE_MIN,
   CHAT_CONTENT_WIDTH_DEFAULT,
   CHAT_CONTENT_WIDTH_OPTIONS,
+  type ChatContentWidth,
   clampFontSize,
   normalizeAppearanceSettings,
+  normalizeChatContentWidth,
   normalizeFontFamilyPreference,
 } from "./appearanceSettings";
 import { DEFAULT_THEME_ID } from "./themePalette";
@@ -73,6 +78,9 @@ export type ScreenReaderAnnouncements = (typeof SCREEN_READER_ANNOUNCEMENT_OPTIO
 export type WorkLogMode = (typeof WORK_LOG_MODE_OPTIONS)[number];
 export const WORK_LOG_FILTER_OPTIONS = ["all", "tools", "hooks", "issues"] as const;
 export type WorkLogFilter = (typeof WORK_LOG_FILTER_OPTIONS)[number];
+/** How the timeline follows new content at the end. Reduced motion always jumps. */
+export const TIMELINE_FOLLOW_MOTION_OPTIONS = ["smooth", "instant"] as const;
+export type TimelineFollowMotion = (typeof TIMELINE_FOLLOW_MOTION_OPTIONS)[number];
 export const ONBOARDING_LITE_STATUS_OPTIONS = [
   "eligible",
   "dismissed",
@@ -153,6 +161,7 @@ type PersistedAppSettingsValue = Record<string, unknown> & {
   readonly onboardingLiteStatus?: unknown;
   readonly favoriteModels?: unknown;
   readonly favorites?: unknown;
+  readonly recentModels?: unknown;
   readonly providerModelPreferences?: unknown;
   readonly enableGitStatusAutoRefresh?: unknown;
   readonly gitStatusAutoRefreshIntervalSeconds?: unknown;
@@ -166,6 +175,8 @@ type PersistedAppSettingsValue = Record<string, unknown> & {
   readonly terminalFontSize?: unknown;
   readonly themeId?: unknown;
   readonly themePaletteVersion?: unknown;
+  readonly chatContentWidth?: unknown;
+  readonly chatContentWidthAutoMigrated?: unknown;
   readonly customThemes?: unknown;
   collapseCompletedWorkLogs?: unknown;
 };
@@ -386,6 +397,10 @@ export const AppSettingsSchema = Schema.Struct({
     Schema.withConstructorDefault(() => Option.some("activity" as const)),
     Schema.withDecodingDefault(() => "activity" as const),
   ),
+  persistentUsageLimits: Schema.Boolean.pipe(
+    Schema.withConstructorDefault(() => Option.some(false)),
+    Schema.withDecodingDefault(() => false),
+  ),
   usageRange: Schema.Literals(["24h", "7d", "30d", "90d"]).pipe(
     Schema.withConstructorDefault(() => Option.some("7d" as const)),
     Schema.withDecodingDefault(() => "7d" as const),
@@ -395,9 +410,10 @@ export const AppSettingsSchema = Schema.Struct({
     Schema.withConstructorDefault(() => Option.some([])),
     Schema.withDecodingDefault(() => []),
   ),
-  composerCollapseOnScroll: Schema.Boolean.pipe(
-    Schema.withConstructorDefault(() => Option.some(true)),
-    Schema.withDecodingDefault(() => true),
+  /** Settings recommendation ids the user dismissed from the General page. */
+  dismissedSettingsRecommendations: Schema.Array(Schema.String).pipe(
+    Schema.withConstructorDefault(() => Option.some([])),
+    Schema.withDecodingDefault(() => []),
   ),
   composerRichTextEnabled: Schema.Boolean.pipe(
     Schema.withConstructorDefault(() => Option.some(true)),
@@ -430,7 +446,28 @@ export const AppSettingsSchema = Schema.Struct({
     Schema.withConstructorDefault(() => Option.some(CHAT_CONTENT_WIDTH_DEFAULT)),
     Schema.withDecodingDefault(() => CHAT_CONTENT_WIDTH_DEFAULT),
   ),
-  themeId: Schema.String.check(Schema.isMaxLength(64)).pipe(
+  // Wide panes put the turn outline and status cards in the space beside the column.
+  wideScreenGutters: Schema.Boolean.pipe(
+    Schema.withConstructorDefault(() => Option.some(true)),
+    Schema.withDecodingDefault(() => true),
+  ),
+  // Windows at least 2400px wide dock Plan or the latest changes when no panel is open.
+  autoDockPanels: Schema.Boolean.pipe(
+    Schema.withConstructorDefault(() => Option.some(true)),
+    Schema.withDecodingDefault(() => true),
+  ),
+  // Set once the old implicit default (Comfortable) has moved to Auto, so a
+  // later explicit Comfortable choice is kept. parsePersistedAppSettings owns it.
+  chatContentWidthAutoMigrated: Schema.Boolean.pipe(
+    Schema.withConstructorDefault(() => Option.some(true)),
+    Schema.withDecodingDefault(() => true),
+  ),
+  // Browsers only: the desktop app keeps one choice for every profile (see `appIcon.ts`).
+  appIcon: AppIconId.pipe(
+    Schema.withConstructorDefault(() => Option.some(DEFAULT_APP_ICON_ID)),
+    Schema.withDecodingDefault(() => DEFAULT_APP_ICON_ID),
+  ),
+  themeId: Schema.String.check(Schema.isMaxLength(74)).pipe(
     Schema.withConstructorDefault(() => Option.some(DEFAULT_THEME_ID)),
     Schema.withDecodingDefault(() => DEFAULT_THEME_ID),
   ),
@@ -456,13 +493,9 @@ export const AppSettingsSchema = Schema.Struct({
       Schema.withConstructorDefault(() => Option.some(DEFAULT_SNOOZE_PRESETS)),
       Schema.withDecodingDefault(() => DEFAULT_SNOOZE_PRESETS),
     ),
-  // Legacy persisted flag. The interval is the source of truth; normalizeAppSettings derives this.
   loadRemoteImagesInChat: Schema.Boolean.pipe(
     Schema.withConstructorDefault(() => Option.some(false)),
     Schema.withDecodingDefault(() => false),
-  ),
-  enableGitStatusAutoRefresh: Schema.Boolean.pipe(
-    Schema.withConstructorDefault(() => Option.some(true)),
   ),
   gitStatusAutoRefreshIntervalSeconds: GitStatusAutoRefreshIntervalSecondsSchema,
   prHubLastMergeMethods: Schema.Record(
@@ -531,6 +564,10 @@ export const AppSettingsSchema = Schema.Struct({
     Schema.withConstructorDefault(() => Option.some("top-right" as const)),
     Schema.withDecodingDefault(() => "top-right" as const),
   ),
+  timelineFollowMotion: Schema.Literals(TIMELINE_FOLLOW_MOTION_OPTIONS).pipe(
+    Schema.withConstructorDefault(() => Option.some("smooth" as const)),
+    Schema.withDecodingDefault(() => "smooth" as const),
+  ),
   showAgentCommandTranscripts: Schema.Boolean.pipe(
     Schema.withConstructorDefault(() => Option.some(true)),
   ),
@@ -545,6 +582,14 @@ export const AppSettingsSchema = Schema.Struct({
     Schema.withConstructorDefault(() => Option.some(true)),
   ),
   diffIgnoreWhitespace: Schema.Boolean.pipe(
+    Schema.withConstructorDefault(() => Option.some(false)),
+    Schema.withDecodingDefault(() => false),
+  ),
+  diffHideTestFiles: Schema.Boolean.pipe(
+    Schema.withConstructorDefault(() => Option.some(false)),
+    Schema.withDecodingDefault(() => false),
+  ),
+  mathRenderingEnabled: Schema.Boolean.pipe(
     Schema.withConstructorDefault(() => Option.some(false)),
     Schema.withDecodingDefault(() => false),
   ),
@@ -615,9 +660,11 @@ export const AppSettingsSchema = Schema.Struct({
     Schema.withConstructorDefault(() => Option.some("essential" as const)),
     Schema.withDecodingDefault(() => "essential" as const),
   ),
-  workLogFilter: Schema.Literals(WORK_LOG_FILTER_OPTIONS).pipe(
-    Schema.withConstructorDefault(() => Option.some("all" as const)),
-    Schema.withDecodingDefault(() => "all" as const),
+  // Keep reads, searches and other tool calls of finished turns in the work log instead of
+  // only their edits, MCP calls, automation runs and answered questions.
+  keepEarlierTurnWork: Schema.Boolean.pipe(
+    Schema.withConstructorDefault(() => Option.some(false)),
+    Schema.withDecodingDefault(() => false),
   ),
   showProviderRuntimeMetadata: Schema.Boolean.pipe(
     Schema.withConstructorDefault(() => Option.some(false)),
@@ -648,6 +695,16 @@ export const AppSettingsSchema = Schema.Struct({
       model: TrimmedNonEmptyString,
       /** Pinned reasoning effort; makes the favorite a model + effort preset. */
       effort: Schema.optional(TrimmedNonEmptyString),
+    }),
+  ).pipe(
+    Schema.withConstructorDefault(() => Option.some([])),
+    Schema.withDecodingDefault(() => []),
+  ),
+  /** The last few models picked in the model picker, most recent first. */
+  recentModels: Schema.Array(
+    Schema.Struct({
+      provider: ProviderInstanceId,
+      model: TrimmedNonEmptyString,
     }),
   ).pipe(
     Schema.withConstructorDefault(() => Option.some([])),
@@ -836,13 +893,7 @@ function normalizeClaudeProjectSettingsRecord(
 }
 
 function normalizeFavoriteProviderKind(value: unknown): ProviderKind | null {
-  return value === "codex" ||
-    value === "claudeAgent" ||
-    value === "cursor" ||
-    value === "opencode" ||
-    value === "grok"
-    ? value
-    : null;
+  return isKnownProviderKind(value) ? value : null;
 }
 
 export function normalizeFavoriteModels(value: unknown): FavoriteModel[] {
@@ -891,7 +942,6 @@ function normalizeAppSettings(settings: AppSettings): AppSettings {
     ...settings,
     ...appearance,
     gitStatusAutoRefreshIntervalSeconds,
-    enableGitStatusAutoRefresh: gitStatusAutoRefreshIntervalSeconds > 0,
     favoriteModels: normalizeFavoriteModels(settings.favoriteModels),
     customCodexModels: normalizeCustomModelSlugs(settings.customCodexModels, "codex"),
     customClaudeModels: normalizeCustomModelSlugs(settings.customClaudeModels, "claudeAgent"),
@@ -901,6 +951,21 @@ function normalizeAppSettings(settings: AppSettings): AppSettings {
       settings.workspaceFileTreeEntryLimit,
     ),
   };
+}
+
+/**
+ * Comfortable used to be the default, so a stored Comfortable (or no value)
+ * moves to Auto exactly once. Unknown values fall back on their own instead
+ * of failing the whole decode.
+ */
+function migrateChatContentWidth(parsed: PersistedAppSettingsValue): ChatContentWidth {
+  if (
+    parsed.chatContentWidthAutoMigrated !== true &&
+    (parsed.chatContentWidth === undefined || parsed.chatContentWidth === "comfortable")
+  ) {
+    return "auto";
+  }
+  return normalizeChatContentWidth(parsed.chatContentWidth);
 }
 
 export function parsePersistedAppSettings(value: string | null): AppSettings {
@@ -931,6 +996,13 @@ export function parsePersistedAppSettings(value: string | null): AppSettings {
       )
         ? runtimeMetadataMigrated.toastPosition
         : "top-right",
+      // An unknown value (say, from a newer build) falls back on its own
+      // instead of failing the whole decode and resetting every setting.
+      timelineFollowMotion: TIMELINE_FOLLOW_MOTION_OPTIONS.includes(
+        runtimeMetadataMigrated.timelineFollowMotion as TimelineFollowMotion,
+      )
+        ? runtimeMetadataMigrated.timelineFollowMotion
+        : "smooth",
       composerRichTextEnabled: runtimeMetadataMigrated.composerRichTextEnabled ?? false,
       // The first palette release used `f5-default` for the blue palette.
       // Move that implicit default to the restored black palette exactly once;
@@ -940,6 +1012,8 @@ export function parsePersistedAppSettings(value: string | null): AppSettings {
           ? DEFAULT_THEME_ID
           : runtimeMetadataMigrated.themeId,
       themePaletteVersion: CURRENT_THEME_PALETTE_VERSION,
+      chatContentWidth: migrateChatContentWidth(parsed),
+      chatContentWidthAutoMigrated: true,
     };
     const collapseCompletedWorkLogs = migrateCollapseCompletedWorkLogs(runtimeMetadataMigrated);
     if (collapseCompletedWorkLogs !== undefined) {

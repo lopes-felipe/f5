@@ -166,10 +166,14 @@ export function formatKeybindingCommandLabel(
       return "Focus previous workspace area";
     case "thread.stop":
       return "Stop active turn";
+    case "thread.regenerateTitle":
+      return "Regenerate thread title";
     case "thread.toggleSettled":
       return "Toggle thread settlement";
     case "thread.togglePin":
       return "Pin or unpin thread";
+    case "project.togglePin":
+      return "Pin or unpin project";
     case "thread.copyReference":
       return "Copy thread reference";
     case "thread.undo":
@@ -267,6 +271,8 @@ export function formatKeybindingCommandLabel(
       return "Close terminal";
     case "diff.toggle":
       return "Toggle diff panel";
+    case "agents.toggle":
+      return "Toggle Agents panel";
     case "chat.new":
       return "New thread";
     case "chat.newLocal":
@@ -279,6 +285,10 @@ export function formatKeybindingCommandLabel(
       return "Scroll to bottom";
     case "chat.find":
       return "Find in thread";
+    case "timeline.nextIssue":
+      return "Jump to next work log issue";
+    case "timeline.previousIssue":
+      return "Jump to previous work log issue";
     case "chat.queueTurn":
       return "Queue turn at end";
     case "chat.queueTurnNext":

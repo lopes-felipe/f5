@@ -10,8 +10,9 @@ import {
 import { restrictToFirstScrollableAncestor, restrictToVerticalAxis } from "@dnd-kit/modifiers";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { ChevronRightIcon, EllipsisIcon, SquarePenIcon, WorkflowIcon } from "lucide-react";
+import { ChevronRightIcon, EllipsisIcon, PinIcon, SquarePenIcon, WorkflowIcon } from "lucide-react";
 import { useEffect, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 
 import type { DraftThreadState } from "../../composerDraftStore";
 import { getVisibleThreadsWithPinnedDraft, isDraftThreadId } from "../../lib/draftThreads";
@@ -60,6 +61,8 @@ import {
   type SidebarIndicatorsForThread,
 } from "./SidebarWorkflowItem";
 import type { SidebarThreadActions } from "./useSidebarThreadActions";
+import { EnvironmentLocationBadge } from "../EnvironmentLocationBadge";
+import { environmentAllows } from "../../environmentCapabilities";
 
 type SortableProjectHandleProps = Partial<
   Pick<ReturnType<typeof useSortable>, "attributes" | "listeners">
@@ -381,7 +384,8 @@ export function SidebarProjectItem(props: SidebarProjectItemProps) {
   ]
     .filter((thread) => thread.pinnedAt != null)
     .map((thread) => pinnedThreadSortableId(thread.id));
-  const orderedProjectThreadIds = [
+  const stabilizeThreadOrder = useShallow((ids: ReadonlyArray<ThreadId>) => ids);
+  const orderedProjectThreadIds = stabilizeThreadOrder([
     ...[...visibleActiveThreads, ...visibleOlderThreads]
       .filter((thread) => !isDraftThreadId(thread.id, draftThreadsByThreadId, persistedThreadIds))
       .map((thread) => thread.id),
@@ -390,7 +394,7 @@ export function SidebarProjectItem(props: SidebarProjectItemProps) {
     ...visibleSnoozedThreads.map((thread) => thread.id),
     ...visibleSettledThreads.map((thread) => thread.id),
     ...visibleArchivedItems.flatMap((item) => (item.kind === "thread" ? [item.thread.id] : [])),
-  ];
+  ]);
   const openScheduledMenu = useScheduledFolderMenu(scheduledThreads, indicatorsForThread);
   const shelfSegments: SidebarShelfSegment[] = [
     {
@@ -414,6 +418,7 @@ export function SidebarProjectItem(props: SidebarProjectItemProps) {
         key={entry.workflow.id}
         entry={entry}
         workflowThreads={workflowThreadsByWorkflowId.get(entry.workflow.id) ?? []}
+        snoozedThreadIds={sidebarLists.workflowSnoozedThreadIdsByKey.get(workflowEntryKey(entry))}
         threadLabels={meta?.threadLabels ?? new Map()}
         overallState={meta?.overallState ?? "pending"}
         phases={meta?.phases}
@@ -464,7 +469,7 @@ export function SidebarProjectItem(props: SidebarProjectItemProps) {
                 "h-8 gap-2 rounded-lg px-2 text-left text-ui font-medium text-foreground hover:bg-accent/60 hover:text-foreground group-hover/project-header:bg-accent/60",
                 isScratchProject(project)
                   ? "group-has-[[data-sidebar=menu-action]]/menu-item:pe-14"
-                  : "group-has-[[data-sidebar=menu-action]]/menu-item:pe-20",
+                  : "group-has-[[data-sidebar=menu-action]]/menu-item:pe-24",
               )}
               aria-expanded={project.expanded}
               {...dragHandleProps.attributes}
@@ -477,6 +482,7 @@ export function SidebarProjectItem(props: SidebarProjectItemProps) {
               onClick={(event) => projectActions.onTitleClick(event, project.id)}
               onContextMenu={(event) => {
                 event.preventDefault();
+                if (project.offlineAt) return;
                 projectActions.onContextMenu(project.id, {
                   x: event.clientX,
                   y: event.clientY,
@@ -492,6 +498,7 @@ export function SidebarProjectItem(props: SidebarProjectItemProps) {
                 }
                 event.preventDefault();
                 event.stopPropagation();
+                if (project.offlineAt) return;
                 const rect = event.currentTarget.getBoundingClientRect();
                 projectActions.onContextMenu(project.id, {
                   x: rect.left,
@@ -528,6 +535,17 @@ export function SidebarProjectItem(props: SidebarProjectItemProps) {
               ) : (
                 <span className="flex-1 truncate">{project.name}</span>
               )}
+              <EnvironmentLocationBadge
+                environmentId={project.environmentId}
+                offline={Boolean(project.offlineAt)}
+              />
+              {project.pinned && !isScratchProject(project) ? (
+                <PinIcon
+                  aria-label="Pinned"
+                  data-slot="project-pinned-indicator"
+                  className="size-3 shrink-0 fill-current text-faint-foreground"
+                />
+              ) : null}
               {activeCount > 0 ? (
                 <span className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-info/15 px-1 text-2xs font-medium text-info-foreground tabular-nums">
                   {activeCount}
@@ -535,37 +553,40 @@ export function SidebarProjectItem(props: SidebarProjectItemProps) {
                 </span>
               ) : null}
             </SidebarMenuButton>
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <SidebarMenuAction
-                    render={
-                      <button
-                        type="button"
-                        aria-label={`Project actions for ${project.name}`}
-                        data-sidebar-action-for={sidebarProjectRowId(project.id)}
-                      />
-                    }
-                    showOnHover
-                    className={cn(
-                      PROJECT_ACTION_CLASS_NAME,
-                      isScratchProject(project) ? "right-8" : "right-[3.75rem]",
-                    )}
-                    onClick={(event) => {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      const rect = event.currentTarget.getBoundingClientRect();
-                      projectActions.onContextMenu(project.id, { x: rect.left, y: rect.bottom });
-                    }}
-                  >
-                    <EllipsisIcon className="size-4" />
-                  </SidebarMenuAction>
-                }
-              />
-              <TooltipPopup side="top">Project actions</TooltipPopup>
-            </Tooltip>
+            {!project.offlineAt && (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <SidebarMenuAction
+                      render={
+                        <button
+                          type="button"
+                          aria-label={`Project actions for ${project.name}`}
+                          data-sidebar-action-for={sidebarProjectRowId(project.id)}
+                        />
+                      }
+                      showOnHover
+                      className={cn(
+                        PROJECT_ACTION_CLASS_NAME,
+                        isScratchProject(project) ? "right-8" : "right-[3.75rem]",
+                      )}
+                      onClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        const rect = event.currentTarget.getBoundingClientRect();
+                        projectActions.onContextMenu(project.id, { x: rect.left, y: rect.bottom });
+                      }}
+                    >
+                      <EllipsisIcon className="size-4" />
+                    </SidebarMenuAction>
+                  }
+                />
+                <TooltipPopup side="top">Project actions</TooltipPopup>
+              </Tooltip>
+            )}
             {/* Workflows review and implement in a repository, which a thread without a project lacks. */}
-            {isScratchProject(project) ? null : (
+            {isScratchProject(project) ||
+            !environmentAllows(project.environmentId, "workflows") ? null : (
               <Tooltip>
                 <TooltipTrigger
                   render={

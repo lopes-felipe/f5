@@ -1,7 +1,12 @@
+import {
+  DEFAULT_USAGE_HISTORY_RETENTION_DAYS,
+  type UsageHistoryRetention,
+} from "@t3tools/contracts";
 import { open, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { Option, Schema } from "effect";
 import type { UsageAggregateRow, UsageBucketRange } from "../persistence/Services/UsageFacts.ts";
+import { totalTokens, type NativeUsageRecord } from "./nativeUsageRecord.ts";
 import { readBoundedJsonlLines } from "../provider/agentTranscript/boundedJsonl.ts";
 
 const Entry = Schema.Struct({
@@ -110,8 +115,41 @@ export function museHistoryUsageRow(record: MuseHistoryRecord): UsageAggregateRo
   };
 }
 
-// Current and previous 90-day ranges, with slack for timezone boundaries.
-export const MUSE_HISTORY_LOOKBACK_MS = 182 * 24 * 60 * 60_000;
+function historyUsageRow(record: MuseHistoryRecord | NativeUsageRecord): UsageAggregateRow {
+  if (!("provider" in record)) return museHistoryUsageRow(record);
+  const { totals } = record;
+  return {
+    provider: record.provider,
+    model: record.model,
+    inputTokens: totals.uncachedInputTokens,
+    outputTokens: totals.outputTokens,
+    cacheReadTokens: totals.cachedInputTokens,
+    cacheWriteTokens: totals.cacheCreationTokens,
+    totalTokens: totalTokens(totals),
+    cacheOutsideInput: true,
+    providerReportedCostUsd: record.reportedCostUsd,
+    nativeInferenceCount: 1,
+    unpricedNativeInferenceCount: record.reportedCostUsd === null ? 1 : 0,
+    turnCount: 0,
+    reportedTokenTurnCount: 0,
+    pricedTurnCount: 0,
+    unpricedTurnCount: 0,
+    recordedTurnCount: 0,
+    legacyCostEventCount: 0,
+    inputTokenTurnCount: 0,
+    outputTokenTurnCount: 0,
+    cacheReadTokenTurnCount: 0,
+    cacheWriteTokenTurnCount: 0,
+    totalTokenTurnCount: 0,
+  };
+}
+
+const DAY_MS = 24 * 60 * 60_000;
+export function usageHistoryCutoff(now: number, retention: UsageHistoryRetention): string {
+  return new Date(
+    retention === "unlimited" ? 0 : Math.max(0, now - retention * DAY_MS),
+  ).toISOString();
+}
 type Fingerprint = { ino: number; size: number; mtimeMs: number; ctimeMs: number };
 interface CachedFile {
   fingerprint: Fingerprint | null;
@@ -124,26 +162,50 @@ export class MuseHistoryReader {
   private readonly files = new Map<string, CachedFile>();
   private snapshot: readonly MuseHistoryRecord[] = [];
   private dirty = false;
-  private pending: Promise<readonly MuseHistoryRecord[]> | undefined;
+  private cutoff: string | undefined;
+  private pending:
+    | { retention: UsageHistoryRetention; result: Promise<readonly MuseHistoryRecord[]> }
+    | undefined;
   constructor(
     private readonly home: string,
     private readonly now = Date.now,
   ) {}
 
-  read(signal?: AbortSignal): Promise<readonly MuseHistoryRecord[]> {
-    if (this.pending) return this.pending;
-    const pending = this.update(signal);
+  read(
+    signal?: AbortSignal,
+    retention: UsageHistoryRetention = DEFAULT_USAGE_HISTORY_RETENTION_DAYS,
+  ): Promise<readonly MuseHistoryRecord[]> {
+    const active = this.pending;
+    if (active) {
+      if (active.retention === retention) return active.result;
+      return active.result
+        .catch(() => {})
+        .then(() => {
+          signal?.throwIfAborted();
+          return this.read(signal, retention);
+        });
+    }
+    const cutoff = usageHistoryCutoff(this.now(), retention);
+    if (this.cutoff !== undefined && cutoff < this.cutoff) {
+      // A wider window needs to read the lines that were skipped in the old window.
+      this.files.clear();
+      this.dirty = true;
+    }
+    this.cutoff = cutoff;
+    const pending = {
+      retention,
+      result: this.update(cutoff, signal).finally(() => {
+        this.pending = undefined;
+      }),
+    };
     this.pending = pending;
-    void pending
-      .finally(() => {
-        if (this.pending === pending) this.pending = undefined;
-      })
-      .catch(() => {});
-    return pending;
+    return pending.result;
   }
 
-  private async update(signal?: AbortSignal): Promise<readonly MuseHistoryRecord[]> {
-    const cutoff = new Date(this.now() - MUSE_HISTORY_LOOKBACK_MS).toISOString();
+  private async update(
+    cutoff: string,
+    signal?: AbortSignal,
+  ): Promise<readonly MuseHistoryRecord[]> {
     const directories = [path.join(this.home, "sessions")];
     const visited = new Set<string>();
     let changed = this.dirty;
@@ -259,36 +321,50 @@ export function externalMuseHistory(
 }
 
 export function museHistoryBuckets(
-  records: readonly MuseHistoryRecord[],
+  records: readonly (MuseHistoryRecord | NativeUsageRecord)[],
   buckets: readonly UsageBucketRange[],
 ) {
   const sorted = [...buckets].sort((left, right) => left.startAt.localeCompare(right.startAt));
   const groups = new Map<string, UsageAggregateRow & { bucketKey: string }>();
   for (const record of records) {
+    const date = new Date("provider" in record ? record.timestampMs : record.timestamp);
+    if (!Number.isFinite(date.getTime())) continue;
+    const timestamp = date.toISOString();
     let low = 0,
       high = sorted.length;
     while (low < high) {
       const middle = (low + high) >>> 1;
-      if (sorted[middle]!.startAt <= record.timestamp) low = middle + 1;
+      if (sorted[middle]!.startAt <= timestamp) low = middle + 1;
       else high = middle;
     }
     const bucket = sorted[low - 1];
-    if (!bucket || record.timestamp >= bucket.endAt) continue;
-    const key = JSON.stringify([bucket.key, record.row.model]);
+    if (!bucket || timestamp >= bucket.endAt) continue;
+    const usage = historyUsageRow(record);
+    const key = JSON.stringify([
+      bucket.key,
+      usage.provider,
+      usage.model,
+      usage.providerReportedCostUsd === null,
+    ]);
     const row = groups.get(key);
     if (!row) {
-      groups.set(key, { ...museHistoryUsageRow(record), bucketKey: bucket.key });
+      groups.set(key, { ...usage, bucketKey: bucket.key });
       continue;
     }
     groups.set(key, {
       ...row,
-      inputTokens: row.inputTokens + record.row.inputTokens,
-      outputTokens: row.outputTokens + record.row.outputTokens,
-      cacheReadTokens: row.cacheReadTokens + record.row.cacheReadTokens,
-      cacheWriteTokens: row.cacheWriteTokens + record.row.cacheWriteTokens,
-      totalTokens: row.totalTokens + record.row.totalTokens,
+      inputTokens: row.inputTokens + usage.inputTokens,
+      outputTokens: row.outputTokens + usage.outputTokens,
+      cacheReadTokens: row.cacheReadTokens + usage.cacheReadTokens,
+      cacheWriteTokens: row.cacheWriteTokens + usage.cacheWriteTokens,
+      totalTokens: row.totalTokens + usage.totalTokens,
+      providerReportedCostUsd:
+        row.providerReportedCostUsd === null
+          ? null
+          : row.providerReportedCostUsd + (usage.providerReportedCostUsd ?? 0),
       nativeInferenceCount: (row.nativeInferenceCount ?? 0) + 1,
-      unpricedNativeInferenceCount: (row.unpricedNativeInferenceCount ?? 0) + 1,
+      unpricedNativeInferenceCount:
+        (row.unpricedNativeInferenceCount ?? 0) + (usage.unpricedNativeInferenceCount ?? 0),
     });
   }
   return [...groups.values()];

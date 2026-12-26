@@ -1,27 +1,58 @@
 import http from "node:http";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
-import type { WorkspaceAssetAuthorizer, WorkspaceAssetIdentity } from "./WorkspaceAssetAuthorizer";
+import { validActiveHtmlGrantProof } from "@t3tools/shared/activeHtmlGrant";
+import type {
+  WorkspaceAssetAuthorizer,
+  WorkspaceAssetIdentity,
+  WorkspaceAssetReader,
+} from "./WorkspaceAssetAuthorizer";
 import { serveAsset } from "./assetHttp";
 
 /** Separate loopback origin for explicit, active HTML previews. Never receives backend auth. */
-export function makePreviewFileServer(authorizer: WorkspaceAssetAuthorizer) {
+export function makePreviewFileServer(
+  authorizer: WorkspaceAssetAuthorizer,
+  authToken: string | undefined,
+) {
   const grants = new Map<
     string,
-    { identity: WorkspaceAssetIdentity; directory: string; expiresAt: number }
+    {
+      url: string;
+      projectId: string | undefined;
+      reader: WorkspaceAssetReader;
+      directory: string;
+      entry: string;
+      includeFolder: boolean;
+      expiresAt: number;
+    }
   >();
   let listening: Promise<number> | undefined;
   const server = http.createServer((req, res) => {
     void (async () => {
-      if (req.method !== "GET" && req.method !== "HEAD") {
-        res.writeHead(405);
-        res.end();
-        return;
-      }
       const [handle, ...segments] = new URL(req.url ?? "/", "http://localhost").pathname
         .slice(1)
         .split("/")
         .map(decodeURIComponent);
+      if (
+        !handle ||
+        !/^[0-9a-f]{32}$/u.test(handle) ||
+        req.headers.host !== handle + ".localhost:" + req.socket.localPort
+      ) {
+        res.writeHead(403);
+        res.end();
+        return;
+      }
+      const fetchSite = req.headers["sec-fetch-site"];
+      if (
+        fetchSite !== undefined &&
+        fetchSite !== "same-origin" &&
+        fetchSite !== "none" &&
+        req.headers["sec-fetch-mode"] !== "navigate"
+      ) {
+        res.writeHead(403);
+        res.end();
+        return;
+      }
       const grant = handle ? grants.get(handle) : undefined;
       if (!grant || grant.expiresAt <= Date.now()) {
         if (handle) grants.delete(handle);
@@ -29,7 +60,29 @@ export function makePreviewFileServer(authorizer: WorkspaceAssetAuthorizer) {
         res.end();
         return;
       }
+      if (req.method === "DELETE" && segments.length === 1 && segments[0] === grant.entry) {
+        if (
+          !authToken ||
+          !validActiveHtmlGrantProof(
+            authToken,
+            "revoke",
+            grant.url,
+            req.headers["x-f5-preview-revoke"],
+          )
+        ) {
+          res.writeHead(403).end();
+          return;
+        }
+        grants.delete(handle);
+        res.writeHead(204).end();
+        return;
+      }
+      if (req.method !== "GET" && req.method !== "HEAD") {
+        res.writeHead(405).end();
+        return;
+      }
       if (
+        (!grant.includeFolder && (segments.length !== 1 || segments[0] !== grant.entry)) ||
         segments.length > 5 ||
         segments.some(
           (segment) =>
@@ -47,14 +100,9 @@ export function makePreviewFileServer(authorizer: WorkspaceAssetAuthorizer) {
         res.end();
         return;
       }
-      const reader =
-        grant.identity.kind === "project"
-          ? await authorizer.forProject(grant.identity.projectId)
-          : grant.identity.kind === "thread"
-            ? await authorizer.forThread(grant.identity.threadId)
-            : await authorizer.forAttachments();
       const name = path.join(grant.directory, ...segments);
-      const file = await reader.openFile(name);
+      const file = await grant.reader.openFile(name);
+      res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
       await serveAsset(req, res, file, name, { activePreview: true });
     })().catch(() => {
       if (res.headersSent) res.destroy();
@@ -65,8 +113,17 @@ export function makePreviewFileServer(authorizer: WorkspaceAssetAuthorizer) {
     });
   });
   return {
-    issue: async (identity: WorkspaceAssetIdentity, relativePath: string) => {
-      if (!/\.html?$/iu.test(relativePath))
+    issue: async (
+      identity: WorkspaceAssetIdentity,
+      relativePath: string,
+      includeFolder = false,
+      projectId?: string,
+    ) => {
+      relativePath = relativePath.replace(/^(?:\.[\\/])+/u, "");
+      if (
+        !/\.html?$/iu.test(relativePath) ||
+        relativePath.split(/[\\/]/u).some((part) => part.startsWith("."))
+      )
         throw new Error("Active preview requires an HTML document.");
       const reader =
         identity.kind === "project"
@@ -91,13 +148,23 @@ export function makePreviewFileServer(authorizer: WorkspaceAssetAuthorizer) {
       const port = await listening;
       for (const [id, grant] of grants) if (grant.expiresAt <= Date.now()) grants.delete(id);
       if (grants.size >= 64) grants.delete(grants.keys().next().value!);
-      const handle = randomBytes(24).toString("base64url");
+      const handle = randomBytes(16).toString("hex");
+      const entry = path.basename(relativePath);
+      const url = `http://${handle}.localhost:${port}/${handle}/${encodeURIComponent(entry)}`;
       grants.set(handle, {
-        identity,
+        url,
+        projectId: identity.kind === "project" ? identity.projectId : projectId,
+        reader,
         directory: path.dirname(relativePath),
+        entry,
+        includeFolder: includeFolder && identity.kind !== "attachments",
         expiresAt: Date.now() + 30 * 60 * 1000,
       });
-      return `http://127.0.0.1:${port}/${handle}/${encodeURIComponent(path.basename(relativePath))}`;
+      return url;
+    },
+    revokeProject(projectId: string) {
+      for (const [handle, grant] of grants)
+        if (grant.projectId === projectId) grants.delete(handle);
     },
     close: () =>
       new Promise<void>((resolve) => {

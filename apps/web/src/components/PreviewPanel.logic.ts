@@ -1,3 +1,5 @@
+import type { BrowserNavigationTarget, PreviewAutomationOpenInput } from "@t3tools/contracts";
+
 export type PreviewWebviewReaderElement = {
   getWebContentsId?: () => number;
 };
@@ -26,4 +28,21 @@ export function readReadyWebviewValue<T>(read: () => T | undefined, fallback: T)
 export function readReadyWebContentsId(webview: PreviewWebviewReaderElement): number | null {
   const webContentsId = readReadyWebviewValue(() => webview.getWebContentsId?.(), 0);
   return webContentsId > 0 ? webContentsId : null;
+}
+export function resolvePreviewAutomationUrl(input: {
+  readonly url?: string | undefined;
+  readonly target?: BrowserNavigationTarget | undefined;
+}): string | undefined {
+  const { target } = input;
+  if (!target) return input.url;
+  if (target.kind === "url") return target.url;
+  const path = target.path || "/";
+  return `${target.protocol ?? "http"}://127.0.0.1:${target.port}${path.startsWith("/") ? path : `/${path}`}`;
+}
+
+export function resolvePreviewAutomationOpen(input: PreviewAutomationOpenInput, hasTab: boolean) {
+  return {
+    url: resolvePreviewAutomationUrl(input),
+    createTab: !hasTab || input.reuseExistingTab === false,
+  };
 }

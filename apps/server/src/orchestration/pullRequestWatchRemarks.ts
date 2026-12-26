@@ -6,7 +6,7 @@ import type {
 } from "@t3tools/contracts";
 import { Effect } from "effect";
 import type { PrHubServiceShape } from "../prHub/Services/PrHubService.ts";
-import type { PullRequestComment } from "./pullRequestWatch.ts";
+import { pullRequestCommentOrigin, type PullRequestComment } from "./pullRequestWatch.ts";
 
 /**
  * Authors whose comment text a watch passes to the agent. Anyone can comment on a public pull
@@ -30,6 +30,9 @@ export function readPullRequestWatchRemarks(input: {
       const threaded = "bodyText" in comment;
       const createdAt = comment.createdAt;
       if (!comment.id.trim() || !createdAt || !Number.isFinite(Date.parse(createdAt))) return;
+      // Native timeline reads are forced, while the review thread may come from its cache.
+      const timelineRemark =
+        threaded && input.key.startsWith("gitlab:") ? remarks.get(comment.id) : undefined;
       const author = threaded
         ? comment.author
           ? { login: comment.author, name: null, avatarUrl: null }
@@ -40,15 +43,18 @@ export function readPullRequestWatchRemarks(input: {
         kind: threaded ? "review-comment" : comment.kind,
         author,
         trusted: TRUSTED_ASSOCIATIONS.has(comment.authorAssociation ?? ""),
-        body: (threaded ? comment.bodyText : comment.body).slice(0, 1000),
+        body: timelineRemark?.body ?? (threaded ? comment.bodyText : comment.body).slice(0, 1000),
         createdAt,
-        editedAt:
-          comment.updatedAt && Number.isFinite(Date.parse(comment.updatedAt))
+        editedAt: timelineRemark
+          ? (timelineRemark.editedAt ?? null)
+          : comment.updatedAt && Number.isFinite(Date.parse(comment.updatedAt))
             ? comment.updatedAt
             : null,
         path: threaded ? (path ?? null) : comment.path,
         reviewState: threaded ? null : comment.reviewState,
         url: comment.url ?? "",
+        // The marker sits at the end of the raw body, which the snippet above may cut off.
+        origin: timelineRemark?.origin ?? pullRequestCommentOrigin(comment.body),
       });
     };
     const target = { key: input.key, accountGeneration: input.accountGeneration };

@@ -199,10 +199,32 @@ export async function streamFileHandle(
   res: ServerResponse,
   file: FileHandle,
   headerPolicy: Readonly<Record<string, string>>,
+  { validators = false }: { validators?: boolean } = {},
 ): Promise<void> {
   try {
-    const { size } = await file.stat();
-    const headers = { ...headerPolicy, "Accept-Ranges": "bytes" };
+    const { size, mtime, mtimeMs, ctimeMs, ino } = await file.stat();
+    const headers: Record<string, string> = { ...headerPolicy, "Accept-Ranges": "bytes" };
+    if (validators) {
+      // Package tooling can preserve mtime across builds of the same size.
+      const etag = `"${[size, mtimeMs, ctimeMs, ino].map((part) => part.toString(16)).join("-")}"`;
+      headers.ETag = `W/${etag}`;
+      headers["Last-Modified"] = mtime.toUTCString();
+      const ifNoneMatch = req.headers["if-none-match"];
+      const ifModifiedSince = req.headers["if-modified-since"];
+      const unchanged =
+        ifNoneMatch !== undefined
+          ? ifNoneMatch.trim() === "*" ||
+            Array.from(ifNoneMatch.matchAll(/(?:^|,)\s*(?:W\/)?("[^"]*")\s*(?=,|$)/giu)).some(
+              ([, tag]) => tag === etag,
+            )
+          : ifModifiedSince !== undefined &&
+            Date.parse(headers["Last-Modified"]) <= Date.parse(ifModifiedSince);
+      if (unchanged) {
+        res.writeHead(304, headers);
+        res.end();
+        return;
+      }
+    }
     const range = parseAssetRange(req.headers.range, size);
     if (range === false) {
       res.writeHead(416, { ...headers, "Content-Range": `bytes */${size}`, "Content-Length": "0" });

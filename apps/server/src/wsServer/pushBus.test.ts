@@ -85,15 +85,30 @@ class MockWebSocket extends EventEmitter {
 }
 
 describe("makeServerPushBus", () => {
+  it.effect("drops optional status progress while a final response can still be queued", () =>
+    Effect.gen(function* () {
+      const ws = new MockWebSocket();
+      ws.autoCompleteSends = false;
+      const client = ws as unknown as WebSocket;
+      const clients = yield* Ref.make(new Set([client]));
+      const sender = makeWebSocketSendController({ clients, maxClientBufferedBytes: 16 });
+      expect(yield* sender.send(client, "in-flight")).toBe(true);
+      expect(yield* sender.send(client, "progress", true)).toBe(false);
+      expect(yield* sender.send(client, "final")).toBe(true);
+      ws.completeNextSend();
+      expect(ws.sent).toEqual(["in-flight", "final"]);
+      expect(ws.closes).toEqual([]);
+      ws.completeNextSend();
+    }),
+  );
   it("coalesces next-turn queue snapshots independently per thread", () => {
     const first = pushCoalescingKey(WS_CHANNELS.nextTurnQueueUpdated, {
       threadId: ThreadId.makeUnsafe("thread-a"),
       items: [],
       revision: 1,
       paused: false,
-      blockedKind: null,
-      reasonCode: null,
-      reasonDetail: null,
+      holds: [],
+      wait: null,
       maxItems: 20,
       quarantinedCount: 0,
     });
@@ -102,9 +117,8 @@ describe("makeServerPushBus", () => {
       items: [],
       revision: 1,
       paused: false,
-      blockedKind: null,
-      reasonCode: null,
-      reasonDetail: null,
+      holds: [],
+      wait: null,
       maxItems: 20,
       quarantinedCount: 0,
     });
@@ -488,6 +502,27 @@ describe("makeServerPushBus", () => {
     ),
   );
 
+  it.effect("reserves one queued slot for another oversized frame and preserves send order", () =>
+    Effect.gen(function* () {
+      const client = new MockWebSocket();
+      client.autoCompleteSends = false;
+      const socket = client as unknown as WebSocket;
+      const clients = yield* Ref.make(new Set([socket]));
+      const controller = makeWebSocketSendController({ clients, maxClientBufferedBytes: 10 });
+
+      expect(yield* controller.send(socket, "first snapshot")).toBe(true);
+      expect(yield* controller.send(socket, "second snapshot")).toBe(true);
+      expect(yield* controller.send(socket, "event")).toBe(true);
+      expect(client.sent).toEqual(["first snapshot"]);
+      client.completeNextSend();
+      expect(client.sent).toEqual(["first snapshot", "second snapshot"]);
+      client.completeNextSend();
+      expect(client.sent).toEqual(["first snapshot", "second snapshot", "event"]);
+      client.completeNextSend();
+      expect(controller.logicalOutstandingBytes(socket)).toBe(0);
+    }),
+  );
+
   it.live("removes a failed client after a targeted push", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -531,9 +566,30 @@ it("releases oversized-send timers, queued frames and listeners on normal close"
     expect(controller.logicalOutstandingBytes(client as unknown as WebSocket)).toBe(0);
     expect(Effect.runSync(Ref.get(clients)).size).toBe(0);
     client.completeNextSend();
-    vi.advanceTimersByTime(10_000);
+    vi.advanceTimersByTime(30_000);
     expect(client.sent).toEqual(["x".repeat(101)]);
     expect(client.closes).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("gives an oversized frame more time while it drains and closes if it stalls", async () => {
+  vi.useFakeTimers();
+  try {
+    const client = new MockWebSocket();
+    client.autoCompleteSends = false;
+    client.bufferedAmount = 100;
+    const socket = client as unknown as WebSocket;
+    const clients = Effect.runSync(Ref.make(new Set([socket])));
+    const controller = makeWebSocketSendController({ clients, maxClientBufferedBytes: 100 });
+    expect(Effect.runSync(controller.send(socket, "x".repeat(1_000)))).toBe(true);
+    client.bufferedAmount = 80;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(client.closes).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(30_001);
+    expect(client.closes).toHaveLength(1);
+    expect(controller.logicalOutstandingBytes(socket)).toBe(0);
   } finally {
     vi.useRealTimers();
   }

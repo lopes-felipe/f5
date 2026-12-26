@@ -26,6 +26,8 @@ export interface RpcMethodPolicy {
   readonly requiresRuntime: boolean;
   /** Lane `long` only: the client's execution deadline. `null` means no deadline. */
   readonly longRunningTimeoutMs?: number | null;
+  /** Bound waiting for admission independently of the execution deadline. */
+  readonly queueTimeoutMs?: number;
 }
 
 const READ: RpcMethodPolicy = { kind: "read", lane: "ordinary", requiresRuntime: false };
@@ -80,6 +82,8 @@ export const RPC_METHOD_POLICY = {
 
   "attachments.cloneToUpload": MUTATION,
   "attachments.getUploads": READ,
+  "attachments.materializeUploads": MUTATION,
+  "attachments.discardMaterialized": MUTATION,
   "attachments.releaseUploads": MUTATION,
 
   "chrome.getReadiness": MUTATION,
@@ -96,6 +100,20 @@ export const RPC_METHOD_POLICY = {
   "computer.chrome.release": STOP,
 
   "elicitation.submit": ANSWER_RT,
+
+  "environments.list": READ,
+  "environments.add": MUTATION,
+  "environments.update": long(false, null),
+  "environments.remove": long(false, null),
+  "environments.connect": long(false, null),
+  "environments.disconnect": STOP,
+  "environments.stopServer": long(false, null),
+  "environments.updateRuntime": long(false, null),
+  "environments.uninstall": long(false, null),
+  "environments.test": long(false, null),
+  "environments.suggestHosts": READ,
+  "environments.forwardPort": MUTATION,
+  "environments.closeForward": MUTATION,
 
   "filesystem.browse": READ,
 
@@ -125,31 +143,49 @@ export const RPC_METHOD_POLICY = {
 
   "htmlRender.host": MUTATION,
   "htmlRender.respond": MUTATION,
+  "htmlRender.updateModelContext": MUTATION_RT,
 
   "mcp.applyToLiveSessions": MUTATION_RT,
-  "mcp.getCodexStatus": READ,
   "mcp.getCommonConfig": READ,
   "mcp.getEffectiveConfig": READ,
+  "mcp.getHubStatus": READ,
   "mcp.getLoginStatus": READ,
-  "mcp.getOAuthStatus": READ,
   "mcp.getProjectConfig": READ,
   "mcp.getProviderStatus": READ,
   "mcp.getServerStatuses": READ,
   "mcp.inspectServer": READ,
   "mcp.listImportCandidates": READ,
   "mcp.probeServer": long(false, 75_000),
+  "mcp.reconnectHubServer": MUTATION_RT,
+  "mcp.getHubAuthStatus": READ,
+  "mcp.startHubSignIn": MUTATION_RT,
+  "mcp.completeHubSignIn": MUTATION_RT,
+  "mcp.signOutHubServer": MUTATION_RT,
+  "mcp.listToolPins": READ,
+  "mcp.acceptToolChanges": MUTATION_RT,
+  "mcp.listActivity": READ,
+  "mcp.getThreadServers": READ,
+  "mcp.setThreadServerEnabled": MUTATION_RT,
+  "mcp.listComposerPrompts": READ,
+  "mcp.getComposerPrompt": READ,
+  "mcp.completeComposerPrompt": READ,
+  "mcp.listComposerResources": READ,
+  "mcp.readComposerResource": READ,
+  "mcp.searchCatalog": READ,
+  "mcp.getRepositoryServers": READ,
+  "mcp.setRepositoryServerTrust": MUTATION_RT,
   "mcp.reconnectServer": MUTATION_RT,
-  "mcp.reloadProject": MUTATION,
   "mcp.replaceCommonConfig": MUTATION,
   "mcp.replaceProjectConfig": MUTATION,
   "mcp.startLogin": long(false, CODEX_MCP_OAUTH_LOGIN_REQUEST_TIMEOUT_MS),
-  "mcp.startOAuthLogin": long(false, CODEX_MCP_OAUTH_LOGIN_REQUEST_TIMEOUT_MS),
   "mcp.storeSecret": MUTATION,
 
   "mcpApps.callTool": MUTATION_RT,
   "mcpApps.readResource": MUTATION_RT,
   "mcpApps.toolInfo": MUTATION_RT,
   "mcpApps.updateModelContext": MUTATION_RT,
+  "mcpApps.ensureSession": MUTATION_RT,
+  "mcpApps.approveToolCall": MUTATION_RT,
 
   "nativeOperation.execute": MUTATION_RT,
   "nativeOperation.fork": MUTATION_RT,
@@ -162,6 +198,7 @@ export const RPC_METHOD_POLICY = {
   "nextTurnQueue.cancel": STOP_RT,
   "nextTurnQueue.cancelUsageLimitResume": MUTATION_RT,
   "nextTurnQueue.clear": MUTATION_RT,
+  "nextTurnQueue.diagnostics": READ,
   "nextTurnQueue.discardDelivery": MUTATION_RT,
   "nextTurnQueue.duplicate": MUTATION_RT,
   "nextTurnQueue.list": READ,
@@ -174,7 +211,9 @@ export const RPC_METHOD_POLICY = {
   "nextTurnQueue.retry": MUTATION_RT,
   "nextTurnQueue.retryDelivery": MUTATION_RT,
   "nextTurnQueue.scheduleUsageLimitResume": MUTATION_RT,
+  "nextTurnQueue.resendAuthFailedTurn": MUTATION_RT,
   "nextTurnQueue.setPaused": MUTATION_RT,
+  "nextTurnQueue.setSendCondition": MUTATION_RT,
   "nextTurnQueue.steer": ANSWER_RT,
   "nextTurnQueue.submit": MUTATION_RT,
   "nextTurnQueue.summary": READ,
@@ -205,6 +244,7 @@ export const RPC_METHOD_POLICY = {
   "orchestration.getThreadPeeks": READ,
   "orchestration.getThreadTailDetails": READ,
   "orchestration.getTurnDiff": READ,
+  "orchestration.retryCheckpointCapture": MUTATION_RT,
   "orchestration.postCodeReviewWorkflow": MUTATION_RT,
   "orchestration.retryCodeReviewWorkflow": MUTATION_RT,
   "orchestration.retryInvestigationWorkflow": MUTATION_RT,
@@ -246,6 +286,7 @@ export const RPC_METHOD_POLICY = {
   "prHub.getChecks": READ,
   "prHub.getDetail": READ,
   "prHub.getFiles": READ,
+  "prHub.getChangeBreakdown": READ,
   "prHub.getOperation": READ,
   "prHub.getOverview": READ,
   "prHub.getReplyDraft": READ,
@@ -266,6 +307,7 @@ export const RPC_METHOD_POLICY = {
   "prHub.listLocalCheckoutCandidates": READ,
   "prHub.listPullRequests": READ,
   "prHub.listReviewerCandidates": READ,
+  "prHub.completions": READ,
   "prHub.markNotified": MUTATION,
   "prHub.markReady": MUTATION,
   "prHub.markSeen": MUTATION,
@@ -306,6 +348,7 @@ export const RPC_METHOD_POLICY = {
   "profiles.create": MUTATION,
   "profiles.delete": MUTATION,
   "profiles.list": READ,
+  "profiles.readSettingsTransfer": READ,
   "profiles.update": MUTATION,
 
   "projects.authorizeEntry": MUTATION,
@@ -314,9 +357,13 @@ export const RPC_METHOD_POLICY = {
   "projects.cloneCancel": STOP,
   "projects.cloneList": READ,
   "projects.createNew": MUTATION_RT,
+  "projects.scanAgentSessions": READ_RT,
+  "projects.importAgentSessions": long(true, 120_000),
   "projects.ensureScratch": MUTATION_RT,
   "projects.findByRepository": MUTATION_RT,
   "projects.getCheckedInConfig": READ,
+  "projects.listRepositories": READ,
+  "projects.setRepository": MUTATION,
   "projects.issueAssetUrl": MUTATION,
   "projects.listDirectory": READ,
   "projects.listEntries": READ,
@@ -357,9 +404,25 @@ export const RPC_METHOD_POLICY = {
   "server.checkProviderUpdates": MUTATION,
   "server.getClaudeTranscriptRepair": READ_RT,
   "server.getConfig": READ,
+  "mobileAccess.getStatus": READ,
+  "mobileAccess.listDevices": READ,
+  "mobileAccess.setEnabled": MUTATION,
+  "mobileAccess.confirmInterface": MUTATION,
+  "mobileAccess.createPairingCode": MUTATION,
+  "mobileAccess.renameDevice": MUTATION,
+  "mobileAccess.revokeDevice": MUTATION,
+  "mobileAccess.setApnsConfig": MUTATION,
+  "mobileAccess.sendTestNotification": MUTATION,
+  "server.getDoctorReport": READ,
   "server.getHealth": READ,
+  "server.getResourceUsage": READ,
+  "server.captureCpuProfile": long(false, 75_000),
+  "server.listProfileArtifacts": READ,
   "server.getProjectSettings": READ,
   "server.getProviderInventory": READ,
+  // Native calls are individually bounded. A cold connection plus queued work
+  // must not time out after a gateway write committed and invite a duplicate.
+  "server.codexConfiguration": { ...long(false, null), queueTimeoutMs: 60_000 },
   "server.saveProviderFeedback": long(false, 130_000),
   "server.migrateClientSetting": MUTATION,
   "server.probe": HEALTH,
@@ -371,6 +434,8 @@ export const RPC_METHOD_POLICY = {
   // The queue has its own deadline. After dispatch, wait for server preparation
   // and its bounded installer result without abandoning an in-flight mutation.
   "server.runProviderUpdate": long(false, null),
+  // One short-lived Codex control client, bounded server-side well under the default deadline.
+  "server.trustProviderHooks": MUTATION,
   "server.undoClaudeTranscriptRepair": MUTATION_RT,
   "server.updateKeybinding": MUTATION,
   "server.updateSettings": MUTATION,
@@ -445,15 +510,14 @@ export const RPC_METHOD_POLICY = {
   "worktrees.inspect": MUTATION_RT,
   "worktrees.list": READ_RT,
   "worktrees.moveThread": long(true, null),
-  "worktrees.previewTransitionRecovery": MUTATION_RT,
   "worktrees.recover": MUTATION_RT,
   "worktrees.remove": MUTATION_RT,
-  "worktrees.resolveTransition": long(true, null),
   "worktrees.switchAvailability": READ_RT,
   "worktrees.switchWorkspace": long(true, null),
   "worktrees.threadState": MUTATION_RT,
 
   "worktreeSetup.cancel": STOP_RT,
+  "worktreeSetup.rerunScript": MUTATION_RT,
   "worktreeSetup.retry": MUTATION_RT,
   "worktreeSetup.subscribe": MUTATION_RT,
   "worktreeSetup.workLocally": MUTATION_RT,
@@ -481,7 +545,19 @@ function commandType(body: { readonly command?: unknown }): string {
 }
 
 /** Inspect the decoded command as well as its transport method. */
-export function rpcLane(body: { readonly _tag: string; readonly command?: unknown }): RpcLane {
+export function rpcLane(body: {
+  readonly _tag: string;
+  readonly command?: unknown;
+  readonly action?: unknown;
+}): RpcLane {
+  if (
+    body._tag === "server.codexConfiguration" &&
+    body.action &&
+    typeof body.action === "object" &&
+    "type" in body.action &&
+    ["read", "securityRead", "gatewayRead"].includes(String(body.action.type))
+  )
+    return "ordinary";
   if (body._tag === "nativeOperation.resolve" && "action" in body && body.action === "cancel")
     return "stop";
   if (body._tag === "orchestration.dispatchCommand") {
@@ -514,6 +590,7 @@ const BODY_RUNTIME_DEPENDENCIES: Partial<
   // The feature-branch step switches the workspace.
   "git.runStackedAction": (body) => Boolean(body.featureBranch),
   "server.getProviderInventory": (body) => Boolean(body.projectId),
+  "server.trustProviderHooks": (body) => Boolean(body.projectId),
   "server.updateSettings": (body) => Boolean(body.projectSettingsOverrides),
 };
 

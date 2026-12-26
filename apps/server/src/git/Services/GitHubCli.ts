@@ -49,6 +49,7 @@ export interface GitHubCliShape {
   readonly getCredentialContext: (input: {
     cwd: string;
     host: string;
+    cacheOnly?: boolean;
   }) => Effect.Effect<GitHubCredentialContext, GitHubCliError>;
   /**
    * Execute a GitHub CLI command and return full process output.
@@ -62,6 +63,7 @@ export interface GitHubCliShape {
     readonly env?: NodeJS.ProcessEnv;
     readonly signal?: AbortSignal;
     readonly maxStdoutBytes?: number;
+    readonly truncateOutput?: boolean;
   }) => Effect.Effect<ProcessRunResult, GitHubCliError>;
 
   /**
@@ -88,6 +90,7 @@ export interface GitHubCliShape {
   readonly getRepositoryCloneUrls: (input: {
     readonly cwd: string;
     readonly repository: string;
+    readonly pullRequestUrl?: string;
   }) => Effect.Effect<GitHubRepositoryCloneUrls, GitHubCliError>;
 
   /**

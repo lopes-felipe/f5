@@ -125,16 +125,26 @@ describe("workspace watch registry", () => {
     const releaseB = retainWatchedWorkspacePath(CWD, "src/app.ts", "file");
     const releaseDir = retainWatchedWorkspacePath(CWD, "", "directory");
     await vi.waitFor(() => expect(api.setWatchedPaths).toHaveBeenCalledTimes(1));
-    expect(lastSync()).toEqual({ cwd: CWD, files: ["src/app.ts"], directories: [""] });
+    expect(lastSync()).toEqual({
+      cwd: CWD,
+      files: ["src/app.ts"],
+      directories: [""],
+      environmentId: "local",
+    });
 
     releaseA();
     releaseDir();
     await vi.waitFor(() => expect(api.setWatchedPaths).toHaveBeenCalledTimes(2));
-    expect(lastSync()).toEqual({ cwd: CWD, files: ["src/app.ts"], directories: [] });
+    expect(lastSync()).toEqual({
+      cwd: CWD,
+      files: ["src/app.ts"],
+      directories: [],
+      environmentId: "local",
+    });
 
     releaseB();
     await vi.waitFor(() => expect(api.setWatchedPaths).toHaveBeenCalledTimes(3));
-    expect(lastSync()).toEqual({ cwd: CWD, files: [], directories: [] });
+    expect(lastSync()).toEqual({ cwd: CWD, files: [], directories: [], environmentId: "local" });
   });
 
   it("is reliable only after the server confirms a non-degraded watch", async () => {
@@ -226,7 +236,12 @@ describe("workspace watch registry", () => {
     await vi.waitFor(() =>
       expect(api.setWatchedPaths.mock.calls.length).toBeGreaterThan(callsBefore),
     );
-    expect(lastSync()).toEqual({ cwd: CWD, files: ["src/app.ts"], directories: [] });
+    expect(lastSync()).toEqual({
+      cwd: CWD,
+      files: ["src/app.ts"],
+      directories: [],
+      environmentId: "local",
+    });
     expect(invalidated(keys.appFile)).toBe(true);
     expect(invalidated(keys.otherFile)).toBe(true);
     expect(invalidated(keys.rootListing)).toBe(true);

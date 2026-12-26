@@ -15,12 +15,14 @@ import {
   type StorageCleanupStatus,
   type StorageCleanupRequest,
 } from "@t3tools/contracts";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { TestRouterContext } from "../../../test/routerContext";
 import { SettingsLayout } from "../SettingsLayout";
+import { preloadSettingsCategory } from "../settingsCategoryLoaders";
+import { SETTINGS_CATEGORIES } from "../settingsRouting";
 import { StorageActionConfirmDialog } from "../StorageActionConfirmDialog";
 import { StorageSettings } from "./StorageSettings";
 import {
@@ -70,9 +72,6 @@ vi.mock("./ThreadsSettings", async (importOriginal) => ({
 }));
 vi.mock("./ToolsSettings", () => ({
   ToolsSettings: () => <div>Tools settings mock</div>,
-}));
-vi.mock("./BrowserComputerSettings", () => ({
-  BrowserComputerSettings: () => <div>BrowserComputer settings mock</div>,
 }));
 vi.mock("./ProjectsSettings", () => ({
   ProjectsSettings: () => <div>Projects settings mock</div>,
@@ -404,6 +403,13 @@ async function renderStorageSettings(report = usageReport(), result?: StorageCle
     expect(nativeApi.getUsage).toHaveBeenCalledTimes(1);
     expect(document.body.textContent).toContain("Total used");
   });
+  return { ...rendered, nativeApi };
+}
+
+/** The Data & backup page: automatic cleanup, worktree location and backups. */
+async function renderDataSettings(report = usageReport(), result?: StorageCleanupResult) {
+  const nativeApi = createNativeApiMock(report, result);
+  const rendered = await renderWithQueryClient(<StorageSettings view="data" />);
   return { ...rendered, nativeApi };
 }
 
@@ -921,6 +927,11 @@ describe("StorageSettings", () => {
     nativeApiRef.current = undefined;
     document.body.innerHTML = "";
   });
+  // SettingsLayout preloads every page when idle. Those pages are mocked here, and a mocked
+  // import still in flight when the file ends crashes the browser runner, so let them land.
+  afterAll(async () => {
+    await Promise.all(SETTINGS_CATEGORIES.map(preloadSettingsCategory));
+  });
 
   it("renders orphan attachments without selecting them by default", async () => {
     const { screen, queryClient } = await renderStorageSettings(
@@ -1017,7 +1028,7 @@ describe("StorageSettings", () => {
   });
 
   it("saves automatic cleanup settings and previews targets with exact skip reasons", async () => {
-    const { screen, queryClient, nativeApi } = await renderStorageSettings();
+    const { screen, queryClient, nativeApi } = await renderDataSettings();
 
     try {
       await vi.waitFor(() => expect(document.body.textContent).toContain("Auto-pull: Pulled"));
@@ -1044,7 +1055,7 @@ describe("StorageSettings", () => {
   });
 
   it("rejects an out-of-range retention without saving it", async () => {
-    const { screen, queryClient, nativeApi } = await renderStorageSettings();
+    const { screen, queryClient, nativeApi } = await renderDataSettings();
 
     try {
       const input = page.getByRole("textbox", {

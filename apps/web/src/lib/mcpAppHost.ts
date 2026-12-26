@@ -83,13 +83,17 @@ export interface McpAppRequestContext {
 export interface McpAppHostOptions {
   readonly app: McpAppReference;
   readonly hostVersion: string;
-  readonly post: (message: unknown) => void;
+  /** `toolResult` marks a `tools/call` response, which may carry images and gets a larger bound. */
+  readonly post: (message: unknown, options?: { readonly toolResult?: boolean }) => void;
   readonly hostContext: () => McpAppHostContext;
 
-  readonly callTool: (input: {
-    readonly name: string;
-    readonly arguments: Record<string, unknown>;
-  }) => Promise<McpAppCallToolResult>;
+  readonly callTool: (
+    input: {
+      readonly name: string;
+      readonly arguments: Record<string, unknown>;
+    },
+    context: McpAppRequestContext,
+  ) => Promise<McpAppCallToolResult>;
   readonly readResource: (input: { readonly uri: string }) => Promise<unknown>;
   readonly openLink: (url: string) => Promise<void>;
   readonly sendMessage: (text: string) => Promise<void>;
@@ -175,11 +179,12 @@ export function makeMcpAppHost(options: McpAppHostOptions): McpAppHost {
   let nextHostRequestId = 0;
   const hostRequests = new Map<string, () => void>();
 
-  const post = (message: unknown) => {
-    if (!disposed) options.post(message);
+  const post = (message: unknown, postOptions?: { readonly toolResult?: boolean }) => {
+    if (!disposed) options.post(message, postOptions);
   };
   const notify = (method: string, params: unknown) => post({ jsonrpc: "2.0", method, params });
-  const respond = (id: JsonRpcId, result: unknown) => post({ jsonrpc: "2.0", id, result });
+  const respond = (id: JsonRpcId, result: unknown, toolResult = false) =>
+    post({ jsonrpc: "2.0", id, result }, toolResult ? { toolResult } : undefined);
   const fail = (id: JsonRpcId, code: number, message: string) =>
     post({ jsonrpc: "2.0", id, error: { code, message } });
 
@@ -194,7 +199,7 @@ export function makeMcpAppHost(options: McpAppHostOptions): McpAppHost {
     }
   };
 
-  const answer = (id: JsonRpcId, run: () => Promise<unknown>) => {
+  const answer = (id: JsonRpcId, run: () => Promise<unknown>, toolResult = false) => {
     if (pending >= MAX_PENDING_REQUESTS) {
       fail(id, -32000, "Too many requests in flight.");
       return;
@@ -204,7 +209,7 @@ export function makeMcpAppHost(options: McpAppHostOptions): McpAppHost {
       try {
         const result = await run();
         pending -= 1;
-        respond(id, result);
+        respond(id, result, toolResult);
       } catch (error) {
         pending -= 1;
         fail(id, -32000, errorMessage(error));
@@ -261,10 +266,13 @@ export function makeMcpAppHost(options: McpAppHostOptions): McpAppHost {
           fail(id, -32602, "tools/call needs a tool name and object arguments.");
           return;
         }
-        answer(id, () =>
-          options
-            .callTool({ name, arguments: args as Record<string, unknown> })
-            .then(normalizeMcpAppToolResult),
+        answer(
+          id,
+          () =>
+            options
+              .callTool({ name, arguments: args as Record<string, unknown> }, context)
+              .then(normalizeMcpAppToolResult),
+          true,
         );
         return;
       }

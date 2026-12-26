@@ -1,4 +1,9 @@
-export function formatRelativeTimeLabel(iso: string, now = Date.now()): string {
+/**
+ * A fuzzy "5m ago" label. `now` is required: components must pass a clock they
+ * subscribe to (`useNowMinute()`), because React Compiler memoizes the call on
+ * its arguments and a hidden `Date.now()` would freeze the label.
+ */
+export function formatRelativeTimeLabel(iso: string, now: number): string {
   const timestamp = new Date(iso).getTime();
   if (!Number.isFinite(timestamp)) {
     return "";

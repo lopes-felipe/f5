@@ -1,8 +1,46 @@
 import { SETTINGS_ITEM_ROUTES } from "../settingsRouting";
 import type { SettingsItemDescriptor } from "../settingsSearch";
 
+/** The setting each control row writes, for its modified dot and reset button. */
+const CONVERSATION_CONTROL_BINDINGS: Readonly<
+  Record<string, NonNullable<SettingsItemDescriptor["binding"]>["key"]>
+> = {
+  "persistent-usage-limits": "persistentUsageLimits",
+  "send-shortcut": "sendShortcut",
+  "composer-editor": "composerRichTextEnabled",
+  "compact-layout": "compactChatLayout",
+  streaming: "enableAssistantStreaming",
+  "follow-motion": "timelineFollowMotion",
+  "remote-images": "loadRemoteImagesInChat",
+  "interactive-html-pages": "htmlRenderInteractivity",
+  "word-wrap": "diffWordWrap",
+  "diff-default": "diffFileDefaultState",
+  "screen-reader-announcements": "screenReaderAnnouncements",
+  "work-log-detail": "workLogMode",
+  "work-log-earlier-turns": "keepEarlierTurnWork",
+  "workflow-expand": "expandWorkflowThreadsByDefault",
+  "command-output": "showAgentCommandTranscripts",
+  "command-expand": "alwaysExpandAgentCommandTranscripts",
+  "mcp-details": "expandMcpToolCalls",
+  "mcp-expand": "expandMcpToolCallCardsByDefault",
+  reasoning: "showReasoningExpanded",
+  "collapse-work-logs": "collapseCompletedWorkLogs",
+  "prompt-cache": "showPromptCacheIndicator",
+  "proactive-panels": "proactivePanelsEnabled",
+  "inline-diffs": "showFileChangeDiffsInline",
+  "runtime-warnings": "runtimeWarningVisibility",
+  "provider-metadata": "showProviderRuntimeMetadata",
+};
+
 const CONVERSATION_CONTROL_DESCRIPTORS = (
   [
+    [
+      "persistent-usage-limits",
+      "Keep usage limits visible",
+      "Keep 5-hour, weekly and context usage visible above the composer.",
+      "Keep usage limits visible",
+      ["usage", "limits", "context", "weekly", "5h"],
+    ],
     [
       "send-shortcut",
       "Send shortcut",
@@ -16,13 +54,6 @@ const CONVERSATION_CONTROL_DESCRIPTORS = (
       "Choose styled Markdown or plain text in the composer.",
       "Rich text editor",
       ["composer", "markdown", "plain text"],
-    ],
-    [
-      "composer-collapse",
-      "Collapse composer while scrolling",
-      "Keep the composer expanded or let timeline scrolling collapse it.",
-      "Collapse composer while scrolling",
-      ["composer", "scroll", "resting", "collapse"],
     ],
     [
       "compact-layout",
@@ -39,11 +70,25 @@ const CONVERSATION_CONTROL_DESCRIPTORS = (
       ["tokens", "response"],
     ],
     [
+      "follow-motion",
+      "Scroll to new messages",
+      "Glide smoothly to new content, or jump instantly.",
+      "Scroll to new messages",
+      ["follow", "smooth", "instant", "animation", "motion", "auto-scroll"],
+    ],
+    [
       "remote-images",
       "Load remote images in chat",
       "Allow HTTPS images from external websites, and HTTPS images and scripts in HTML pages agents show. Even when off, an HTML page opened in a web browser rather than the desktop app can still navigate away, taking what it shows with it.",
       "Load remote images in chat",
       ["images", "privacy", "markdown", "html", "scripts"],
+    ],
+    [
+      "interactive-html-pages",
+      "Interactive HTML pages",
+      "Let HTML pages agents show send a message, after you confirm it, and tell the agent what you chose in them. Off, pages only display.",
+      "Interactive HTML pages",
+      ["html", "render", "pages", "message", "state", "apps"],
     ],
     [
       "word-wrap",
@@ -74,11 +119,11 @@ const CONVERSATION_CONTROL_DESCRIPTORS = (
       ["activity", "diagnostics", "tools"],
     ],
     [
-      "work-log-category",
-      "Work log category",
-      "Show all work or filter the work log to one category.",
-      "Work log category",
-      ["activity", "filter", "tools"],
+      "work-log-earlier-turns",
+      "Keep earlier turns' work",
+      "Show reads, searches and tool calls from finished turns, not only their edits.",
+      "Keep earlier turns' work",
+      ["activity", "history", "tools", "previous", "turns"],
     ],
     [
       "workflow-expand",
@@ -172,6 +217,9 @@ const CONVERSATION_CONTROL_DESCRIPTORS = (
     description,
     keywords,
     targetSelector: `[aria-label="${ariaLabel}"]`,
+    ...(CONVERSATION_CONTROL_BINDINGS[id]
+      ? { binding: { key: CONVERSATION_CONTROL_BINDINGS[id] } }
+      : {}),
   }),
 );
 
@@ -179,6 +227,7 @@ export const CONVERSATION_SETTINGS_DESCRIPTORS = [
   ...CONVERSATION_CONTROL_DESCRIPTORS,
   {
     ...SETTINGS_ITEM_ROUTES["conversation.running-thread-sync"],
+    binding: { key: "keepRunningThreadsSynced" },
     label: "Keep running threads synced",
     description: "Keep active desktop threads ready to open without a synchronization flash.",
     keywords: ["desktop", "background", "sync", "running", "performance"],

@@ -1,9 +1,19 @@
 import { createReportedCodexModelCapabilities } from "@t3tools/shared/model";
 import { describe, expect, it, vi } from "vitest";
 import { normalizeProviderRuntimeInfo } from "@t3tools/shared/runtimeInfo";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -11,6 +21,7 @@ import {
   ApprovalRequestId,
   DEFAULT_MODEL_BY_PROVIDER,
   EventId,
+  ProviderItemId,
   type ProviderEvent,
   type ProviderSession,
   ThreadId,
@@ -23,6 +34,11 @@ import {
   buildCodexThreadForkParams,
   buildCodexThreadOpenRequestParams,
   buildCodexTurnStartParams,
+  codexReadOnlyModeEnforcement,
+  codexReadOnlyModeUnderRequirements,
+  codexReadOnlyPolicyDecision,
+  codexReadOnlyThreadPolicyViolation,
+  readCodexRequirements,
   CODEX_ELICITATION_OPENED_METHOD,
   CODEX_ELICITATION_SETTLED_METHOD,
   CODEX_ONE_OFF_WORKER_IDLE_MS,
@@ -48,6 +64,7 @@ import {
   buildCodexModeInstructions,
   CODEX_DEFAULT_MODE_DEVELOPER_INSTRUCTIONS,
   CODEX_PLAN_MODE_DEVELOPER_INSTRUCTIONS,
+  CODEX_READ_ONLY_ESCALATION_HINT,
 } from "./provider/sharedAssistantContract";
 import { fingerprintSupportedSlashCommands } from "./provider/supportedSlashCommands";
 import { ElicitationRegistry } from "./provider/elicitationRegistry";
@@ -163,6 +180,47 @@ function createThreadControlHarness() {
   return { manager, context, requireSession, sendRequest, updateSession };
 }
 
+it.each(["gpt-5.3-codex-spark", undefined])(
+  "applies Cyber Access config to the effective model for request %s",
+  async (model) => {
+    const { manager, context, sendRequest } = createSendTurnHarness();
+    context.account.type = "chatgpt";
+    context.account.sparkEnabled = false;
+    context.session.model = model ?? "";
+    Object.assign(context, {
+      reportedModelCapabilities: new Map([
+        [
+          DEFAULT_MODEL_BY_PROVIDER.codex,
+          createReportedCodexModelCapabilities({
+            model: DEFAULT_MODEL_BY_PROVIDER.codex,
+            availableAccessPrograms: { cyber: ["daybreakBlue"] },
+          }),
+        ],
+        [
+          "gpt-5.3-codex",
+          createReportedCodexModelCapabilities({
+            model: "gpt-5.3-codex",
+            availableAccessPrograms: { cyber: ["daybreakBlue"] },
+          }),
+        ],
+      ]),
+    });
+    sendRequest.mockImplementation(async (_context, method) =>
+      method === "config/read" ? { config: { daybreak: true } } : { turn: { id: "turn_1" } },
+    );
+    await manager.sendTurn({
+      threadId: asThreadId("thread_1"),
+      input: "Go",
+      ...(model ? { model } : {}),
+    });
+    expect(sendRequest).toHaveBeenCalledWith(
+      context,
+      "turn/start",
+      expect.objectContaining({ cyberAccessProgram: "daybreakBlue" }),
+    );
+  },
+);
+
 function createPendingUserInputHarness() {
   const manager = new CodexAppServerManager();
   const context = {
@@ -259,6 +317,129 @@ function createPendingApprovalHarness(
 
   return { manager, context, requestId, requireSession, writeMessage, emitEvent };
 }
+
+describe("Codex audio delivery", () => {
+  it("keeps the ordinary file when optional native audio configuration fails", async () => {
+    const { manager, context, sendRequest } = createSendTurnHarness();
+    Object.assign(context, {
+      cliVersion: "0.170.0",
+      reportedModelCapabilities: new Map([["gpt-5.3-codex", { inputModalities: ["audio"] }]]),
+    });
+    sendRequest.mockImplementation(async (_context, method) => {
+      if (method === "config/read") throw new Error("configuration timeout");
+      return { turn: { id: "turn" } };
+    });
+    await manager.sendTurn({
+      threadId: asThreadId("thread_1"),
+      input: "Use /tmp/audio.wav",
+      audioFiles: ["/tmp/audio.wav"],
+    });
+    const turn = sendRequest.mock.calls.find((call) => call[1] === "turn/start")?.[2] as {
+      input: Array<{ type: string }>;
+    };
+    expect(turn.input).toEqual([{ type: "text", text: "Use /tmp/audio.wav", text_elements: [] }]);
+  });
+  it.each([
+    ["0.170.0", false, ["audio"]],
+    ["0.170.0", true, ["text"]],
+    ["0.166.0", true, ["audio"]],
+    ["0.170.0", true, ["audio"]],
+  ])(
+    "keeps ordinary audio files usable (%s, enabled %s, %j)",
+    async (version, enabled, modalities) => {
+      const { manager, context, sendRequest } = createSendTurnHarness();
+      Object.assign(context, {
+        cliVersion: version,
+        reportedModelCapabilities: new Map([["gpt-5.3-codex", { inputModalities: modalities }]]),
+      });
+      sendRequest.mockImplementation(async (_context, method) =>
+        method === "config/read"
+          ? { config: { desktop: { f5_audio_attachments: enabled } } }
+          : { turn: { id: "turn_1" } },
+      );
+      await manager.sendTurn({
+        threadId: ThreadId.makeUnsafe("thread_1"),
+        input: "Convert the attached file /tmp/audio.wav",
+        audioFiles: ["/tmp/audio.wav", "/tmp/audio.wav"],
+      });
+      const turn = sendRequest.mock.calls.find((call) => call[1] === "turn/start")?.[2] as {
+        input: Array<{ type: string }>;
+      };
+      expect(turn.input.filter((entry) => entry.type === "localAudio")).toHaveLength(
+        version === "0.170.0" && enabled && modalities.includes("audio") ? 1 : 0,
+      );
+      expect(turn.input[0]).toMatchObject({
+        type: "text",
+        text: expect.stringContaining("/tmp/audio.wav"),
+      });
+    },
+  );
+  it("validates and dispatches a fixed model despite concurrent session changes", async () => {
+    const { manager, context, sendRequest } = createSendTurnHarness();
+    Object.assign(context, {
+      cliVersion: "0.170.0",
+      reportedModelCapabilities: new Map([["gpt-5.3-codex", { inputModalities: ["audio"] }]]),
+    });
+    sendRequest.mockImplementation(async (_context, method) => {
+      if (method === "config/read") {
+        context.session.model = "text-only";
+        return { config: { desktop: { f5_audio_attachments: true } } };
+      }
+      return { turn: { id: "turn_1" } };
+    });
+    await manager.sendTurn({
+      threadId: ThreadId.makeUnsafe("thread_1"),
+      attachments: [{ type: "localAudio", path: "/tmp/audio.wav" }],
+    });
+    expect(sendRequest.mock.calls.find((call) => call[1] === "turn/start")?.[2]).toMatchObject({
+      model: "gpt-5.3-codex",
+    });
+  });
+  it.each([
+    ["0.170.0", false, ["audio"]],
+    ["0.170.0", true, ["text", "image"]],
+    ["0.166.0", true, ["audio"]],
+  ])(
+    "rejects unsupported audio before turn dispatch (%s, enabled %s)",
+    async (version, enabled, modalities) => {
+      const { manager, context, sendRequest } = createSendTurnHarness();
+      Object.assign(context, {
+        cliVersion: version,
+        reportedModelCapabilities: new Map([["gpt-5.3-codex", { inputModalities: modalities }]]),
+      });
+      sendRequest.mockResolvedValue({ config: { desktop: { f5_audio_attachments: enabled } } });
+      await expect(
+        manager.sendTurn({
+          threadId: ThreadId.makeUnsafe("thread_1"),
+          attachments: [{ type: "localAudio", path: "/tmp/audio.wav" }],
+        }),
+      ).rejects.toThrow("audio attachments");
+      expect(sendRequest.mock.calls.some((call) => call[1] === "turn/start")).toBe(false);
+    },
+  );
+
+  it("sends an opted-in recording once as native localAudio", async () => {
+    const { manager, context, sendRequest } = createSendTurnHarness();
+    Object.assign(context, {
+      cliVersion: "0.170.0",
+      reportedModelCapabilities: new Map([["gpt-5.3-codex", { inputModalities: ["audio"] }]]),
+    });
+    sendRequest.mockImplementation(async (_context, method) =>
+      method === "config/read"
+        ? { config: { desktop: { f5_audio_attachments: true } } }
+        : { turn: { id: "turn_1" } },
+    );
+    await manager.sendTurn({
+      threadId: ThreadId.makeUnsafe("thread_1"),
+      attachments: [{ type: "localAudio", path: "/tmp/audio.wav" }],
+    });
+    const turns = sendRequest.mock.calls.filter((call) => call[1] === "turn/start");
+    expect(turns).toHaveLength(1);
+    expect(turns[0]?.[2]).toMatchObject({
+      input: [{ type: "localAudio", path: "/tmp/audio.wav" }],
+    });
+  });
+});
 
 describe("CodexAppServerManager protocol diagnostics", () => {
   it.each(["Method not found", undefined])(
@@ -607,6 +788,198 @@ describe("isRecoverableThreadResumeError", () => {
   });
 });
 
+describe("codexReadOnlyThreadPolicyViolation", () => {
+  it.each([
+    [{ sandbox: { type: "readOnly", networkAccess: false }, approvalPolicy: "never" }, undefined],
+    [{ sandboxPolicy: { type: "readOnly", networkAccess: false } }, undefined],
+    [{ thread: { id: "t" } }, undefined],
+    [
+      { sandbox: { type: "dangerFullAccess" }, approvalPolicy: "never" },
+      "reported sandbox dangerFullAccess",
+    ],
+    [{ sandboxPolicy: { type: "dangerFullAccess" } }, "reported sandbox dangerFullAccess"],
+    [
+      { sandbox: { type: "readOnly", networkAccess: true } },
+      "reported sandbox readOnly with network access",
+    ],
+    [
+      { sandbox: { type: "readOnly", networkAccess: false }, approvalPolicy: "on-request" },
+      "reported approval policy on-request",
+    ],
+  ])("checks %j", (response, expected) => {
+    expect(codexReadOnlyThreadPolicyViolation(response)).toBe(expected);
+  });
+
+  it.each([
+    [{ sandbox: { type: "dangerFullAccess" }, approvalPolicy: "untrusted" }, undefined],
+    [{ sandbox: { type: "dangerFullAccess" } }, undefined],
+    [
+      { sandbox: { type: "dangerFullAccess" }, approvalPolicy: "never" },
+      "reported approval policy never",
+    ],
+  ])("requires Codex to ask under policy enforcement: %j", (response, expected) => {
+    expect(codexReadOnlyThreadPolicyViolation(response, "ask-every-command")).toBe(expected);
+  });
+
+  it.each([
+    [
+      { sandbox: { type: "readOnly", networkAccess: false }, approvalPolicy: "on-request" },
+      undefined,
+    ],
+    [
+      { sandbox: { type: "dangerFullAccess" }, approvalPolicy: "on-request" },
+      "reported sandbox dangerFullAccess",
+    ],
+    [
+      { sandbox: { type: "readOnly", networkAccess: true }, approvalPolicy: "on-request" },
+      "reported sandbox readOnly with network access",
+    ],
+    [
+      { sandbox: { type: "readOnly", networkAccess: false }, approvalPolicy: "never" },
+      "reported approval policy never",
+    ],
+  ])("requires the sandbox and on-request when asking on escalation: %j", (response, expected) => {
+    expect(codexReadOnlyThreadPolicyViolation(response, "ask-on-escalation")).toBe(expected);
+  });
+});
+
+describe("Codex requirements for read-only stages", () => {
+  it("reads the allowed approval policies and sandbox modes, ignoring granular entries", () => {
+    expect(
+      readCodexRequirements({
+        requirements: {
+          allowedApprovalPolicies: ["on-request", { granular: {} }, "never"],
+          allowedSandboxModes: ["read-only"],
+        },
+      }),
+    ).toEqual({
+      allowedApprovalPolicies: new Set(["on-request", "never"]),
+      allowedSandboxModes: new Set(["read-only"]),
+    });
+    expect(readCodexRequirements({ requirements: null })).toBeUndefined();
+    expect(
+      readCodexRequirements({
+        requirements: { allowedApprovalPolicies: null, allowedSandboxModes: null },
+      }),
+    ).toEqual({});
+    expect(readCodexRequirements(undefined)).toBeUndefined();
+  });
+
+  const allFullAccess = ["workspace-write", "read-only", "danger-full-access"];
+  it.each([
+    [null, allFullAccess, "ask-every-command"],
+    [["untrusted", "on-request", "never"], allFullAccess, "ask-every-command"],
+    [["on-request", "never"], allFullAccess, "ask-on-escalation"],
+    [["on-request"], allFullAccess, "ask-on-escalation"],
+    [["never"], allFullAccess, "sandbox"],
+    [[], allFullAccess, "ask-every-command"],
+    // Without danger-full-access, asking before every command would run unsandboxed anyway.
+    [null, ["workspace-write", "read-only"], "ask-on-escalation"],
+    [["untrusted", "on-request", "never"], ["read-only"], "ask-on-escalation"],
+    [["untrusted", "never"], ["read-only"], "sandbox"],
+    [["untrusted"], ["read-only"], "ask-every-command"],
+  ] as const)(
+    "picks a policy stage's mode for approval policies %j and sandbox modes %j: %s",
+    (approvals, sandboxes, expected) => {
+      expect(
+        codexReadOnlyModeUnderRequirements("policy", {
+          ...(approvals ? { allowedApprovalPolicies: new Set<string>(approvals) } : {}),
+          allowedSandboxModes: new Set<string>(sandboxes),
+        }),
+      ).toBe(expected);
+    },
+  );
+
+  it("keeps a sandboxed stage sandboxed and asks when nothing is known", () => {
+    expect(
+      codexReadOnlyModeUnderRequirements("sandbox", {
+        allowedApprovalPolicies: new Set(["on-request"]),
+      }),
+    ).toBe("sandbox");
+    expect(codexReadOnlyModeUnderRequirements("policy", undefined)).toBe("ask-every-command");
+    expect(codexReadOnlyModeEnforcement("ask-on-escalation")).toBe("policy");
+    expect(codexReadOnlyModeEnforcement("ask-every-command")).toBe("policy");
+    expect(codexReadOnlyModeEnforcement("sandbox")).toBe("sandbox");
+  });
+});
+
+describe("codexReadOnlyPolicyDecision", () => {
+  const command = (value: unknown, extra: Record<string, unknown> = {}) =>
+    codexReadOnlyPolicyDecision("item/commandExecution/requestApproval", {
+      command: value,
+      ...extra,
+    });
+
+  it("accepts read-only commands, unwrapping the shell Codex reports them in", () => {
+    expect(command("git status")).toEqual({ decision: "accept" });
+    expect(command("/bin/zsh -lc 'git log --oneline -5 | head -3'")).toEqual({
+      decision: "accept",
+    });
+    expect(
+      codexReadOnlyPolicyDecision("execCommandApproval", {
+        command: ["/bin/bash", "-lc", "rg -n foo src"],
+      }),
+    ).toEqual({ decision: "accept" });
+    expect(
+      codexReadOnlyPolicyDecision("execCommandApproval", { command: ["git", "diff", "HEAD~1"] }),
+    ).toEqual({ decision: "accept" });
+  });
+
+  it("refuses terminal input, managed checkpoints and network amendments", () => {
+    expect(command("git status", { kind: "writeStdin" })).toEqual({
+      decision: "decline",
+      reason: "writeStdin requests are not allowed",
+    });
+    expect(command("git status", { kind: "humanCommand" })).toMatchObject({ decision: "decline" });
+    expect(command("git status", { kind: "command" })).toEqual({ decision: "accept" });
+    expect(
+      command("git status", {
+        proposedNetworkPolicyAmendments: [{ host: "example.com", action: "allow" }],
+      }),
+    ).toEqual({ decision: "decline", reason: "more permissions are not allowed" });
+    // Codex sends empty lists on ordinary requests.
+    expect(command("git status", { proposedNetworkPolicyAmendments: [] })).toEqual({
+      decision: "accept",
+    });
+    // The amendment Codex proposes for a rerun outside the sandbox is ignored.
+    expect(command("/bin/zsh -lc ls", { proposedExecpolicyAmendment: ["ls"] })).toEqual({
+      decision: "accept",
+    });
+  });
+
+  it("refuses writes, unknown programs and escalations", () => {
+    expect(command("/bin/zsh -lc 'touch marker'")).toMatchObject({ decision: "decline" });
+    expect(command("/bin/zsh -lc 'git status; rm -rf x'")).toMatchObject({
+      decision: "decline",
+    });
+    expect(command("zsh -c 'git status' extra")).toMatchObject({ decision: "decline" });
+    expect(command("git status", { additionalPermissions: { network: true } })).toEqual({
+      decision: "decline",
+      reason: "more permissions are not allowed",
+    });
+    expect(command(undefined)).toEqual({ decision: "decline", reason: "no command to check" });
+    expect(
+      codexReadOnlyPolicyDecision("execCommandApproval", { command: ["sh", "-c", "a", "b"] }),
+    ).toEqual({ decision: "decline", reason: "`sh` is not on the read-only allowlist" });
+    expect(
+      codexReadOnlyPolicyDecision("execCommandApproval", { command: ["cat", "a b", "$HOME"] }),
+    ).toEqual({ decision: "decline", reason: "no command to check" });
+  });
+
+  it("accepts file reads, refuses edits and permissions, and leaves elicitations alone", () => {
+    expect(codexReadOnlyPolicyDecision("item/fileRead/requestApproval", {})).toEqual({
+      decision: "accept",
+    });
+    for (const method of [
+      "item/fileChange/requestApproval",
+      "applyPatchApproval",
+      "item/permissions/requestApproval",
+    ])
+      expect(codexReadOnlyPolicyDecision(method, {})).toMatchObject({ decision: "decline" });
+    expect(codexReadOnlyPolicyDecision("mcpServer/elicitation/request", {})).toBeUndefined();
+  });
+});
+
 describe("Codex runtime-mode thread configuration", () => {
   it.each([
     ["approval-required", "untrusted", "read-only", "user"],
@@ -627,10 +1000,13 @@ describe("Codex runtime-mode thread configuration", () => {
     },
   );
 
-  it("gives slow MCP servers a startup grace on start, resume and fork", () => {
+  it("configures MCP startup grace and concurrent reasoning on start, resume and fork", () => {
     const input = { runtimeMode: "full-access", resumeThreadId: "provider-thread-1" } as const;
     const params = buildCodexThreadOpenRequestParams(input);
-    const config = { mcp_optional_startup_grace_ms: 10_000 };
+    const config = {
+      mcp_optional_startup_grace_ms: 10_000,
+      "features.concurrent_reasoning_summaries": true,
+    };
     expect(params.start.config).toEqual(config);
     expect(params.resume?.config).toEqual(config);
     expect(buildCodexThreadForkParams(input, "provider-thread-1").config).toEqual(config);
@@ -647,13 +1023,31 @@ describe("Codex runtime-mode thread configuration", () => {
       const expected = {
         approvalPolicy: "never",
         sandbox: "read-only",
-        approvalsReviewer: "auto_review",
+        approvalsReviewer: "user",
       };
       expect(params.start).toMatchObject(expected);
       expect(params.resume).toMatchObject(expected);
       expect(params.resume).toMatchObject({ excludeTurns: true });
     },
   );
+
+  it.each([
+    ["ask-every-command", { approvalPolicy: "untrusted", sandbox: "danger-full-access" }],
+    ["ask-on-escalation", { approvalPolicy: "on-request", sandbox: "read-only" }],
+    ["sandbox", { approvalPolicy: "never", sandbox: "read-only" }],
+  ] as const)("opens a %s stage with its own policy", (readOnlyMode, policy) => {
+    const input = {
+      runtimeMode: "full-access",
+      workflowExecutionProfile: "unattended-readonly",
+      readOnlyMode,
+      resumeThreadId: "provider-thread-1",
+    } as const;
+    const params = buildCodexThreadOpenRequestParams(input);
+    const expected = { ...policy, approvalsReviewer: "user" };
+    expect(params.start).toMatchObject(expected);
+    expect(params.resume).toMatchObject(expected);
+    expect(buildCodexThreadForkParams(input, "provider-thread-1")).toMatchObject(expected);
+  });
 });
 
 describe("readCodexAccountSnapshot", () => {
@@ -854,6 +1248,501 @@ describe("startSession", () => {
     }
   });
 
+  it.each([
+    [{ thread: { id: "native-thread" }, sandbox: { type: "dangerFullAccess" } }, false],
+    [
+      {
+        thread: { id: "native-thread" },
+        sandbox: { type: "readOnly", networkAccess: false },
+        approvalPolicy: "never",
+      },
+      true,
+    ],
+  ] as const)(
+    "fails a read-only workflow start closed unless Codex reports the read-only sandbox (%j)",
+    async (response, starts) => {
+      const directory = mkdtempSync(path.join(os.tmpdir(), "codex-readonly-start-"));
+      const binaryPath = path.join(directory, "codex.cjs");
+      writeFileSync(binaryPath, "#!/usr/bin/env node\nprocess.stdin.resume();\n", {
+        mode: 0o755,
+      });
+      const manager = new CodexAppServerManager();
+      vi.spyOn(
+        manager as unknown as { assertSupportedCodexCliVersion: () => string },
+        "assertSupportedCodexCliVersion",
+      ).mockReturnValue("0.166.0");
+      const sent: Array<[string, unknown]> = [];
+      const send = vi
+        .spyOn(
+          manager as unknown as {
+            sendRequest: (context: unknown, method: string, params: unknown) => Promise<unknown>;
+          },
+          "sendRequest",
+        )
+        .mockImplementation(async (_context, method, params) => {
+          sent.push([method, params]);
+          return method === "thread/start" ? response : {};
+        });
+      try {
+        const started = manager.startSession({
+          threadId: asThreadId("readonly-start"),
+          cwd: directory,
+          runtimeMode: "full-access",
+          workflowExecutionProfile: "unattended-readonly",
+          providerOptions: { codex: { binaryPath } },
+        });
+        if (starts) await expect(started).resolves.toBeDefined();
+        else
+          await expect(started).rejects.toThrow(
+            "Codex did not apply the read-only sandbox (reported sandbox dangerFullAccess).",
+          );
+        expect(sent.find(([method]) => method === "thread/start")?.[1]).toMatchObject({
+          sandbox: "read-only",
+          approvalPolicy: "never",
+        });
+      } finally {
+        send.mockRestore();
+        await cleanupCodexFixture(manager, directory);
+      }
+    },
+  );
+
+  it.each([true, false])(
+    "runs a read-only stage in the rules-free home and leaves other sessions in the instance home (read-only: %s)",
+    async (readOnly) => {
+      const directory = realpathSync(mkdtempSync(path.join(os.tmpdir(), "codex-readonly-home-")));
+      const binaryPath = path.join(directory, "codex.cjs");
+      writeFileSync(
+        binaryPath,
+        "#!/usr/bin/env node\nconst fs = require('fs');\nfs.writeFileSync(process.argv[1] + '.argv', JSON.stringify(process.argv.slice(2)));\nfs.writeFileSync(process.argv[1] + '.home', process.env.CODEX_HOME ?? '');\nprocess.stdin.resume();\n",
+        { mode: 0o755 },
+      );
+      const instanceHome = path.join(directory, "instance-home");
+      mkdirSync(path.join(instanceHome, "rules"), { recursive: true });
+      writeFileSync(path.join(instanceHome, "rules", "default.rules"), "allow");
+      writeFileSync(path.join(instanceHome, "auth.json"), "{}");
+      const readOnlyHome = path.join(directory, "codex-readonly", "codex");
+      const manager = new CodexAppServerManager();
+      const version = vi
+        .spyOn(
+          manager as unknown as { assertSupportedCodexCliVersion: () => string },
+          "assertSupportedCodexCliVersion",
+        )
+        .mockReturnValue("0.166.0");
+      const send = vi
+        .spyOn(
+          manager as unknown as {
+            sendRequest: (context: unknown, method: string, params: unknown) => Promise<unknown>;
+          },
+          "sendRequest",
+        )
+        .mockImplementation(async (_context, method) =>
+          method === "thread/start"
+            ? {
+                thread: { id: "native-thread" },
+                sandbox: { type: "readOnly", networkAccess: false },
+                approvalPolicy: "never",
+              }
+            : method === "config/read"
+              ? { config: {}, origins: {}, layers: [] }
+              : {},
+        );
+      try {
+        await manager.startSession({
+          threadId: asThreadId("readonly-home"),
+          cwd: directory,
+          runtimeMode: "full-access",
+          ...(readOnly ? { workflowExecutionProfile: "unattended-readonly" as const } : {}),
+          readOnlyHomePath: readOnlyHome,
+          providerOptions: { codex: { binaryPath, homePath: instanceHome } },
+        });
+        const expectedHome = readOnly ? readOnlyHome : instanceHome;
+        expect((version.mock.calls[0] as unknown[] | undefined)?.[0]).toMatchObject({
+          homePath: expectedHome,
+        });
+        await vi.waitFor(() =>
+          expect(readFileSync(`${binaryPath}.home`, "utf8")).toBe(expectedHome),
+        );
+        // File credentials and pinned project markers only for the read-only stage.
+        const argv = (JSON.parse(readFileSync(`${binaryPath}.argv`, "utf8")) as string[]).join(" ");
+        expect(argv.includes('-c project_root_markers=[".git"]')).toBe(readOnly);
+        expect(argv.includes('-c cli_auth_credentials_store="file"')).toBe(readOnly);
+        // Only the read-only stage asks Codex which project layers it loads.
+        expect(
+          send.mock.calls.filter(([, method]) => method === "config/read").map(([, , p]) => p),
+        ).toEqual(readOnly ? [{ cwd: directory, includeLayers: true }] : []);
+        if (readOnly) {
+          expect(readdirSync(readOnlyHome)).toContain("auth.json");
+          expect(readdirSync(readOnlyHome)).not.toContain("rules");
+        } else {
+          expect(existsSync(readOnlyHome)).toBe(false);
+        }
+      } finally {
+        send.mockRestore();
+        await cleanupCodexFixture(manager, directory);
+      }
+    },
+  );
+
+  it.each(["rules", "unlisted", "failed"] as const)(
+    "refuses a read-only stage when Codex's own project layers can't be cleared (%s)",
+    async (scenario) => {
+      const directory = realpathSync(mkdtempSync(path.join(os.tmpdir(), "codex-readonly-layers-")));
+      const binaryPath = path.join(directory, "codex.cjs");
+      writeFileSync(binaryPath, "#!/usr/bin/env node\nprocess.stdin.resume();\n", { mode: 0o755 });
+      const instanceHome = path.join(directory, "instance-home");
+      mkdirSync(instanceHome, { recursive: true });
+      writeFileSync(path.join(instanceHome, "auth.json"), "{}");
+      // A layer managed `project_root_markers` would reach: above any `.git`, so F5's own walk
+      // doesn't see it.
+      const managedLayer = path.join(directory, "outer", ".codex");
+      mkdirSync(path.join(managedLayer, "rules"), { recursive: true });
+      writeFileSync(path.join(managedLayer, "rules", "default.rules"), "allow");
+      const manager = new CodexAppServerManager();
+      vi.spyOn(
+        manager as unknown as { assertSupportedCodexCliVersion: () => string },
+        "assertSupportedCodexCliVersion",
+      ).mockReturnValue("0.170.0");
+      const send = vi
+        .spyOn(
+          manager as unknown as {
+            sendRequest: (context: unknown, method: string, params: unknown) => Promise<unknown>;
+          },
+          "sendRequest",
+        )
+        .mockImplementation(async (_context, method) => {
+          if (method === "config/read") {
+            if (scenario === "failed") throw new Error("unknown method");
+            return {
+              config: {},
+              origins: {},
+              layers:
+                scenario === "rules"
+                  ? [
+                      { name: { type: "user", file: path.join(instanceHome, "config.toml") } },
+                      { name: { type: "project", dotCodexFolder: managedLayer } },
+                    ]
+                  : null,
+            };
+          }
+          return method === "thread/start"
+            ? {
+                thread: { id: "native-thread" },
+                sandbox: { type: "readOnly", networkAccess: false },
+                approvalPolicy: "never",
+              }
+            : {};
+        });
+      try {
+        await expect(
+          manager.startSession({
+            threadId: asThreadId(`readonly-layers-${scenario}`),
+            cwd: directory,
+            runtimeMode: "full-access",
+            workflowExecutionProfile: "unattended-readonly",
+            readOnlyHomePath: path.join(directory, "codex-readonly", "codex"),
+            providerOptions: { codex: { binaryPath, homePath: instanceHome } },
+          }),
+        ).rejects.toThrow(
+          scenario === "rules"
+            ? path.join(managedLayer, "rules", "default.rules")
+            : "project config it loads",
+        );
+        expect(send.mock.calls.some(([, method]) => method === "thread/start")).toBe(false);
+      } finally {
+        send.mockRestore();
+        await cleanupCodexFixture(manager, directory);
+      }
+    },
+  );
+
+  it.each([
+    // An organisation that forbids `untrusted` (MDM requirements.toml), exactly as Codex 0.170
+    // reported it in gate G1 (docs/reviews/read-only-live-gates.md).
+    [
+      {
+        allowedApprovalPolicies: ["on-request", "never"],
+        allowedSandboxModes: ["workspace-write", "read-only", "danger-full-access"],
+      },
+      "ask-on-escalation",
+    ],
+    // `untrusted` allowed, but not the unsandboxed mode it needs.
+    [
+      {
+        allowedApprovalPolicies: ["untrusted", "on-request", "never"],
+        allowedSandboxModes: ["workspace-write", "read-only"],
+      },
+      "ask-on-escalation",
+    ],
+    [{ allowedApprovalPolicies: ["never"] }, "sandbox"],
+    [{ allowedApprovalPolicies: ["untrusted", "on-request", "never"] }, "ask-every-command"],
+    [null, "ask-every-command"],
+    // A Codex without `configRequirements/read` keeps the requested mode.
+    ["read fails", "ask-every-command"],
+  ] as const)(
+    "runs a policy-enforced stage under Codex requirements %j as %s",
+    async (requirements, expected) => {
+      const directory = mkdtempSync(path.join(os.tmpdir(), "codex-readonly-requirements-"));
+      const binaryPath = path.join(directory, "codex.cjs");
+      writeFileSync(binaryPath, "#!/usr/bin/env node\nprocess.stdin.resume();\n", {
+        mode: 0o755,
+      });
+      const manager = new CodexAppServerManager();
+      vi.spyOn(
+        manager as unknown as { assertSupportedCodexCliVersion: () => string },
+        "assertSupportedCodexCliVersion",
+      ).mockReturnValue("0.170.0");
+      const events: Array<Record<string, unknown>> = [];
+      manager.on("event", (event) => events.push(event as unknown as Record<string, unknown>));
+      const sent: Array<[string, unknown]> = [];
+      const sandboxed = expected === "sandbox";
+      const policy = {
+        "ask-every-command": { sandbox: "danger-full-access", approvalPolicy: "untrusted" },
+        "ask-on-escalation": { sandbox: "read-only", approvalPolicy: "on-request" },
+        sandbox: { sandbox: "read-only", approvalPolicy: "never" },
+      }[expected];
+      const send = vi
+        .spyOn(
+          manager as unknown as {
+            sendRequest: (context: unknown, method: string, params: unknown) => Promise<unknown>;
+          },
+          "sendRequest",
+        )
+        .mockImplementation(async (_context, method, params) => {
+          sent.push([method, params]);
+          if (method === "configRequirements/read") {
+            if (requirements === "read fails")
+              throw new Error("configRequirements/read failed: Method not found");
+            return { requirements };
+          }
+          if (method === "thread/start")
+            return {
+              thread: { id: "native-thread" },
+              sandbox: { type: policy.sandbox === "read-only" ? "readOnly" : "dangerFullAccess" },
+              approvalPolicy: policy.approvalPolicy,
+            };
+          if (method === "turn/start") return { turn: { id: "turn-1" } };
+          return {};
+        });
+      try {
+        const threadId = asThreadId("readonly-requirements");
+        const session = await manager.startSession({
+          threadId,
+          cwd: directory,
+          runtimeMode: "full-access",
+          workflowExecutionProfile: "unattended-readonly",
+          readOnlyEnforcement: "policy",
+          providerOptions: { codex: { binaryPath } },
+        });
+        expect(sent.find(([method]) => method === "thread/start")?.[1]).toMatchObject(policy);
+        // Only the forge-only fallback differs from the policy enforcement F5 requested, and the
+        // session reports what the stage really runs under for ProviderService to record.
+        expect(events.some((event) => event.method === "configWarning")).toBe(sandboxed);
+        expect(session.readOnlyEnforcement).toBe(sandboxed ? "sandbox" : "policy");
+
+        // Every turn restates the mode's policy, and only "ask on escalation" tells the model
+        // to escalate: the fallback refuses escalations, and asking every command needs none.
+        await manager.sendTurn({ threadId, input: "Review the change" });
+        const turn = sent.find(
+          ([method]) => method === "turn/start",
+        )?.[1] as TurnStartContextParams & Record<string, unknown>;
+        expect(turn).toMatchObject({
+          approvalPolicy: policy.approvalPolicy,
+          sandboxPolicy:
+            policy.sandbox === "read-only"
+              ? { type: "readOnly", networkAccess: false }
+              : { type: "dangerFullAccess" },
+        });
+        expect(turn.additionalContext?.f5_workflow_escalation?.value).toBe(
+          expected === "ask-on-escalation" ? CODEX_READ_ONLY_ESCALATION_HINT : undefined,
+        );
+      } finally {
+        send.mockRestore();
+        await cleanupCodexFixture(manager, directory);
+      }
+    },
+  );
+
+  describe("Git helpers in a policy-enforced read-only stage", () => {
+    /**
+     * Starts a read-only stage in `stage` with a Codex stand-in that records the environment it
+     * was launched with, and returns what to ask it and where its answers go.
+     */
+    async function startStage(input: {
+      readonly directory: string;
+      readonly stage: string;
+      readonly requirements: unknown;
+    }) {
+      const envLog = path.join(input.directory, "env.json");
+      const binaryPath = path.join(input.directory, "codex.cjs");
+      writeFileSync(
+        binaryPath,
+        `#!/usr/bin/env node\nrequire("node:fs").writeFileSync(${JSON.stringify(envLog)}, JSON.stringify(process.env));\nprocess.stdin.resume();\n`,
+        { mode: 0o755 },
+      );
+      const manager = new CodexAppServerManager();
+      vi.spyOn(
+        manager as unknown as { assertSupportedCodexCliVersion: () => string },
+        "assertSupportedCodexCliVersion",
+      ).mockReturnValue("0.170.0");
+      const sandboxed =
+        codexReadOnlyModeUnderRequirements(
+          "policy",
+          readCodexRequirements({ requirements: input.requirements }),
+        ) === "sandbox";
+      vi.spyOn(
+        manager as unknown as {
+          sendRequest: (context: unknown, method: string, params: unknown) => Promise<unknown>;
+        },
+        "sendRequest",
+      ).mockImplementation(async (_context, method) => {
+        if (method === "configRequirements/read") return { requirements: input.requirements };
+        if (method === "thread/start")
+          return {
+            thread: { id: "native-thread" },
+            sandbox: { type: sandboxed ? "readOnly" : "dangerFullAccess" },
+            approvalPolicy: sandboxed ? "never" : "untrusted",
+          };
+        return {};
+      });
+      const threadId = asThreadId("readonly-git-helpers");
+      const session = await manager.startSession({
+        threadId,
+        cwd: input.stage,
+        runtimeMode: "full-access",
+        workflowExecutionProfile: "unattended-readonly",
+        readOnlyEnforcement: "policy",
+        providerOptions: { codex: { binaryPath } },
+      });
+      await vi.waitFor(() => expect(existsSync(envLog)).toBe(true));
+      const environment = JSON.parse(readFileSync(envLog, "utf8")) as Record<string, string>;
+      const internals = manager as unknown as {
+        sessions: Map<string, unknown>;
+        handleServerRequest: (context: unknown, request: Record<string, unknown>) => void;
+        writeMessage: (...args: unknown[]) => Promise<void>;
+      };
+      const writeMessage = vi.spyOn(internals, "writeMessage").mockResolvedValue();
+      const events: Array<Record<string, unknown>> = [];
+      manager.on("event", (event) => events.push(event as unknown as Record<string, unknown>));
+      const context = internals.sessions.get(threadId)!;
+      const ask = (id: number, command: string, cwd?: string) =>
+        internals.handleServerRequest(context, {
+          id,
+          method: "item/commandExecution/requestApproval",
+          params: {
+            threadId: "native-thread",
+            turnId: "turn_1",
+            itemId: `item-${id}`,
+            command: `/bin/zsh -lc ${JSON.stringify(command)}`,
+            ...(cwd ? { cwd } : {}),
+          },
+        });
+      const answers = () =>
+        writeMessage.mock.calls.map(([, response]) => response as Record<string, unknown>);
+      const refusals = () =>
+        events
+          .filter((event) => event.method === "f5/readOnly/refused")
+          .map((event) => [event.itemId, (event.payload as { reason?: string }).reason]);
+      const pairs = Array.from({ length: Number(environment.GIT_CONFIG_COUNT ?? 0) }, (_, at) => [
+        environment[`GIT_CONFIG_KEY_${at}`],
+        environment[`GIT_CONFIG_VALUE_${at}`],
+      ]);
+      return { manager, session, environment, pairs, ask, answers, refusals, writeMessage };
+    }
+
+    const repositories = (prefix: string) => {
+      const directory = realpathSync(mkdtempSync(path.join(os.tmpdir(), prefix)));
+      const stage = path.join(directory, "stage");
+      const other = path.join(directory, "other");
+      for (const repo of [stage, other]) execFileSync("git", ["init", "-q", repo]);
+      return { directory, stage, other };
+    };
+
+    it("launches with the overrides and refuses Git in a repository they don't cover", async () => {
+      const { directory, stage, other } = repositories("codex-readonly-git-");
+      execFileSync("git", ["-C", stage, "config", "diff.external", "./stage-helper.sh"]);
+      execFileSync("git", ["-C", other, "config", "diff.driver.textconv", "./other-helper.sh"]);
+      const started = await startStage({ directory, stage, requirements: null });
+      try {
+        expect(started.environment).toMatchObject({
+          GIT_OPTIONAL_LOCKS: "0",
+          GIT_PAGER: "cat",
+          GIT_NO_LAZY_FETCH: "1",
+        });
+        // The stage's own helper is turned off for the whole session.
+        expect(started.pairs).toEqual(
+          expect.arrayContaining([
+            ["core.fsmonitor", "false"],
+            ["diff.external", ""],
+          ]),
+        );
+
+        // Written as the shell reads it: a backslash would escape the next character.
+        const otherInCommand = other.replaceAll("\\", "/");
+        started.ask(1, "git diff --stat");
+        started.ask(2, `git -C ${otherInCommand} diff`);
+        started.ask(3, "git status --short", other);
+        started.ask(4, `cd ${otherInCommand} && git log -p -1`);
+        started.ask(5, `cat ${otherInCommand}/README.md`);
+        await vi.waitFor(() => expect(started.writeMessage).toHaveBeenCalledTimes(5));
+        // A helper added to the stage's repository after the launch has no override.
+        execFileSync("git", ["-C", stage, "config", "filter.late.clean", "./late.sh"]);
+        started.ask(6, "git status --short");
+
+        await vi.waitFor(() => expect(started.writeMessage).toHaveBeenCalledTimes(6));
+        expect(started.answers().toSorted((a, b) => Number(a.id) - Number(b.id))).toEqual([
+          { id: 1, result: { decision: "accept" } },
+          { id: 2, result: { decision: "decline" } },
+          { id: 3, result: { decision: "decline" } },
+          { id: 4, result: { decision: "decline" } },
+          { id: 5, result: { decision: "accept" } },
+          { id: 6, result: { decision: "decline" } },
+        ]);
+        const reasons = new Map(started.refusals() as Array<[string, string]>);
+        for (const item of ["item-2", "item-3", "item-4"])
+          expect(reasons.get(item), item).toContain(
+            `the Git config of ${other} sets \`diff.driver.textconv\``,
+          );
+        expect(reasons.get("item-6")).toContain(
+          `the Git config of ${stage} sets \`filter.late.clean\``,
+        );
+      } finally {
+        await cleanupCodexFixture(started.manager, directory);
+      }
+    });
+
+    it.each([
+      // The sandbox fallback approves nothing, so an unreadable config costs it nothing.
+      [{ allowedApprovalPolicies: ["never"] }, "sandbox"],
+      [null, "policy"],
+    ] as const)(
+      "starts with an unreadable Git config under requirements %j (%s)",
+      async (requirements, enforcement) => {
+        const { directory, stage } = repositories("codex-readonly-git-unreadable-");
+        writeFileSync(path.join(stage, ".git", "config"), "[core\n");
+        const started = await startStage({ directory, stage, requirements });
+        try {
+          expect(started.session.readOnlyEnforcement).toBe(enforcement);
+          expect(started.pairs).toContainEqual(["core.fsmonitor", "false"]);
+          if (enforcement === "sandbox") return;
+          // Where F5 does approve commands, Git is refused until its config can be read.
+          started.ask(1, "git status --short");
+          started.ask(2, "ls");
+          await vi.waitFor(() => expect(started.writeMessage).toHaveBeenCalledTimes(2));
+          expect(started.answers().toSorted((a, b) => Number(a.id) - Number(b.id))).toEqual([
+            { id: 1, result: { decision: "decline" } },
+            { id: 2, result: { decision: "accept" } },
+          ]);
+          expect(started.refusals()[0]?.[1]).toContain(
+            `F5 couldn't read the Git config of ${stage}`,
+          );
+        } finally {
+          await cleanupCodexFixture(started.manager, directory);
+        }
+      },
+    );
+  });
+
   it("removes a stale browser tool flag when resume falls back to a fresh thread", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "codex-browser-fallback-"));
     const binaryPath = path.join(directory, "codex.cjs");
@@ -902,41 +1791,55 @@ describe("startSession", () => {
       await cleanupCodexFixture(manager, directory);
     }
   });
-  it("sends recovered context on the first real turn/start after resuming a replacement thread", async () => {
-    const directory = mkdtempSync(path.join(os.tmpdir(), "codex-recovery-context-"));
-    const binaryPath = path.join(directory, "codex.cjs");
-    writeFileSync(binaryPath, "#!/usr/bin/env node\nprocess.stdin.resume();\n", { mode: 0o755 });
-    const manager = new CodexAppServerManager();
-    vi.spyOn(
-      manager as unknown as { assertSupportedCodexCliVersion: () => string },
-      "assertSupportedCodexCliVersion",
-    ).mockReturnValue("0.162.0");
-    const requests = vi
-      .spyOn(
-        manager as unknown as { sendRequest: (...args: unknown[]) => Promise<unknown> },
-        "sendRequest",
-      )
-      .mockImplementation(async (_context, method) => {
-        if (method === "thread/resume") return { thread: { id: "replacement" } };
-        if (method === "turn/start") return { turn: { id: "turn" } };
-        return {};
-      });
-    try {
-      await manager.startSession({
-        threadId: asThreadId("recovery"),
-        cwd: directory,
-        runtimeMode: "full-access",
-        providerOptions: { codex: { binaryPath } },
-        resumeCursor: { threadId: "replacement", f5ResumedContextPending: true },
-        priorWorkSummary: "Recovered requirement: preserve the user's API",
-      });
-      await manager.sendTurn({ threadId: asThreadId("recovery"), input: "Continue" });
-      const first = requests.mock.calls.find((call) => call[1] === "turn/start")?.[2];
-      expect(additionalContextText(first)).toContain("Recovered requirement");
-    } finally {
-      await cleanupCodexFixture(manager, directory);
-    }
-  });
+  it.each(["resume pending context", "fall back to a fresh thread"] as const)(
+    "sends recovered context when Codex must %s",
+    async (scenario) => {
+      const directory = mkdtempSync(path.join(os.tmpdir(), "codex-recovery-context-"));
+      const binaryPath = path.join(directory, "codex.cjs");
+      writeFileSync(binaryPath, "#!/usr/bin/env node\nprocess.stdin.resume();\n", { mode: 0o755 });
+      const manager = new CodexAppServerManager();
+      vi.spyOn(
+        manager as unknown as { assertSupportedCodexCliVersion: () => string },
+        "assertSupportedCodexCliVersion",
+      ).mockReturnValue("0.162.0");
+      const requests = vi
+        .spyOn(
+          manager as unknown as { sendRequest: (...args: unknown[]) => Promise<unknown> },
+          "sendRequest",
+        )
+        .mockImplementation(async (_context, method) => {
+          if (method === "thread/resume") {
+            if (scenario === "fall back to a fresh thread")
+              throw new Error("thread/resume failed: thread not found");
+            return { thread: { id: "replacement" } };
+          }
+          if (method === "thread/start") return { thread: { id: "replacement" } };
+          if (method === "turn/start") return { turn: { id: "turn" } };
+          return {};
+        });
+      try {
+        await manager.startSession({
+          threadId: asThreadId("recovery"),
+          cwd: directory,
+          runtimeMode: "full-access",
+          providerOptions: { codex: { binaryPath } },
+          resumeCursor:
+            scenario === "resume pending context"
+              ? { threadId: "replacement", f5ResumedContextPending: true }
+              : { threadId: "missing" },
+          priorWorkSummary: "Recovered requirement: preserve the user's API",
+        });
+        await manager.sendTurn({ threadId: asThreadId("recovery"), input: "Continue" });
+        const first = requests.mock.calls.find((call) => call[1] === "turn/start")?.[2];
+        expect(additionalContextText(first)).toContain("Recovered requirement");
+        if (scenario === "fall back to a fresh thread") {
+          expect(requests.mock.calls.map((call) => call[1])).toContain("thread/start");
+        }
+      } finally {
+        await cleanupCodexFixture(manager, directory);
+      }
+    },
+  );
 
   it("unarchives an archived Codex session and resumes it instead of starting fresh", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "codex-archived-resume-"));
@@ -1504,10 +2407,49 @@ describe("sendTurn", () => {
         { providerThreadId: "thread_1", account, ...state },
       );
 
+    it("restates the read-only sandbox on every turn of a workflow stage", () => {
+      expect(build({}, { workflowExecutionProfile: "unattended-readonly" })).toMatchObject({
+        approvalPolicy: "never",
+        approvalsReviewer: "user",
+        sandboxPolicy: { type: "readOnly", networkAccess: false },
+      });
+      const ordinary = build({});
+      expect(ordinary).not.toHaveProperty("sandboxPolicy");
+      expect(ordinary).not.toHaveProperty("approvalPolicy");
+    });
+
+    it("restates the unsandboxed, always-asking policy on every turn of a policy stage", () => {
+      expect(
+        build(
+          {},
+          { workflowExecutionProfile: "unattended-readonly", readOnlyMode: "ask-every-command" },
+        ),
+      ).toMatchObject({
+        approvalPolicy: "untrusted",
+        approvalsReviewer: "user",
+        sandboxPolicy: { type: "dangerFullAccess" },
+      });
+    });
+
     it("sends the model default when no effort is given", () => {
       const params = build({});
       expect(params.effort).toBe("high");
       expect(params.collaborationMode?.settings.reasoning_effort).toBe("high");
+    });
+    it("sends Cyber Access each turn only for a reported eligible model", () => {
+      const capabilities = createReportedCodexModelCapabilities({
+        model: "gpt-5.3-codex",
+        availableAccessPrograms: { cyber: ["standard", "daybreakBlue"] },
+      });
+      const state = { reportedModelCapabilities: new Map([["gpt-5.3-codex", capabilities]]) };
+      expect(build({}, state).cyberAccessProgram).toBe("standard");
+      expect(build({ cyberAccessProgram: "daybreakRed" }, state).cyberAccessProgram).toBe(
+        "standard",
+      );
+      expect(build({ cyberAccessProgram: "daybreakBlue" }, state).cyberAccessProgram).toBe(
+        "daybreakBlue",
+      );
+      expect(build({ cyberAccessProgram: "daybreakBlue" }).cyberAccessProgram).toBeUndefined();
     });
 
     it("uses the reported default effort", () => {
@@ -1854,48 +2796,82 @@ describe("sendTurn", () => {
     expect(text).toContain("- Active model: gpt-5.3-codex");
   });
 
-  it("restores the persistent additional context after compaction on the root thread", async () => {
-    const { manager, context, sendRequest } = createSendTurnHarness({
-      instructionContext: { priorWorkSummary: "Summary:\nPrevious work" },
-    });
-    sendRequest.mockImplementation(async (_context, method) =>
-      method === "turn/start" ? { turn: { id: "turn_1" } } : {},
-    );
-    await manager.sendTurn({ threadId: asThreadId("thread_1"), input: "Continue" });
-    const sent = (sendRequest.mock.calls[0]![2] as TurnStartContextParams).additionalContext!;
-    sendRequest.mockClear();
-    (manager as unknown as { sessions: Map<string, unknown> }).sessions.set("thread_1", context);
-
-    const notify = (threadId: string, type: string) =>
-      (
-        manager as unknown as {
-          handleServerNotification: (context: unknown, notification: unknown) => void;
-        }
-      ).handleServerNotification(context, {
-        method: "item/completed",
-        params: { threadId, turnId: "turn_1", item: { type, id: "item_1" } },
+  it.each([
+    ["0.170.0", true],
+    ["0.171.0", false],
+  ] as const)(
+    "restores compacted primary-turn context only when Codex %s needs it",
+    async (cliVersion, restores) => {
+      const { manager, context, sendRequest } = createSendTurnHarness({
+        instructionContext: { priorWorkSummary: "Summary:\nPrevious work" },
       });
-    notify("thread_1", "agentMessage");
-    notify("child_thread", "contextCompaction");
-    expect(sendRequest).not.toHaveBeenCalledWith(context, "thread/inject_items", expect.anything());
+      Object.assign(context, { cliVersion });
+      sendRequest.mockImplementation(async (_context, method) =>
+        method === "turn/start" ? { turn: { id: "turn_1" } } : {},
+      );
+      await manager.sendTurn({ threadId: asThreadId("thread_1"), input: "Continue" });
+      const sent = (sendRequest.mock.calls[0]![2] as TurnStartContextParams).additionalContext!;
+      sendRequest.mockClear();
+      (manager as unknown as { sessions: Map<string, unknown> }).sessions.set("thread_1", context);
 
-    notify("thread_1", "contextCompaction");
-    const injectCall = sendRequest.mock.calls.find((call) => call[1] === "thread/inject_items");
-    const injected = injectCall?.[2] as {
-      threadId: string;
-      items: Array<{ type: string; role: string; content: Array<{ text: string }> }>;
-    };
-    expect(injected.threadId).toBe("thread_1");
-    const expectedKeys = Object.keys(sent).filter((key) => !key.startsWith("f5_resumed_context"));
-    expect(injected.items).toEqual(
-      expectedKeys.map((key) => ({
-        type: "message",
-        role: "developer",
-        content: [{ type: "input_text", text: `<${key}>${sent[key]!.value}</${key}>` }],
-      })),
-    );
-    expect(JSON.stringify(injected)).not.toContain("Previous work");
-  });
+      const notify = (threadId: string, type: string) =>
+        (
+          manager as unknown as {
+            handleServerNotification: (context: unknown, notification: unknown) => void;
+          }
+        ).handleServerNotification(context, {
+          method: "item/completed",
+          params: { threadId, turnId: "turn_1", item: { type, id: "item_1" } },
+        });
+      notify("thread_1", "agentMessage");
+      notify("child_thread", "contextCompaction");
+      expect(sendRequest).not.toHaveBeenCalledWith(
+        context,
+        "thread/inject_items",
+        expect.anything(),
+      );
+
+      notify("thread_1", "contextCompaction");
+      notify("thread_1", "contextCompaction");
+      const complete = (threadId: string, turnId: string) =>
+        (
+          manager as unknown as {
+            handleServerNotification: (context: unknown, notification: unknown) => void;
+          }
+        ).handleServerNotification(context, {
+          method: "turn/completed",
+          params: { threadId, turn: { id: turnId, status: "completed" } },
+        });
+      complete("child_thread", "turn_1");
+      complete("thread_1", "old_turn");
+      expect(sendRequest).not.toHaveBeenCalledWith(
+        context,
+        "thread/inject_items",
+        expect.anything(),
+      );
+      complete("thread_1", "turn_1");
+      complete("thread_1", "turn_1");
+      expect(
+        sendRequest.mock.calls.filter((call) => call[1] === "thread/inject_items"),
+      ).toHaveLength(restores ? 1 : 0);
+      if (!restores) return;
+      const injectCall = sendRequest.mock.calls.find((call) => call[1] === "thread/inject_items");
+      const injected = injectCall?.[2] as {
+        threadId: string;
+        items: Array<{ type: string; role: string; content: Array<{ text: string }> }>;
+      };
+      expect(injected.threadId).toBe("thread_1");
+      const expectedKeys = Object.keys(sent).filter((key) => !key.startsWith("f5_resumed_context"));
+      expect(injected.items).toEqual(
+        expectedKeys.map((key) => ({
+          type: "message",
+          role: "developer",
+          content: [{ type: "input_text", text: `<${key}>${sent[key]!.value}</${key}>` }],
+        })),
+      );
+      expect(JSON.stringify(injected)).not.toContain("Previous work");
+    },
+  );
 
   it("rejects empty turn input", async () => {
     const { manager } = createSendTurnHarness();
@@ -2294,6 +3270,52 @@ describe("skills refresh", () => {
 });
 
 describe("Codex collaboration notification routing", () => {
+  it("drops command notifications after the native thread closes", () => {
+    const manager = new CodexAppServerManager();
+    const context = {
+      session: {
+        threadId: asThreadId("thread-parent"),
+        resumeCursor: { threadId: "parent" },
+        status: "ready",
+      },
+    };
+    const internals = manager as unknown as {
+      emitEvent: (...args: unknown[]) => void;
+      updateSession: (context: unknown, patch: { status: string }) => void;
+      handleServerNotification: (
+        context: unknown,
+        notification: { method: string; params: unknown },
+      ) => void;
+    };
+    const emit = vi.spyOn(internals, "emitEvent").mockImplementation(() => {});
+    vi.spyOn(internals, "updateSession").mockImplementation((_context, patch) => {
+      Object.assign(context.session, patch);
+    });
+    const command = {
+      threadId: "parent",
+      turnId: "settled-turn",
+      item: { type: "commandExecution", id: "command" },
+    };
+    internals.handleServerNotification(context, {
+      method: "thread/closed",
+      params: { threadId: "unrelated" },
+    });
+    internals.handleServerNotification(context, { method: "item/started", params: command });
+    internals.handleServerNotification(context, {
+      method: "thread/closed",
+      params: { threadId: "parent" },
+    });
+    internals.handleServerNotification(context, { method: "item/completed", params: command });
+    internals.handleServerNotification(context, {
+      method: "item/commandExecution/outputDelta",
+      params: { threadId: "parent", turnId: "settled-turn", itemId: "command", delta: "late" },
+    });
+    expect(emit.mock.calls.map(([event]) => event)).toEqual([
+      expect.objectContaining({ method: "item/started" }),
+      expect.objectContaining({ method: "thread/closed" }),
+    ]);
+  });
+
   it.each([
     { threadSource: "memory_consolidation" },
     { source: { subAgent: "memory_consolidation" } },
@@ -2399,86 +3421,129 @@ describe("Codex collaboration notification routing", () => {
 });
 
 describe("runOneOffPrompt", () => {
-  it("collects assistant deltas from a synthetic Codex session", async () => {
-    const manager = new CodexAppServerManager();
-    const stopSession = vi
-      .spyOn(manager, "stopSession")
-      .mockImplementation(() => undefined as void);
-    vi.spyOn(manager, "startSession").mockImplementation(async (input) => ({
-      provider: "codex",
-      status: "ready",
-      runtimeMode: input.runtimeMode,
-      threadId: input.threadId,
-      cwd: input.cwd,
-      createdAt: "2026-04-08T10:00:00.000Z",
-      updatedAt: "2026-04-08T10:00:00.000Z",
-    }));
-    vi.spyOn(manager, "sendTurn").mockImplementation(async (input) => {
-      queueMicrotask(() => {
-        manager.emit("event", {
-          id: asEventId(`evt-${randomUUID()}`),
-          kind: "notification",
-          provider: "codex",
-          threadId: input.threadId,
-          createdAt: "2026-04-08T10:00:01.000Z",
-          method: "item/agentMessage/delta",
-          textDelta: "hello world",
-          payload: {
-            delta: "hello world",
-          },
-        });
-        manager.emit("event", {
-          id: asEventId(`evt-${randomUUID()}`),
-          kind: "notification",
-          provider: "codex",
-          threadId: input.threadId,
-          createdAt: "2026-04-08T10:00:02.000Z",
-          method: "turn/completed",
-          payload: {
-            turn: {
-              status: "completed",
+  it.each([undefined, "hide", "block", "show", "unknown"])(
+    "honors final presentation in one-off results (%s)",
+    async (mode) => {
+      const manager = new CodexAppServerManager();
+      const stopSession = vi
+        .spyOn(manager, "stopSession")
+        .mockImplementation(() => undefined as void);
+      vi.spyOn(manager, "startSession").mockImplementation(async (input) => ({
+        provider: "codex",
+        status: "ready",
+        runtimeMode: input.runtimeMode,
+        threadId: input.threadId,
+        cwd: input.cwd,
+        createdAt: "2026-04-08T10:00:00.000Z",
+        updatedAt: "2026-04-08T10:00:00.000Z",
+      }));
+      vi.spyOn(manager, "sendTurn").mockImplementation(async (input) => {
+        queueMicrotask(() => {
+          manager.emit("event", {
+            id: asEventId(randomUUID()),
+            kind: "notification",
+            provider: "codex",
+            threadId: input.threadId,
+            itemId: ProviderItemId.makeUnsafe("earlier-item"),
+            createdAt: "2026-04-08T10:00:01.000Z",
+            method: "item/agentMessage/delta",
+            textDelta: "earlier contribution\n",
+          });
+          manager.emit("event", {
+            id: asEventId(`evt-${randomUUID()}`),
+            kind: "notification",
+            provider: "codex",
+            threadId: input.threadId,
+            createdAt: "2026-04-08T10:00:01.000Z",
+            method: "item/agentMessage/delta",
+            textDelta: "hello world",
+            itemId: ProviderItemId.makeUnsafe("moderated-item"),
+            payload: {
+              delta: "hello world",
             },
-          },
+          });
+          if (mode)
+            manager.emit("event", {
+              id: asEventId(randomUUID()),
+              kind: "notification",
+              provider: "codex",
+              threadId: input.threadId,
+              createdAt: "2026-04-08T10:00:02.000Z",
+              method: "item/completed",
+              itemId: ProviderItemId.makeUnsafe("moderated-item"),
+              payload: {
+                item: {
+                  type: "agentMessage",
+                  text: "final response",
+                  moderation: {
+                    moderated: true,
+                    display: { mode, version: mode === "unknown" ? 2 : 1 },
+                  },
+                },
+              },
+            });
+          manager.emit("event", {
+            id: asEventId(`evt-${randomUUID()}`),
+            kind: "notification",
+            provider: "codex",
+            threadId: input.threadId,
+            createdAt: "2026-04-08T10:00:02.000Z",
+            method: "turn/completed",
+            payload: {
+              turn: {
+                status: "completed",
+              },
+            },
+          });
         });
+
+        return {
+          threadId: input.threadId,
+          turnId: "turn-one-off" as never,
+        };
       });
 
-      return {
-        threadId: input.threadId,
-        turnId: "turn-one-off" as never,
-      };
-    });
-
-    const text = await manager.runOneOffPrompt({
-      prompt: "Summarize the thread",
-      cwd: "/tmp/project",
-      model: "gpt-5.3-codex",
-      effort: "low",
-      timeoutMs: 1_000,
-    });
-
-    expect(text).toBe("hello world");
-    expect(manager.startSession).toHaveBeenCalledWith(
-      expect.objectContaining({
-        threadId: expect.stringMatching(/^one-off:/),
-        runtimeMode: "approval-required",
+      const text = await manager.runOneOffPrompt({
+        prompt: "Summarize the thread",
         cwd: "/tmp/project",
         model: "gpt-5.3-codex",
-      }),
-    );
-    expect(manager.sendTurn).toHaveBeenCalledWith(
-      expect.objectContaining({
-        threadId: expect.stringMatching(/^one-off:/),
-        input: "Summarize the thread",
         effort: "low",
-      }),
-    );
-    expect(stopSession).toHaveBeenCalledWith(expect.stringMatching(/^one-off:/));
+        timeoutMs: 1_000,
+      });
 
-    await manager.runOneOffPrompt({ prompt: "No effort", timeoutMs: 1_000 });
-    expect(manager.sendTurn).toHaveBeenLastCalledWith(
-      expect.objectContaining({ input: "No effort", effort: "medium" }),
-    );
-  });
+      expect(text).toBe(
+        "earlier contribution\n" +
+          (mode === undefined
+            ? "hello world"
+            : mode === "show"
+              ? "final response"
+              : mode === "hide"
+                ? "Codex has replaced this response with a wellbeing support notice."
+                : "Codex blocked this response."),
+      );
+      expect(manager.startSession).toHaveBeenCalledWith(
+        expect.objectContaining({
+          threadId: expect.stringMatching(/^one-off:/),
+          runtimeMode: "approval-required",
+          cwd: "/tmp/project",
+          model: "gpt-5.3-codex",
+        }),
+      );
+      expect(manager.sendTurn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          threadId: expect.stringMatching(/^one-off:/),
+          input: "Summarize the thread",
+          effort: "low",
+        }),
+      );
+      expect(stopSession).toHaveBeenCalledWith(expect.stringMatching(/^one-off:/));
+
+      await manager.runOneOffPrompt({ prompt: "No effort", timeoutMs: 1_000 });
+      expect(manager.sendTurn).toHaveBeenLastCalledWith(
+        expect.objectContaining({ input: "No effort", effort: "medium" }),
+      );
+    },
+  );
 
   it("fails when the synthetic turn completes without assistant text", async () => {
     const manager = new CodexAppServerManager();
@@ -2782,6 +3847,9 @@ describe("runOneOffPrompt warm app-server reuse", () => {
     expect(codexOneOffPoolKey({ codex: { homePath: "/homes/work" } })).not.toBe(
       codexOneOffPoolKey({ codex: { homePath: "/homes/personal" } }),
     );
+    expect(codexOneOffPoolKey({ codex: { modelProvider: "team" } })).not.toBe(
+      codexOneOffPoolKey({ codex: { modelProvider: "personal" } }),
+    );
     manager.stopAll();
   });
 
@@ -2893,6 +3961,24 @@ describe("runOneOffPrompt warm app-server reuse", () => {
     expect(threadStarts).toHaveLength(1);
     expect(threadStarts[0]?.[2]).toEqual(expect.objectContaining({ cwd: process.cwd() }));
     manager.stopAll();
+  });
+
+  it("opens read-only one-off threads on cold and warm workers", async () => {
+    const { manager, startSession, sendRequest } = createOneOffPoolHarness();
+    try {
+      await manager.runOneOffPrompt({ prompt: "cold", runtimeMode: "approval-required" });
+      await manager.runOneOffPrompt({ prompt: "warm", runtimeMode: "approval-required" });
+      expect(startSession).toHaveBeenCalledTimes(1);
+      expect(startSession).toHaveBeenCalledWith(
+        expect.objectContaining({ runtimeMode: "approval-required" }),
+      );
+      expect(sendRequest.mock.calls.find((call) => call[1] === "thread/start")?.[2]).toMatchObject({
+        sandbox: "read-only",
+        approvalPolicy: "untrusted",
+      });
+    } finally {
+      manager.stopAll();
+    }
   });
 
   it("replaces a warm app-server that exited while idle", async () => {
@@ -3578,6 +4664,196 @@ describe("Codex server requests", () => {
     (context.session as { runtimeMode: string }).runtimeMode = "approval-required";
     command(93);
     expect(context.pendingApprovals.size).toBe(1);
+  });
+
+  it("answers a policy-enforced read-only stage's requests with F5's classifier", async () => {
+    const manager = new CodexAppServerManager();
+    const context = Object.assign(requestContext(manager), {
+      workflowExecutionProfile: "unattended-readonly",
+      readOnlyMode: "ask-every-command",
+    });
+    const internals = manager as unknown as {
+      handleServerRequest: (context: unknown, request: Record<string, unknown>) => void;
+      writeMessage: (...args: unknown[]) => Promise<void>;
+    };
+    const writeMessage = vi.spyOn(internals, "writeMessage").mockResolvedValue();
+    const events: Array<Record<string, unknown>> = [];
+    manager.on("event", (event) => events.push(event as unknown as Record<string, unknown>));
+    const ask = (id: number, method: string, params: Record<string, unknown>) =>
+      internals.handleServerRequest(context, {
+        id,
+        method,
+        params: { threadId: "thread_1", turnId: "turn_1", itemId: `item-${id}`, ...params },
+      });
+
+    ask(1, "item/commandExecution/requestApproval", {
+      command: "/bin/zsh -lc 'git diff HEAD~1 --stat'",
+    });
+    ask(2, "item/commandExecution/requestApproval", { command: "/bin/zsh -lc 'touch marker'" });
+    ask(3, "execCommandApproval", { callId: "legacy", command: ["bash", "-lc", "rm -f x"] });
+    ask(4, "item/fileChange/requestApproval", {});
+
+    await vi.waitFor(() => expect(writeMessage).toHaveBeenCalledTimes(4));
+    expect(writeMessage.mock.calls.map(([, response]) => response)).toEqual([
+      { id: 1, result: { decision: "accept" } },
+      { id: 2, result: { decision: "decline" } },
+      { id: 3, result: { decision: "denied" } },
+      { id: 4, result: { decision: "decline" } },
+    ]);
+    // Nothing waits on the user, and only refusals are reported.
+    expect(context.pendingApprovals.size).toBe(0);
+    expect(events.map((event) => [event.method, event.requestKind])).toEqual([
+      ["f5/readOnly/refused", "command"],
+      ["f5/readOnly/refused", "command"],
+      ["f5/readOnly/refused", "file-change"],
+    ]);
+    expect(events[0]).toMatchObject({
+      turnId: "turn_1",
+      itemId: "item-2",
+      payload: {
+        requestMethod: "item/commandExecution/requestApproval",
+        reason: "`touch` is not on the read-only allowlist",
+      },
+    });
+  });
+
+  it("never answers a read-only stage with a rule that would outlive the request", async () => {
+    const manager = new CodexAppServerManager();
+    const context = Object.assign(requestContext(manager), {
+      workflowExecutionProfile: "unattended-readonly",
+      readOnlyMode: "ask-on-escalation",
+    });
+    const internals = manager as unknown as {
+      handleServerRequest: (context: unknown, request: Record<string, unknown>) => void;
+      writeMessage: (...args: unknown[]) => Promise<void>;
+    };
+    const writeMessage = vi.spyOn(internals, "writeMessage").mockResolvedValue();
+    // The shape Codex 0.170 sends after its sandbox failed to start (gate G3).
+    internals.handleServerRequest(context, {
+      id: 7,
+      method: "item/commandExecution/requestApproval",
+      params: {
+        kind: "command",
+        threadId: "thread_1",
+        turnId: "turn_1",
+        itemId: "item-7",
+        reason: "Allow running ls outside the sandbox after the sandbox failed to start?",
+        command: "/bin/zsh -lc ls",
+        proposedExecpolicyAmendment: ["ls"],
+        availableDecisions: [
+          "accept",
+          { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["ls"] } },
+          "cancel",
+        ],
+      },
+    });
+    await vi.waitFor(() => expect(writeMessage).toHaveBeenCalledTimes(1));
+    // An execpolicy amendment or a session allowance would be written as a rule.
+    expect(writeMessage.mock.calls[0]?.[1]).toEqual({ id: 7, result: { decision: "accept" } });
+  });
+
+  it("answers an escalation request after a sandbox failure, declining it plainly", async () => {
+    const manager = new CodexAppServerManager();
+    const context = Object.assign(requestContext(manager), {
+      workflowExecutionProfile: "unattended-readonly",
+      readOnlyMode: "ask-on-escalation",
+    });
+    const internals = manager as unknown as {
+      handleServerRequest: (context: unknown, request: Record<string, unknown>) => void;
+      writeMessage: (...args: unknown[]) => Promise<void>;
+    };
+    const writeMessage = vi.spyOn(internals, "writeMessage").mockResolvedValue();
+    const events: Array<Record<string, unknown>> = [];
+    manager.on("event", (event) => events.push(event as unknown as Record<string, unknown>));
+    // The shape Codex 0.170 sends to rerun a command outside its sandbox (gates G3, G3b): it
+    // offers no `decline`, and `cancel` would end the turn.
+    const ask = (id: number, command: string) =>
+      internals.handleServerRequest(context, {
+        id,
+        method: "item/commandExecution/requestApproval",
+        params: {
+          kind: "command",
+          threadId: "thread_1",
+          turnId: "turn_1",
+          itemId: `item-${id}`,
+          reason: "Allow running it outside the sandbox after the sandbox failed to start?",
+          command,
+          proposedExecpolicyAmendment: command.split(" ").slice(2),
+          availableDecisions: [
+            "accept",
+            { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["x"] } },
+            "cancel",
+          ],
+        },
+      });
+    ask(1, "/bin/zsh -lc 'stat notes.txt'");
+    ask(2, "/bin/zsh -lc 'touch marker'");
+    await vi.waitFor(() => expect(writeMessage).toHaveBeenCalledTimes(2));
+    expect(writeMessage.mock.calls.map(([, response]) => response)).toEqual([
+      { id: 1, result: { decision: "accept" } },
+      { id: 2, result: { decision: "decline" } },
+    ]);
+    expect(context.pendingApprovals.size).toBe(0);
+    expect(events.map((event) => [event.method, event.itemId])).toEqual([
+      ["f5/readOnly/refused", "item-2"],
+    ]);
+  });
+
+  it("leaves a sandboxed read-only stage's requests to the normal flow", () => {
+    const manager = new CodexAppServerManager();
+    const context = Object.assign(requestContext(manager), {
+      workflowExecutionProfile: "unattended-readonly",
+      readOnlyMode: "sandbox",
+    });
+    (
+      manager as unknown as {
+        handleServerRequest: (context: unknown, request: Record<string, unknown>) => void;
+      }
+    ).handleServerRequest(context, {
+      id: 5,
+      method: "item/commandExecution/requestApproval",
+      params: { threadId: "thread_1", turnId: "turn_1", itemId: "item-5", command: "git status" },
+    });
+    expect(context.pendingApprovals.size).toBe(1);
+  });
+
+  it("never lets a session allowance satisfy a human checkpoint", async () => {
+    const manager = new CodexAppServerManager();
+    const context = requestContext(manager);
+    const internals = manager as unknown as {
+      handleServerRequest: (context: unknown, request: Record<string, unknown>) => void;
+      requireSession: (threadId: string) => unknown;
+      writeMessage: (...args: unknown[]) => Promise<void>;
+    };
+    vi.spyOn(internals, "requireSession").mockReturnValue(context);
+    const writeMessage = vi.spyOn(internals, "writeMessage").mockResolvedValue();
+    const ask = (id: number, kind: string) =>
+      internals.handleServerRequest(context, {
+        id,
+        method: "item/commandExecution/requestApproval",
+        params: {
+          kind,
+          threadId: "thread_1",
+          turnId: "turn_1",
+          itemId: "item-" + id,
+          command: "ls",
+        },
+      });
+    ask(190, "command");
+    await manager.respondToRequest(
+      asThreadId("thread_1"),
+      [...context.pendingApprovals.keys()][0]!,
+      "acceptForSession",
+    );
+    writeMessage.mockClear();
+    ask(191, "humanCommand");
+    expect(writeMessage).not.toHaveBeenCalled();
+    const requestId = [...context.pendingApprovals.keys()][0]!;
+    await expect(
+      manager.respondToRequest(asThreadId("thread_1"), requestId, "acceptForSession"),
+    ).rejects.toThrow();
+    await manager.respondToRequest(asThreadId("thread_1"), requestId, "accept");
+    expect(writeMessage).toHaveBeenCalledWith(context, { id: 191, result: { decision: "accept" } });
   });
 
   it("answers a session-allowed request only with a decision the request offers", () => {
@@ -4967,39 +6243,55 @@ it("keeps the review/start identity when Codex starts a transport control turn w
   expect(manager.listenerCount("event")).toBe(0);
 });
 
-it("reads one bounded native item page for an owned child thread", async () => {
-  const { manager, context, sendRequest } = createThreadControlHarness();
-  Object.assign(context, { childThreadIds: new Set(["native-child"]) });
-  sendRequest.mockResolvedValue({
-    data: [
-      { item: { type: "agentMessage", text: "first page" } },
-      { item: { text: "x".repeat(70_000) } },
-    ],
-    nextCursor: "next-native-page",
-  });
-  const page = await manager.inspectNativeOperation({
-    threadId: asThreadId("thread_1"),
-    generation: 1,
-    kind: "task",
-    nativeId: "native-child",
-    cursor: "current-native-page",
-    limit: 2,
-  });
-  expect(sendRequest).toHaveBeenCalledWith(context, "thread/items/list", {
-    threadId: "native-child",
-    cursor: "current-native-page",
-    limit: 2,
-    sortDirection: "asc",
-  });
-  expect(page).toEqual({
-    data: [
-      { item: { type: "agentMessage", text: "first page" } },
-      { omitted: true, reason: "Native output exceeds the page limit." },
-    ],
-    nextCursor: "next-native-page",
-  });
-  expect(sendRequest).toHaveBeenCalledTimes(1);
-});
+it.each([false, true])(
+  "reads a bounded, presented native child page (moderated: %s)",
+  async (moderated) => {
+    const { manager, context, sendRequest } = createThreadControlHarness();
+    Object.assign(context, { childThreadIds: new Set(["native-child"]) });
+    sendRequest.mockResolvedValue({
+      data: [
+        {
+          item: {
+            type: "agentMessage",
+            text: "first page",
+            ...(moderated
+              ? { moderation: { moderated: true, display: { mode: "block", version: 1 } } }
+              : {}),
+          },
+        },
+        { item: { text: "x".repeat(70_000) } },
+      ],
+      nextCursor: "next-native-page",
+    });
+    const page = await manager.inspectNativeOperation({
+      threadId: asThreadId("thread_1"),
+      generation: 1,
+      kind: "task",
+      nativeId: "native-child",
+      cursor: "current-native-page",
+      limit: 2,
+    });
+    expect(sendRequest).toHaveBeenCalledWith(context, "thread/items/list", {
+      threadId: "native-child",
+      cursor: "current-native-page",
+      limit: 2,
+      sortDirection: "asc",
+    });
+    expect(page).toMatchObject({
+      data: [
+        {
+          item: {
+            type: "agentMessage",
+            text: moderated ? "Codex blocked this response." : "first page",
+          },
+        },
+        { omitted: true, reason: "Native output exceeds the page limit." },
+      ],
+      nextCursor: "next-native-page",
+    });
+    expect(sendRequest).toHaveBeenCalledTimes(1);
+  },
+);
 
 it.each(
   ["started", "interacted", "completed", "interrupted"].flatMap((kind) => [
@@ -5184,19 +6476,107 @@ it("reads raw child transcript pages with ownership and envelope checks", async 
   );
 });
 
-it.each(["0.144.3", "0.147.0", "0.160.1", "0.162.0"])(
-  "gates goal deferral on resume for %s",
+it.each(["0.144.3", "0.147.0", "0.160.1", "0.162.0", "0.170.0"])(
+  "never sends fork-only goal deferral fields on resume for %s",
   (cliVersion) => {
     const params = buildCodexThreadOpenRequestParams({
       resumeThreadId: "thread",
       runtimeMode: "full-access",
       cliVersion,
     });
-    expect("deferGoalContinuation" in params.resume!).toBe(cliVersion === "0.162.0");
+    expect("deferGoalContinuation" in params.resume!).toBe(false);
   },
 );
 
 describe("session catalog paging and effective fallback", () => {
+  it.each(["fresh recovery", "resume", "refresh failure", "same provider"] as const)(
+    "binds catalog metadata to the opened provider (%s)",
+    async (scenario) => {
+      const directory = mkdtempSync(path.join(os.tmpdir(), "codex-provider-refresh-"));
+      const binaryPath = path.join(directory, "codex.cjs");
+      writeFileSync(binaryPath, "#!/usr/bin/env node\nprocess.stdin.resume();\n", { mode: 0o755 });
+      const manager = new CodexAppServerManager();
+      vi.spyOn(
+        manager as unknown as { assertSupportedCodexCliVersion: () => string },
+        "assertSupportedCodexCliVersion",
+      ).mockReturnValue("0.170.0");
+      const openedProvider = scenario === "same provider" ? "old" : "new";
+      const events: ProviderEvent[] = [];
+      manager.on("event", (event) => events.push(event));
+      const requests = vi
+        .spyOn(
+          manager as unknown as { sendRequest: (...args: unknown[]) => Promise<unknown> },
+          "sendRequest",
+        )
+        .mockImplementation(async (_context, method, params) => {
+          if (method === "thread/resume" && scenario === "fresh recovery")
+            throw new Error("thread/resume failed: thread not found");
+          if (method === "thread/start" || method === "thread/resume")
+            return { thread: { id: "opened", modelProvider: openedProvider }, serviceTier: null };
+          if (method === "model/list") {
+            const selected = (params as { modelProvider?: string }).modelProvider;
+            if (selected === "new" && scenario === "refresh failure")
+              throw new Error("catalog offline");
+            return {
+              data: [
+                {
+                  model: "gpt-fresh",
+                  limits: { contextWindowTokens: selected === "new" ? 872_000 : 100_000 },
+                  supportedReasoningEfforts: [],
+                  serviceTiers: selected === "old" ? [{ id: "priority" }] : [],
+                },
+              ],
+              nextCursor: null,
+            };
+          }
+          if (method === "turn/start") return { turn: { id: "turn" } };
+          return {};
+        });
+      const fallback = createReportedCodexModelCapabilities({
+        model: "gpt-fresh",
+        supportedReasoningEfforts: [{ reasoningEffort: "high" }],
+        serviceTiers: [{ id: "priority" }],
+      });
+      try {
+        const session = await manager.startSession({
+          threadId: asThreadId("provider-refresh"),
+          model: "gpt-fresh",
+          serviceTier: "fast",
+          cwd: directory,
+          runtimeMode: "full-access",
+          resumeCursor: { threadId: "saved", f5ModelProvider: "old" },
+          providerOptions: { codex: { binaryPath } },
+          effectiveModelCapabilities: new Map([["gpt-fresh", fallback]]),
+        });
+        expect(session.resumeCursor).toMatchObject({ f5ModelProvider: openedProvider });
+        for (const call of requests.mock.calls.filter(
+          (call) => call[1] === "thread/start" || call[1] === "thread/resume",
+        ))
+          expect(call[2]).not.toHaveProperty("serviceTier");
+        expect(
+          events.find((event) => event.method === "session/configured")?.payload,
+        ).toMatchObject({ config: { serviceTier: null } });
+        const catalogs = requests.mock.calls.filter((call) => call[1] === "model/list");
+        expect(
+          catalogs.map((call) => (call[2] as { modelProvider: string }).modelProvider),
+        ).toEqual(scenario === "same provider" ? ["old"] : ["old", "new"]);
+        await manager.sendTurn({
+          threadId: asThreadId("provider-refresh"),
+          input: "hello",
+          effort: "high",
+        });
+        const turn = requests.mock.calls.find((call) => call[1] === "turn/start")?.[2];
+        if (scenario === "refresh failure")
+          expect(turn).toMatchObject({ effort: "high", serviceTier: "priority" });
+        else
+          expect(turn).toMatchObject({
+            serviceTier: scenario === "same provider" ? "priority" : null,
+          });
+      } finally {
+        await cleanupCodexFixture(manager, directory);
+      }
+    },
+  );
   it.each(["partial", "failed", "paged"] as const)(
     "uses fresh restrictions and hidden later-page metadata: %s",
     async (mode) => {

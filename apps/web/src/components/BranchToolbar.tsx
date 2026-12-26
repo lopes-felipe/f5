@@ -4,9 +4,10 @@ import { toastManager } from "./ui/toast";
 import type { ThreadId } from "@t3tools/contracts";
 import { isScratchProject } from "@t3tools/shared/scratchProject";
 import { threadWorkspaceCwd } from "@t3tools/shared/threadWorkspace";
-import { useCallback } from "react";
+import { type ReactNode, useCallback } from "react";
 
 import { useComposerDraftStore } from "../composerDraftStore";
+import { keepDraftWorkspaceChoice } from "../hooks/useCreateProjectBackedDraftThread";
 import { useShallow } from "zustand/react/shallow";
 
 import { useStore } from "../store";
@@ -27,6 +28,20 @@ interface BranchToolbarProps {
   onComposerFocusRequest?: () => void;
   /** The server is still creating this thread's worktree. */
   preparingWorktree?: boolean;
+  /** Extra controls on the same row, after the workspace picker. */
+  trailing?: ReactNode;
+}
+
+/** The row under the composer that holds workspace controls. */
+export function BranchToolbarRow({ children }: { children: ReactNode }) {
+  return (
+    <div
+      data-slot="branch-toolbar"
+      className="mx-auto flex min-h-7 w-full flex-wrap max-w-(--chat-content-max-width) shrink-0 items-center gap-2 px-1 text-2xs text-muted-foreground"
+    >
+      {children}
+    </div>
+  );
 }
 
 export default function BranchToolbar({
@@ -37,6 +52,7 @@ export default function BranchToolbar({
   onCheckoutPullRequestRequest,
   onComposerFocusRequest,
   preparingWorktree = false,
+  trailing,
 }: BranchToolbarProps) {
   // Only the workspace fields; a streaming delta on this thread does not re-render the toolbar.
   const serverThread = useStore(
@@ -105,7 +121,12 @@ export default function BranchToolbar({
   };
 
   const setThreadBranch = useCallback(
-    (branch: string | null, worktreePath: string | null, sharedFilesystemConfirmed = false) => {
+    (
+      branch: string | null,
+      worktreePath: string | null,
+      sharedFilesystemConfirmed = false,
+      automatic = false,
+    ) => {
       if (!activeThreadId) return;
       if (hasServerThread) {
         if (branch === activeThreadBranch && worktreePath === activeWorktreePath) return;
@@ -128,11 +149,13 @@ export default function BranchToolbar({
         currentWorktreePath: activeWorktreePath,
         effectiveEnvMode,
       });
+      if (!automatic) keepDraftWorkspaceChoice(threadId);
       setDraftThreadContext(threadId, {
         branch,
         worktreePath,
         envMode: nextDraftEnvMode,
         sharedFilesystemConfirmed,
+        preserveExistingWorkspaceDraft: automatic,
       });
     },
     [
@@ -150,6 +173,7 @@ export default function BranchToolbar({
   const changeDraft = useCallback(
     (patch: WorkspaceDraftPatch) => {
       if (hasServerThread) return;
+      keepDraftWorkspaceChoice(threadId);
       setDraftThreadContext(threadId, patch);
     },
     [hasServerThread, setDraftThreadContext, threadId],
@@ -158,10 +182,7 @@ export default function BranchToolbar({
   if (!activeThreadId || !activeProject) return null;
 
   return (
-    <div
-      data-slot="branch-toolbar"
-      className="mx-auto flex min-h-7 w-full flex-wrap max-w-(--chat-content-max-width) shrink-0 items-center gap-2 px-1 text-2xs text-muted-foreground"
-    >
+    <BranchToolbarRow>
       <WorkspacePicker
         key={threadId}
         threadId={threadId}
@@ -186,6 +207,7 @@ export default function BranchToolbar({
         {...(onCheckoutPullRequestRequest ? { onCheckoutPullRequestRequest } : {})}
         {...(onComposerFocusRequest ? { onComposerFocusRequest } : {})}
       />
-    </div>
+      {trailing}
+    </BranchToolbarRow>
   );
 }

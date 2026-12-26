@@ -93,6 +93,11 @@ export type FilePreviewKind =
   | "text"
   | "unsupported";
 
+export function isHomeMediaPreviewPath(name: string): boolean {
+  const kind = filePreviewKind({ name });
+  return kind === "image" || kind === "audio" || kind === "video" || kind === "pdf";
+}
+
 export function filePreviewKind(
   file: { readonly name: string; readonly mimeType?: string },
   options?: { readonly richDocuments?: boolean },

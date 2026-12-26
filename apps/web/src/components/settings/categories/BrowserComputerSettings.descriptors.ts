@@ -4,6 +4,8 @@ import type { SettingsItemDescriptor } from "../settingsSearch";
 export const BROWSER_SETTINGS_DESCRIPTORS = [
   {
     ...SETTINGS_ITEM_ROUTES["browser.pr-links"],
+    // The row's switch reads "open on the forge", the negation of the stored value.
+    binding: { key: "pullRequestLinksOpenInApp", invert: true },
     label: "Open pull request links on the forge",
     description: "Choose whether PR links open beside the thread or in the system browser.",
     keywords: ["pull request", "github", "gitlab", "links", "external", "panel"],
@@ -11,6 +13,7 @@ export const BROWSER_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["browser.links"],
+    binding: { key: "linkOpenTarget" },
     label: "Open links in",
     description: "Open links in the system browser or the F5 preview.",
     keywords: ["links", "preview", "default browser"],
@@ -18,6 +21,7 @@ export const BROWSER_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["browser.agent-access"],
+    binding: { key: "enableAgentBrowserAccess" },
     label: "Agent browser access",
     description: "Let agents open, read, and drive pages in the F5 preview.",
     keywords: ["preview", "agent browser", "automation"],

@@ -1,11 +1,19 @@
 import { resolveThreadWorkspaceCwd } from "@t3tools/shared/threadWorkspace";
-import { pruneCheckpointRefs } from "../checkpointing/pruneCheckpointRefs.ts";
+import {
+  checkpointRepositoriesWithRef,
+  checkpointWorkspaceRepositories,
+  nestedCheckpointPaths,
+  pruneRepositoryCheckpointRefs,
+  restoreCheckpointRepositories,
+  scopedCheckpointRef,
+} from "../checkpointing/checkpointRepositories.ts";
 import { requireAttachmentOwner } from "../attachmentOwnership.ts";
+import { makeQueueHolds } from "../nextTurnQueue/Layers/queueHolds.ts";
 import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { CheckpointRef, CommandId, EventId, type OrchestrationEvent } from "@t3tools/contracts";
-import { Cause, Effect, Exit, Semaphore } from "effect";
+import { Cause, Effect, Exit, FileSystem, Option, Semaphore } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { CheckpointStore } from "../checkpointing/Services/CheckpointStore.ts";
 import { checkpointRefForThreadTurn } from "../checkpointing/Utils.ts";
@@ -13,7 +21,11 @@ import { ProjectionTurnRepository } from "../persistence/Services/ProjectionTurn
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { checkSessionAction } from "../provider/sessionCapabilities.ts";
 import { withWorktreeLifecycleLock } from "../project/Layers/WorktreeLifecycleCoordinator.ts";
+import { listWorkspaceRepositories } from "../project/discoverProjectRepositories.ts";
+import { isScratchProject } from "@t3tools/shared/scratchProject";
+import { GitCore } from "../git/Services/GitCore.ts";
 import { OrchestrationEngineService } from "./Services/OrchestrationEngine.ts";
+import { clearAppContextDeliveries } from "../mcpApps/McpAppContext.ts";
 
 type Request = Extract<
   OrchestrationEvent,
@@ -90,10 +102,18 @@ const contains = (parent: string, child: string) => {
  * unchanged, and only on an explicit user request. Recovery verifies read-back
  * before doing anything else and never re-sends.
  */
-export const makeConversationRewind = Effect.gen(function* () {
+export const makeConversationRewind = Effect.fnUntraced(function* (
+  withCheckpointWorkspace?: <A, E, R>(
+    cwd: string,
+    effect: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E, R>,
+) {
   const sql = yield* SqlClient.SqlClient;
+  const queueHolds = makeQueueHolds(sql);
   const provider = yield* ProviderService;
   const checkpoints = yield* CheckpointStore;
+  const fileSystem = yield* Effect.serviceOption(FileSystem.FileSystem);
+  const git = yield* Effect.serviceOption(GitCore);
   const turns = yield* ProjectionTurnRepository;
   const engine = yield* OrchestrationEngineService;
   const fail = (message: string) => Effect.fail(new Error(message));
@@ -140,10 +160,26 @@ export const makeConversationRewind = Effect.gen(function* () {
           "This provider cannot reliably rewind and verify its conversation history.",
         );
       const workspace = resolveThreadWorkspaceCwd({ thread, projects: model.projects });
+      const project = model.projects.find((entry) => entry.id === thread.projectId);
+      const requiresWorkspace = request.restoreFiles || caps.rollbackAffectsFiles;
+      const discovered =
+        requiresWorkspace &&
+        workspace &&
+        project &&
+        !isScratchProject(project) &&
+        Option.isSome(fileSystem)
+          ? yield* listWorkspaceRepositories(project, workspace, Option.getOrUndefined(git)).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem.value),
+            )
+          : [];
+      const scoped = checkpointWorkspaceRepositories(discovered);
+      const repositories =
+        discovered.length === 0 && workspace ? [{ relativePath: ".", path: workspace }] : scoped;
       const nativeFiles =
         request.restoreFiles &&
         thread.session?.providerName === "claudeAgent" &&
         !!workspace &&
+        (!thread.worktreePath || scoped.length === 0) &&
         !(yield* checkpoints.isGitRepository(workspace));
       if (
         nativeFiles &&
@@ -168,7 +204,6 @@ export const makeConversationRewind = Effect.gen(function* () {
             )
           );
         });
-      const requiresWorkspace = request.restoreFiles || caps.rollbackAffectsFiles;
       if (requiresWorkspace && !workspace) return yield* fail("This rewind needs a workspace.");
       if (requiresWorkspace) {
         if (!thread.worktreePath && !nativeFiles)
@@ -238,6 +273,12 @@ export const makeConversationRewind = Effect.gen(function* () {
           | undefined;
         const identity = nativeRewindSessionIdentity(session?.resumeCursor, snapshot.threadId);
         const history = yield* listHistory(thread.id);
+        // Checkpoint numbers are storage IDs. A later turn's placeholder can
+        // reserve its ID before an earlier turn starts capturing.
+        const fileCheckpointAt = (count: number) =>
+          count === 0
+            ? checkpointRefForThreadTurn(thread.id, 0)
+            : (history[count - 1]?.checkpointRef ?? null);
         if (!op) {
           if (
             (yield* sql`SELECT operation_id FROM rewind_operations WHERE thread_id = ${thread.id} AND state <> 'completed'`)
@@ -265,13 +306,16 @@ export const makeConversationRewind = Effect.gen(function* () {
           const source = thread.messages.find((message) => message.id === request.targetMessageId);
           if (!source) return yield* fail("Load the selected prompt before rewinding.");
           const at = new Date().toISOString();
+          const targetFileCheckpoint = fileCheckpointAt(target);
           if (
             request.restoreFiles &&
             !nativeFiles &&
-            !(yield* checkpoints.hasCheckpointRef({
-              cwd: workspace!,
-              checkpointRef: checkpointRefForThreadTurn(thread.id, target),
-            }))
+            (targetFileCheckpoint === null ||
+              (yield* checkpointRepositoriesWithRef(
+                checkpoints,
+                repositories,
+                targetFileCheckpoint,
+              )).length === 0)
           )
             return yield* fail(
               "The file checkpoint for this boundary is unavailable. Rewind while keeping files instead.",
@@ -359,7 +403,14 @@ export const makeConversationRewind = Effect.gen(function* () {
             yield* sql.withTransaction(
               Effect.gen(function* () {
                 yield* sql`UPDATE rewind_operations SET state = 'prepared', error = ${parked}, updated_at = ${new Date().toISOString()} WHERE operation_id = ${op!.operation_id}`;
-                yield* sql`UPDATE next_turn_queue_state SET paused = 1, pause_reason_code = 'reconciliation_required', pause_detail = ${parked}, revision = revision + 1 WHERE thread_id = ${request.threadId}`;
+                yield* queueHolds.placeHold({
+                  threadId: request.threadId,
+                  kind: "rewind",
+                  actor: "rewind",
+                  reasonCode: "reconciliation_required",
+                  token: request.operationId,
+                  detail: parked,
+                });
               }),
             );
             return;
@@ -385,7 +436,16 @@ export const makeConversationRewind = Effect.gen(function* () {
           }
           const captureKeepFiles = caps.rollbackAffectsFiles && !request.restoreFiles;
           if (captureKeepFiles)
-            yield* checkpoints.captureCheckpoint({ cwd: workspace!, checkpointRef: keepFilesRef });
+            yield* Effect.forEach(
+              repositories,
+              (repository) =>
+                checkpoints.captureCheckpoint({
+                  cwd: repository.path,
+                  checkpointRef: scopedCheckpointRef(keepFilesRef, repository),
+                  excludePaths: nestedCheckpointPaths(repository, repositories, "capture"),
+                }),
+              { concurrency: 4, discard: true },
+            );
           // Persist before the external call. A process death here requires readback,
           // even when the provider never received the rollback. The conditional claim
           // also loses cleanly against a concurrent cancel.
@@ -395,18 +455,25 @@ export const makeConversationRewind = Effect.gen(function* () {
             // The user cancelled while this run was preparing. Cancel already restored
             // the queue and released the thread, so this is not a failure.
             if (captureKeepFiles)
-              yield* pruneCheckpointRefs(checkpoints, {
-                cwd: workspace!,
-                checkpointRefs: [keepFilesRef],
-              });
+              yield* pruneRepositoryCheckpointRefs(checkpoints, repositories, [keepFilesRef]);
             return;
           }
           state = "provider-pending";
-          const conversation = provider.rollbackConversation({
-            threadId: thread.id,
-            numTurns: op.relative_count,
-            ...(removed[0] !== undefined ? { beforeTurnId: removed[0] } : {}),
-          });
+          const conversation = provider
+            .rollbackConversation({
+              threadId: thread.id,
+              numTurns: op.relative_count,
+              ...(removed[0] !== undefined ? { beforeTurnId: removed[0] } : {}),
+            })
+            .pipe(
+              // The removed turns may have carried app state: the next turn sends it again.
+              Effect.tap(() =>
+                clearAppContextDeliveries(thread.id).pipe(
+                  Effect.provideService(SqlClient.SqlClient, sql),
+                  Effect.ignore,
+                ),
+              ),
+            );
           const attempt = yield* Effect.exit(
             nativeFiles
               ? Effect.gen(function* () {
@@ -427,8 +494,15 @@ export const makeConversationRewind = Effect.gen(function* () {
                       record.error ??
                         "Native file rewind needs reconciliation; files or conversation may already have changed.",
                     );
-                  const result = record.result as { skippedLinks?: number } | undefined;
-                  if (result?.skippedLinks)
+                  const result = record.result as
+                    | { skippedLinks?: number; skippedForFailedBackup?: number }
+                    | undefined;
+                  // Real rewinds include failed backups in skippedLinks. Preview counts are separate.
+                  const unsafeLinks = Math.max(
+                    0,
+                    (result?.skippedLinks ?? 0) - (result?.skippedForFailedBackup ?? 0),
+                  );
+                  if (result?.skippedLinks || result?.skippedForFailedBackup)
                     yield* engine.dispatch({
                       type: "thread.activity.append",
                       commandId: CommandId.makeUnsafe(
@@ -439,8 +513,20 @@ export const makeConversationRewind = Effect.gen(function* () {
                         id: EventId.makeUnsafe(`native-files-warning:${request.operationId}`),
                         kind: "native.files.warning",
                         tone: "info",
-                        summary: `Native file rewind skipped ${result.skippedLinks} unsafe file links.`,
-                        payload: { skippedLinks: result.skippedLinks },
+                        summary: [
+                          unsafeLinks
+                            ? `Native file rewind skipped ${unsafeLinks} unsafe file link${unsafeLinks === 1 ? "" : "s"}.`
+                            : "",
+                          result.skippedForFailedBackup
+                            ? `Native file rewind skipped ${result.skippedForFailedBackup} file${result.skippedForFailedBackup === 1 ? "" : "s"} because backup failed.`
+                            : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" "),
+                        payload: {
+                          skippedLinks: result.skippedLinks,
+                          skippedForFailedBackup: result.skippedForFailedBackup,
+                        },
                         turnId: null,
                         createdAt: new Date().toISOString(),
                       },
@@ -483,11 +569,30 @@ export const makeConversationRewind = Effect.gen(function* () {
         }
         if (state !== "files-confirmed") {
           if (!nativeFiles && (request.restoreFiles || caps.rollbackAffectsFiles)) {
-            const ref = request.restoreFiles
-              ? checkpointRefForThreadTurn(thread.id, op.retained_count)
-              : keepFilesRef;
-            if (!(yield* checkpoints.restoreCheckpoint({ cwd: workspace!, checkpointRef: ref })))
-              return yield* fail("The rewind file checkpoint is unavailable.");
+            const ref = request.restoreFiles ? fileCheckpointAt(op.retained_count) : keepFilesRef;
+            if (ref === null) return yield* fail("The rewind file checkpoint is unavailable.");
+            const restore = yield* restoreCheckpointRepositories(checkpoints, repositories, ref);
+            if (!restore.restored) return yield* fail("The rewind file checkpoint is unavailable.");
+            if (restore.skipped.length > 0) {
+              const createdAt = new Date().toISOString();
+              yield* engine.dispatch({
+                type: "thread.activity.append",
+                threadId: thread.id,
+                commandId: CommandId.makeUnsafe(
+                  "rewind-skipped-repositories:" + request.operationId,
+                ),
+                activity: {
+                  id: EventId.makeUnsafe(randomUUID()),
+                  tone: "info",
+                  kind: "conversation.rewind.skipped-repositories",
+                  summary: "Some repositories had no checkpoint and kept their files.",
+                  payload: { repositories: restore.skipped.map((entry) => entry.relativePath) },
+                  turnId: null,
+                  createdAt,
+                },
+                createdAt,
+              });
+            }
           }
           yield* update(op.operation_id, "files-confirmed");
         }
@@ -508,18 +613,21 @@ export const makeConversationRewind = Effect.gen(function* () {
           createdAt: new Date().toISOString(),
         });
         yield* sql`DELETE FROM rewind_requests WHERE operation_id = ${request.operationId}`;
+        const retainedIds = new Set(retainedTurns.map((turn) => turn.turnId));
         const stale = thread.checkpoints
-          .filter((checkpoint) => checkpoint.checkpointTurnCount > op!.retained_count)
+          .filter((checkpoint) => !retainedIds.has(checkpoint.turnId))
           .map((checkpoint) => checkpoint.checkpointRef);
         if (workspace && stale.length)
-          yield* pruneCheckpointRefs(checkpoints, { cwd: workspace, checkpointRefs: stale });
+          yield* pruneRepositoryCheckpointRefs(checkpoints, repositories, stale);
         if (workspace && caps.rollbackAffectsFiles && !request.restoreFiles)
-          yield* pruneCheckpointRefs(checkpoints, {
-            cwd: workspace,
-            checkpointRefs: [keepFilesRef],
-          });
+          yield* pruneRepositoryCheckpointRefs(checkpoints, repositories, [keepFilesRef]);
       });
-      yield* requiresWorkspace ? withWorktreeLifecycleLock(workspace!, perform) : perform;
+      if (requiresWorkspace) {
+        const locked = withWorktreeLifecycleLock(workspace!, perform);
+        yield* withCheckpointWorkspace ? withCheckpointWorkspace(workspace!, locked) : locked;
+      } else {
+        yield* perform;
+      }
     }).pipe(
       Effect.timeout("30 seconds"),
       Effect.catchCause((cause) =>
@@ -531,20 +639,27 @@ export const makeConversationRewind = Effect.gen(function* () {
           const op =
             (yield* sql<Operation>`SELECT * FROM rewind_operations WHERE operation_id = ${request.operationId}`)[0];
           if (!op) {
-            const saved = (yield* sql<{
-              state: string | null;
-            }>`SELECT queue_state_json AS state FROM rewind_requests WHERE operation_id = ${request.operationId}`)[0];
-            const prior = saved?.state
-              ? JSON.parse(saved.state)
-              : { paused: 0, pause_reason_code: null, pause_detail: null };
             yield* sql.withTransaction(
               Effect.gen(function* () {
-                yield* sql`UPDATE next_turn_queue_state SET paused = ${prior.paused}, pause_reason_code = ${prior.pause_reason_code}, pause_detail = ${prior.pause_detail}, revision = revision + 1 WHERE thread_id = ${request.threadId} AND pause_reason_code = 'rewind_in_progress'`;
+                yield* queueHolds.releaseHold({
+                  threadId: request.threadId,
+                  kind: "rewind",
+                  actor: "rewind",
+                  onlyIfReason: "reconciliation_required",
+                  onlyIfToken: request.operationId,
+                });
                 yield* sql`DELETE FROM rewind_requests WHERE operation_id = ${request.operationId}`;
               }),
             );
           } else if (op.state !== "completed") {
-            yield* sql`UPDATE next_turn_queue_state SET paused = 1, pause_reason_code = 'reconciliation_required', pause_detail = ${detail}, revision = revision + 1 WHERE thread_id = ${request.threadId}`;
+            yield* queueHolds.placeHold({
+              threadId: request.threadId,
+              kind: "rewind",
+              actor: "rewind",
+              reasonCode: "reconciliation_required",
+              token: request.operationId,
+              detail,
+            });
           }
           // Unique per attempt so every Retry/Recheck surfaces its own result.
           const failureId = `rewind-failed:${request.operationId}:${op?.state ?? "preflight"}:${randomUUID()}`;

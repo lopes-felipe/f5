@@ -18,7 +18,7 @@ import {
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { useNowMinute } from "../../lib/nowTicker";
-import { formatRelativeTimeLabel } from "../../lib/relativeTime";
+import { RelativeTimeLabel } from "../RelativeTimeLabel";
 import { rpcQueryMeta } from "../../lib/rpcQueryContext";
 import { cn } from "../../lib/utils";
 import { useStore } from "../../store";
@@ -469,7 +469,7 @@ function WorkflowPeekContent({
                         ) : null}
                         {thread ? (
                           <span className="tabular-nums">
-                            {formatRelativeTimeLabel(thread.lastInteractionAt)}
+                            <RelativeTimeLabel iso={thread.lastInteractionAt} />
                           </span>
                         ) : (
                           <span className="text-faint-foreground">{step.state}</span>

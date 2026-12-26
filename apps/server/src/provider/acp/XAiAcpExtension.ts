@@ -35,6 +35,22 @@ export const XAiAskUserQuestionRequest = Schema.Union([
 type XAiAskUserQuestionRequestParams = typeof XAiAskUserQuestionParams.Type;
 type XAiAskUserQuestionRequest = typeof XAiAskUserQuestionRequest.Type;
 
+export const XAiTaskCompletion = Schema.Struct({
+  sessionId: Schema.String,
+  update: Schema.Struct({
+    task_id: Schema.optional(Schema.String),
+    tool_call_id: Schema.optional(Schema.String),
+    task_snapshot: Schema.optional(
+      Schema.Struct({
+        task_id: Schema.optional(Schema.String),
+        exit_code: Schema.optional(Schema.NullOr(Schema.Number)),
+        output: Schema.optional(Schema.String),
+      }),
+    ),
+  }),
+});
+export type XAiTaskCompletion = typeof XAiTaskCompletion.Type;
+
 function trimmed(value: string | undefined): string | undefined {
   const text = value?.trim();
   return text && text.length > 0 ? text : undefined;

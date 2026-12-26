@@ -3,11 +3,13 @@ import { ScheduledNotificationController } from "../components/scheduled/Schedul
 import { WorktreeRemovalDialogHost } from "../components/WorktreeRemovalDialogHost";
 import { BrowserOpenRequestCard } from "../components/BrowserOpenRequestCard";
 import { ComputerAccessInbox } from "../components/ComputerAccessCard";
+import { useIdlePreloadAppRoutes } from "../hooks/usePreloadRouteOnIntent";
 import { useServerUpdateOutcome } from "../hooks/useServerUpdateOutcome";
 import { useSnapShotRouting } from "../hooks/useSnapShotRouting";
 import { useDesktopLinkRouting } from "../hooks/useDesktopLinkRouting";
 import { QuitHoldOverlay } from "../components/QuitHoldOverlay";
 import { ProjectCloneController } from "../components/ProjectCloneController";
+import { RemoteEnvironmentDialogHost } from "../components/RemoteEnvironmentDialogHost";
 import { ProjectCreateNewController } from "../components/ProjectCreateNewController";
 import { DesktopPromptLinkController } from "../components/promptLinks/DesktopPromptLinkController";
 import { NotificationActivationRouter } from "../notificationCenter/NotificationActivationRouter";
@@ -25,6 +27,7 @@ import PrAttentionNotificationController from "../components/prHub/PrAttentionNo
 import UpstreamNotificationController from "../components/upstream/UpstreamNotificationController";
 import { PreviewBrowserHost } from "../components/PreviewBrowserHost";
 import { ComputerUseBanner } from "../components/ComputerUseBanner";
+import { FloatingChromeStatusChip } from "../components/chat/ChromeStatusChip";
 import ModelRecencyController from "../components/ModelRecencyController";
 import ThreadRecencyController from "../components/ThreadRecencyController";
 import { NextTurnQueueController } from "../components/NextTurnQueueController";
@@ -82,6 +85,7 @@ function ChatRouteLayout() {
   useDesktopLinkRouting();
   useSnapShotRouting();
   useServerUpdateOutcome();
+  useIdlePreloadAppRoutes();
   // The location is read when the menu action fires, so navigation does not re-render the layout.
   const router = useRouter();
   const navigate = useNavigate();
@@ -163,6 +167,7 @@ function ChatRouteLayout() {
         {isElectron && isMacPlatform(navigator.platform) ? <HistorySwipeNavigation /> : null}
         <WorkspaceFocusController />
         <ProjectCloneController />
+        <RemoteEnvironmentDialogHost />
         <ProjectCreateNewController />
         <DesktopPromptLinkController />
         <NotificationActivationRouter />
@@ -188,6 +193,8 @@ function ChatRouteLayout() {
         <div className="pointer-events-none fixed inset-x-2 top-2 z-[60] flex flex-col items-center gap-1.5">
           <BrowserOpenRequestCard />
           <ComputerUseBanner />
+          {/* Agent Chrome lives in the chat header; elsewhere it floats here. */}
+          <FloatingChromeStatusChip />
         </div>
         <WorkflowCreateDialogHost />
         <WorktreeRemovalDialogHost />

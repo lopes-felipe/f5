@@ -1,21 +1,23 @@
 import { PrViewedFile } from "./PrViewedFile";
+import { PrChangeStat } from "./PrChangeStat";
 import { describePrDiffError } from "./prDiffError";
 import { forgeProviderLabel } from "./forgePresentation";
 import { OpenLinkAnchor } from "../OpenLinkAnchor";
 import { Empty, EmptyHeader, EmptyTitle, EmptyDescription } from "../ui/empty";
-import { orderPrFilePages } from "./prFileOrder";
+import { isTestChangedFile } from "@t3tools/shared/changedFileKind";
 import { ForgeComposer } from "./ForgeControls";
 import { CopyPathButton } from "../CopyPathButton";
 import { MiddleTruncate } from "../MiddleTruncate";
-import { ChangedFileTree } from "../ChangedFileTree";
+import { ChangedFileTree, orderChangedFilesLikeTree } from "../ChangedFileTree";
 import { useAppSettings } from "../../appSettings";
 import { getPrHubAccountGeneration } from "../../lib/prHubAccount";
+import { ensureNativeApi } from "../../nativeApi";
 import type { PrReviewAnchor } from "@t3tools/shared/prReview";
 import { PrReviewDraftEditor } from "./PrReviewDraftEditor";
 import { lazy, Suspense, useMemo, useState } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { AlertTriangleIcon, FileIcon, LoaderCircleIcon } from "lucide-react";
-import type { TrackedPullRequest } from "@t3tools/contracts";
+import type { PrHubChangedFile, TrackedPullRequest } from "@t3tools/contracts";
 
 import { prHubFilesQueryOptions } from "../../lib/prHubReactQuery";
 import { Badge } from "../ui/badge";
@@ -36,16 +38,30 @@ export function PrFilesTab({ pr, active }: { pr: TrackedPullRequest; active: boo
   );
   const [expandedOverrides, setExpandedOverrides] = useState<Record<string, boolean>>({});
   const query = useInfiniteQuery({
-    ...prHubFilesQueryOptions(pr.key, comparisonMode),
+    ...prHubFilesQueryOptions(pr, comparisonMode),
     enabled: active,
   });
   const pages = query.data?.pages ?? [];
-  const files = useMemo(() => orderPrFilePages(query.data?.pages ?? []), [query.data]);
+  const liveComparison = query.isFetched ? pages[0]?.comparison : undefined;
+  const loadedFiles = useMemo(() => {
+    const byPath = new Map<string, PrHubChangedFile>();
+    for (const page of query.data?.pages ?? []) {
+      for (const file of page.files) {
+        if (!byPath.has(file.path)) byPath.set(file.path, file);
+      }
+    }
+    return orderChangedFilesLikeTree([...byPath.values()], settings.diffFileTreeOrder === "path");
+  }, [query.data, settings.diffFileTreeOrder]);
   const selectionScope = JSON.stringify([
     pr.key,
     getPrHubAccountGeneration(),
     pages[0]?.comparison,
   ]);
+  const selectedPath = selectedAnchor?.scope === selectionScope ? selectedAnchor.path : undefined;
+  const testFileCount = loadedFiles.filter((file) => isTestChangedFile(file.path)).length;
+  const files = settings.diffHideTestFiles
+    ? loadedFiles.filter((file) => file.path === selectedPath || !isTestChangedFile(file.path))
+    : loadedFiles;
   const isExpanded = (path: string) =>
     expandedOverrides[`${selectionScope}:${path}`] ?? settings.diffFileDefaultState === "expanded";
   const toggleExpanded = (path: string) =>
@@ -105,13 +121,12 @@ export function PrFilesTab({ pr, active }: { pr: TrackedPullRequest; active: boo
       <p className="text-xs text-muted-foreground" aria-live="polite">
         {comparisonMode === "current_pr" ? (
           <>
-            {files.length} of {pr.changedFiles} changed files loaded ·{" "}
-            <span className="text-diff-addition">+{pr.additions}</span> /{" "}
-            <span className="text-diff-deletion">−{pr.deletions}</span>
+            {loadedFiles.length} of {pr.changedFiles} changed files loaded ·{" "}
+            <PrChangeStat pr={pr} eager />
           </>
         ) : (
           <>
-            {files.length} changed files loaded{query.hasNextPage ? " · more available" : ""}
+            {loadedFiles.length} changed files loaded{query.hasNextPage ? " · more available" : ""}
           </>
         )}
         {pages.some((page) => page.providerCapped) ? " · provider file limit reached" : ""}
@@ -142,6 +157,19 @@ export function PrFilesTab({ pr, active }: { pr: TrackedPullRequest; active: boo
         />
         Hide whitespace-only hunks
       </label>
+      {testFileCount > 0 ? (
+        <label className="flex items-center gap-2 text-xs">
+          <input
+            type="checkbox"
+            checked={settings.diffHideTestFiles}
+            onChange={(event) => updateSettings({ diffHideTestFiles: event.target.checked })}
+          />
+          Hide test files
+          {loadedFiles.length > files.length
+            ? ` (${loadedFiles.length - files.length} hidden)`
+            : ""}
+        </label>
+      ) : null}
       <div className="flex gap-2">
         <Button
           size="xs"
@@ -188,29 +216,30 @@ export function PrFilesTab({ pr, active }: { pr: TrackedPullRequest; active: boo
       ) : null}
       {pr.provider === "github" &&
       !pr.repositoryArchived &&
-      pages[0]?.comparison &&
+      liveComparison &&
       comparisonMode === "current_pr" ? (
         <PrReviewDraftEditor
           prKey={pr.key}
           prUrl={pr.url}
-          comparison={pages[0].comparison}
-          files={files}
+          comparison={liveComparison}
+          files={loadedFiles}
           selectedAnchor={selectedAnchor?.scope === selectionScope ? selectedAnchor : null}
         />
       ) : null}
-      {!pr.repositoryArchived && pages[0]?.comparison?.mode === "current_pr" ? (
+      {!pr.repositoryArchived && liveComparison?.mode === "current_pr" ? (
         <p className="text-xs text-muted-foreground">
           Click a diff line number to draft an inline comment.
         </p>
       ) : null}
       {pr.provider !== "github" &&
       pr.forgeCapabilities?.review.inlineComment &&
+      liveComparison &&
       selectedAnchor?.scope === selectionScope ? (
         <ForgeComposer
           key={selectedAnchor.nonce}
           pr={pr}
           anchor={{
-            baseOid: pages[0]?.comparison?.baseOid,
+            baseOid: liveComparison.baseOid,
             path: selectedAnchor.path,
             line: selectedAnchor.line,
             side: selectedAnchor.side === "LEFT" ? "old" : "new",
@@ -225,7 +254,9 @@ export function PrFilesTab({ pr, active }: { pr: TrackedPullRequest; active: boo
         </Alert>
       ) : null}
       {files.length === 0 ? (
-        <p className="py-4 text-sm text-muted-foreground">No changed files reported.</p>
+        <p className="py-4 text-sm text-muted-foreground">
+          {loadedFiles.length > 0 ? "All loaded files are hidden." : "No changed files reported."}
+        </p>
       ) : (
         <div className="divide-y divide-border overflow-hidden rounded-lg border border-border">
           {files.map((file) => (
@@ -247,17 +278,42 @@ export function PrFilesTab({ pr, active }: { pr: TrackedPullRequest; active: boo
                     {file.changeType}
                   </Badge>
                 </button>
-                {pages[0]?.comparison ? (
-                  <PrViewedFile pr={pr} path={file.path} comparison={pages[0].comparison} />
+                {liveComparison ? (
+                  <PrViewedFile pr={pr} path={file.path} comparison={liveComparison} />
                 ) : null}
                 <CopyPathButton path={file.path} />
               </div>
               {isExpanded(file.path) ? (
                 <Suspense fallback={<p className="p-3 text-sm">Loading diff?</p>}>
                   <LazyPrFileDiff
+                    key={selectionScope}
+                    forgeLabel={pr.provider === "github" ? "GitHub" : "forge"}
                     file={file}
+                    loadDiff={
+                      pr.provider === "github" && liveComparison
+                        ? async () => {
+                            const result = await ensureNativeApi().prHub.getFiles({
+                              key: pr.key,
+                              ...(getPrHubAccountGeneration()
+                                ? { accountGeneration: getPrHubAccountGeneration()! }
+                                : {}),
+                              mode: "force",
+                              comparisonMode,
+                              fullDiffFile: { path: file.path, comparison: liveComparison },
+                            });
+                            const loaded = result.files.find(
+                              (candidate) => candidate.path === file.path,
+                            );
+                            if (!loaded?.patch)
+                              throw new Error(
+                                "GitHub did not provide a renderable diff for this file.",
+                              );
+                            return loaded;
+                          }
+                        : undefined
+                    }
                     onComment={
-                      pages[0]?.comparison?.mode === "current_pr" &&
+                      liveComparison?.mode === "current_pr" &&
                       (pr.provider === "github" || pr.forgeCapabilities?.review.inlineComment)
                         ? (anchor) =>
                             setSelectedAnchor({
@@ -280,7 +336,7 @@ export function PrFilesTab({ pr, active }: { pr: TrackedPullRequest; active: boo
         <Button
           size="sm"
           variant="outline"
-          disabled={query.isFetchingNextPage}
+          disabled={query.isFetchingNextPage || !query.isFetched}
           onClick={() => void query.fetchNextPage()}
         >
           {query.isFetchingNextPage ? "Loading…" : "Load more files"}

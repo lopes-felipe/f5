@@ -1,4 +1,5 @@
 import { it, assert } from "@effect/vitest";
+import { vi } from "vitest";
 import { Effect, Stream } from "effect";
 import { SqlClient } from "effect/unstable/sql";
 import {
@@ -74,6 +75,57 @@ const detail = {
 };
 
 it.layer(SqliteClient.layerMemory())("native forge hub", (it) => {
+  it.effect("checks GitLab deletion permission on detail reads only", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* Migration102;
+        let head = detail.sha;
+        const graphql = vi.fn(() =>
+          Response.json({
+            data: {
+              project: {
+                mergeRequest: {
+                  userPermissions: { removeSourceBranch: true },
+                },
+              },
+            },
+          }),
+        );
+        const provider = makeForgeSourceControlProvider({
+          kind: "gitlab",
+          resolveAccount: () =>
+            Effect.succeed({
+              kind: "gitlab",
+              host: account.host,
+              login: account.login,
+              token: "fixture",
+              repository: "group/repo",
+            }),
+          fetch: (async (url: string | URL | Request) =>
+            new URL(String(url)).pathname === "/api/graphql"
+              ? graphql()
+              : Response.json({ ...detail, sha: head, state: "merged" })) as typeof fetch,
+        });
+        const hub = yield* makeForgePrHubService(
+          { ...account, id: "gitlab-delete-permission" },
+          provider,
+        ).pipe(Effect.provideService(ServerSettingsService, settings));
+        const { key } = yield* hub.track({ url: detail.web_url });
+        yield* hub.refreshNow({ mode: "force" });
+        yield* hub.getDetail({ key, mode: "force", omitBranchPermission: true });
+        assert.equal(graphql.mock.calls.length, 0);
+        const result = yield* hub.getDetail({ key });
+        assert.propertyVal(result.detail.providerDetails, "viewerCanDeleteBranch", true);
+        assert.equal(graphql.mock.calls.length, 1);
+        head = "new-head";
+        yield* hub.getDetail({ key, mode: "force", omitBranchPermission: true });
+        assert.equal(graphql.mock.calls.length, 1);
+        const refreshed = yield* hub.getDetail({ key });
+        assert.propertyVal(refreshed.detail.providerDetails, "viewerCanDeleteBranch", true);
+        assert.equal(graphql.mock.calls.length, 2);
+      }),
+    ).pipe(Effect.provide(SqliteClient.layerMemory())),
+  );
   it.effect(
     "refreshes discovered Forgejo checks on every poll and passes required checks through to watches",
     () =>
@@ -256,6 +308,7 @@ it.layer(SqliteClient.layerMemory())("native forge hub", (it) => {
       Effect.gen(function* () {
         yield* Migration102;
         let partial = false;
+        let listOnly = true;
         const provider = makeForgeSourceControlProvider({
           kind: "gitlab",
           resolveAccount: () =>
@@ -268,6 +321,14 @@ it.layer(SqliteClient.layerMemory())("native forge hub", (it) => {
             }),
           fetch: (async (url) => {
             const path = new URL(String(url)).pathname;
+            if (path === "/api/graphql")
+              return Response.json({
+                data: {
+                  project: {
+                    mergeRequests: { nodes: [{ iid: "7", headPipeline: { status: "SUCCESS" } }] },
+                  },
+                },
+              });
             if (path.endsWith("/bridges"))
               return partial
                 ? new Response(null, { status: 403 })
@@ -277,7 +338,7 @@ it.layer(SqliteClient.layerMemory())("native forge hub", (it) => {
               return Response.json([{ ...detail, head_pipeline: undefined }]);
             return Response.json({
               ...detail,
-              head_pipeline: { id: 31, project_id: 12, status: "success" },
+              head_pipeline: listOnly ? undefined : { id: 31, project_id: 12, status: "success" },
             });
           }) as typeof fetch,
         });
@@ -320,7 +381,14 @@ it.layer(SqliteClient.layerMemory())("native forge hub", (it) => {
         );
         const first = yield* hub.refreshNow({ mode: "force" });
         const pr = first.pullRequests[0]!;
-        assert.equal(pr.checkRollup, "failure");
+        assert.equal(pr.checkRollup, "pending");
+        const cachedList = yield* hub.getDetail({
+          key: pr.key,
+          cacheOnly: true,
+          accountGeneration: account.generation,
+        });
+        assert.deepEqual(cachedList.detail.truncatedSections, ["checks"]);
+        listOnly = false;
         yield* hub.getDetail({ key: pr.key, mode: "force" });
         const polled = yield* hub.refreshNow({ mode: "force" });
         assert.equal(polled.pullRequests[0]?.checkRollup, "failure");
@@ -466,6 +534,15 @@ it.layer(SqliteClient.layerMemory())("native forge hub", (it) => {
               ["Downstream: deploy", "failure"],
             ],
           );
+          const beforeStats = yield* hub.getSnapshot;
+          assert.equal(yield* hub.getChangeBreakdown({ key: pr.key }), null);
+          assert.deepEqual(yield* hub.getSnapshot, beforeStats);
+          const untracked = PullRequestKey.makeUnsafe(String(pr.key).replace(/7$/, "999"));
+          assert.equal(
+            (yield* hub.getChangeBreakdown({ key: untracked }).pipe(Effect.result))._tag,
+            "Failure",
+          );
+          assert.deepEqual(yield* hub.getSnapshot, beforeStats);
           const files = yield* hub.getFiles({ key: pr.key });
           assert.equal((yield* hub.getSnapshot).pullRequests[0]?.checkRollup, "failure");
           assert.equal(files.files.length, 1);
@@ -492,6 +569,20 @@ it.layer(SqliteClient.layerMemory())("native forge hub", (it) => {
               ._tag,
             "Failure",
           );
+          const intent = { key: pr.key, accountGeneration: account.generation, cacheOnly: true };
+          const beforeIntent = calls;
+          assert.equal((yield* hub.getDetail(intent)).stale, false);
+          const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 120_000);
+          try {
+            assert.equal((yield* Effect.exit(hub.getDetail(intent)))._tag, "Failure");
+          } finally {
+            clock.mockRestore();
+          }
+          assert.equal(
+            (yield* Effect.exit(hub.getDetail({ ...intent, accountGeneration: "stale" })))._tag,
+            "Failure",
+          );
+          assert.equal(calls, beforeIntent);
           assert.equal(
             (yield* hub
               .track({ url: "https://other.example.com/group/repo/-/merge_requests/7" })
@@ -502,6 +593,7 @@ it.layer(SqliteClient.layerMemory())("native forge hub", (it) => {
           const stale = yield* hub.getDetail({ key: pr.key, mode: "force" });
           assert.equal(stale.stale, true);
           const count = calls;
+          assert.equal((yield* Effect.exit(hub.getDetail(intent)))._tag, "Failure");
           assert.equal((yield* hub.getDetail({ key: pr.key })).stale, true);
           assert.equal(calls, count);
           const refresh = yield* hub.refreshNow({ mode: "force" });
@@ -563,6 +655,8 @@ it.layer(SqliteClient.layerMemory())("native forge hub", (it) => {
                 repository: "group/repo",
               }),
             fetch: (async (url: string | URL | Request) => {
+              if (new URL(String(url)).pathname === "/api/graphql")
+                return Response.json({ data: { project: { mergeRequests: { nodes: [] } } } });
               if (new URL(String(url)).pathname.endsWith("/diffs"))
                 return Response.json([
                   { new_path: "a.ts", old_path: "a.ts", diff: "@@ -1 +1 @@\n-old\n+new" },

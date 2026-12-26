@@ -49,21 +49,41 @@ const GENERIC_FONT_FAMILIES = new Set([
 const CSS_WIDE_KEYWORDS = new Set(["inherit", "initial", "revert", "revert-layer", "unset"]);
 const SAFE_FONT_FAMILY_NAME = /^[\p{L}\p{M}\p{N} ._+-]+$/u;
 
-export const CHAT_CONTENT_WIDTH_OPTIONS = ["narrow", "comfortable", "wide", "full"] as const;
+export const CHAT_CONTENT_WIDTH_OPTIONS = [
+  "auto",
+  "narrow",
+  "comfortable",
+  "wide",
+  "full",
+] as const;
 export type ChatContentWidth = (typeof CHAT_CONTENT_WIDTH_OPTIONS)[number];
-export const CHAT_CONTENT_WIDTH_DEFAULT: ChatContentWidth = "comfortable";
-/** Max width of the conversation column (timeline, composer, banners). */
+export const CHAT_CONTENT_WIDTH_DEFAULT: ChatContentWidth = "auto";
+/**
+ * Max width of the conversation column (timeline, composer, banners), as a CSS
+ * length expression. `cqi` resolves against the chat pane container, so the
+ * fluid widths follow the pane, not the window (side panels shrink them).
+ */
 export const CHAT_CONTENT_MAX_WIDTH: Record<ChatContentWidth, string> = {
+  auto: "clamp(56rem, 82cqi, 100rem)",
   narrow: "48rem",
   comfortable: "56rem",
   wide: "72rem",
-  full: "100%",
+  full: "100cqi",
 };
 export const CHAT_CONTENT_WIDTH_LABELS: Record<ChatContentWidth, string> = {
+  auto: "Auto",
   narrow: "Narrow",
   comfortable: "Comfortable",
   wide: "Wide",
   full: "Full",
+};
+/** Short secondary text for each option in the settings picker. */
+export const CHAT_CONTENT_WIDTH_HINTS: Record<ChatContentWidth, string> = {
+  auto: "Fluid",
+  narrow: "48rem",
+  comfortable: "56rem",
+  wide: "72rem",
+  full: "Pane width",
 };
 
 export interface AppearanceSettings {
@@ -218,8 +238,10 @@ export function applyAppearanceSettings(root: HTMLElement, input: AppearanceSett
   root.style.setProperty("--font-mono", monoStack);
   root.style.setProperty("--f5-chat-font-family", chatStack);
   root.style.setProperty("--f5-chat-font-size", `${settings.chatFontSize}px`);
+  // Unregistered on purpose: the registered `--chat-content-max-width` (index.css)
+  // resolves this expression inside the chat pane, where `cqi` means the pane.
   root.style.setProperty(
-    "--chat-content-max-width",
+    "--chat-content-width-setting",
     CHAT_CONTENT_MAX_WIDTH[settings.chatContentWidth],
   );
   root.style.setProperty("--diffs-font-family", monoStack);

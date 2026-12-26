@@ -1,9 +1,9 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { Effect, Fiber, Layer, Schema } from "effect";
+import { Effect, Fiber, Layer, Schema, Stream } from "effect";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { AcpSettings, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { AcpSettings, ApprovalRequestId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import { expect, it } from "vitest";
 import { ServerConfig } from "../../config.ts";
 import { writeAcpWrapper } from "../../testUtils/cli.ts";
@@ -16,7 +16,7 @@ it.each([false, true])(
     const log = path.join(cwd, "requests.jsonl");
     try {
       const command = writeAcpWrapper(
-        path.join(cwd, "agent"),
+        path.join(cwd, urlModes ? "agent" : "droid"),
         path.resolve("scripts/acp-mock-agent.ts"),
         {
           env: {
@@ -26,6 +26,7 @@ it.each([false, true])(
             T3_ACP_URL_MODES: urlModes ? "1" : "0",
             T3_ACP_MODE_PATH: path.join(cwd, "mode"),
             T3_ACP_PROMPT_GATE_PATH: path.join(cwd, "release-prompt"),
+            T3_ACP_REJECT_MODEL: "only-a",
           },
         },
       );
@@ -145,6 +146,60 @@ it.each([false, true])(
               outputSchema: Schema.Struct({ ok: Schema.Boolean }),
             });
             expect(metadata).toEqual({ ok: true });
+            if (urlModes) {
+              const unsupported = yield* a.adapter
+                .sendTurn({
+                  threadId,
+                  input: "droid-ask-user-test",
+                  attachments: [],
+                })
+                .pipe(Effect.flip);
+              expect(unsupported.message).toContain("session/elicitation");
+            } else {
+              const question = yield* a.adapter.streamEvents.pipe(
+                Stream.filter(
+                  (event) => event.type === "user-input.requested" && event.threadId === threadId,
+                ),
+                Stream.runHead,
+                Effect.forkScoped({ startImmediately: true }),
+              );
+              const answer = yield* a.adapter
+                .sendTurn({
+                  threadId,
+                  input: "droid-ask-user-test",
+                  attachments: [],
+                })
+                .pipe(Effect.forkScoped);
+              const questionEvent = yield* Fiber.join(question);
+              if (
+                questionEvent._tag !== "Some" ||
+                questionEvent.value.type !== "user-input.requested"
+              )
+                throw new Error("Droid did not publish an AskUser card");
+              expect(questionEvent.value.payload.questions.map((entry) => entry.id)).toEqual([
+                "question_1",
+                "question_2",
+              ]);
+              yield* a.adapter.respondToUserInput(
+                threadId,
+                ApprovalRequestId.make(questionEvent.value.requestId),
+                { question_1: "option_1", question_2: "YAML" },
+              );
+              yield* Fiber.join(answer);
+            }
+            const rejected = yield* a.adapter
+              .sendTurn({
+                threadId,
+                input: "Use the requested model",
+                attachments: [],
+                modelSelection: { instanceId: aId, model: "only-a" },
+              })
+              .pipe(Effect.flip);
+            expect(rejected).toMatchObject({
+              detail:
+                'The agent did not accept the model "only-a". Choose another model for this provider, then retry.',
+              deliveryCertainty: "not_sent",
+            });
             yield* a.adapter.stopSession(threadId);
           }),
         ).pipe(Effect.provide(services)),
@@ -155,6 +210,10 @@ it.each([false, true])(
         .map((line) => JSON.parse(line));
       expect(requests.some((r) => r.method === "authenticate")).toBe(false);
       expect(requests.filter((r) => r.method === "initialize")).toHaveLength(4);
+      const sessionCapabilities = requests
+        .filter((r) => r.method === "initialize" && r.params.clientInfo?.name !== "f5-health")
+        .map((r) => r.params.clientCapabilities?.elicitation);
+      expect(sessionCapabilities.some((capability) => capability?.form)).toBe(!urlModes);
       expect(
         requests.filter((r) => r.method === "session/set_mode").map((r) => r.params.modeId),
       ).toEqual(

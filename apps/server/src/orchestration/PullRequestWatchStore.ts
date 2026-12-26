@@ -130,10 +130,10 @@ export const makePullRequestWatchStore = Effect.gen(function* () {
     row: PullRequestWatchRow,
     now: string,
     nextAttemptAt: string,
-    rateLimited: boolean,
+    kind: "rate_limited" | "permanent" | "retryable",
   ) =>
     db(
-      sql`UPDATE thread_pull_request_watches SET version=version+1,read_failures=min(8,read_failures+${rateLimited ? 0 : 1}),next_attempt_at=${nextAttemptAt},updated_at=${now} WHERE thread_id=${row.threadId} AND pr_key=${row.key} AND watch_id=${row.watchId} AND version=${row.version}`,
+      sql`UPDATE thread_pull_request_watches SET version=version+1,read_failures=${kind === "retryable" ? 0 : Math.min(8, row.readFailures + (kind === "permanent" ? 1 : 0))},next_attempt_at=${nextAttemptAt},updated_at=${now} WHERE thread_id=${row.threadId} AND pr_key=${row.key} AND watch_id=${row.watchId} AND version=${row.version}`,
     );
   const stop = (threadId: ThreadId, key?: PullRequestKey) =>
     db(

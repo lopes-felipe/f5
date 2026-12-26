@@ -2480,7 +2480,7 @@ layer("upstream ports service", (it) => {
     Effect.gen(function* () {
       const fixture = yield* setup({
         count: 3,
-        paths: (index) => (index === 1 ? ["apps/mobile/app.tsx"] : [`apps/server/f${index}.ts`]),
+        paths: (index) => (index === 1 ? ["apps/marketing/app.tsx"] : [`apps/server/f${index}.ts`]),
       });
       const service = yield* fixture.make();
       yield* service.run({ projectId: PROJECT_ID, kind: "upstream", triage: "rules-only" });
@@ -2493,7 +2493,7 @@ layer("upstream ports service", (it) => {
       assert.strictEqual(overview.counts.inbox, 3);
       assert.strictEqual(overview.counts.skipped, 1);
       const skipped = yield* service.listTopics({ projectId: PROJECT_ID, list: "skipped" });
-      assert.strictEqual(skipped.topics[0]!.topic.reasonKey, "mobile");
+      assert.strictEqual(skipped.topics[0]!.topic.reasonKey, "marketing");
       assert.strictEqual(skipped.topics[0]!.topic.decidedBy, "rule");
       assert.ok(
         fixture.host.published.some(
@@ -2857,6 +2857,30 @@ layer("upstream ports service", (it) => {
       assert.strictEqual((yield* service.getOverview(PROJECT_ID)).remoteStatus, "ok");
       fixture.repo.remotes.set("upstream", "git@github.com:someone/else.git");
       assert.strictEqual((yield* service.getOverview(PROJECT_ID)).remoteStatus, "mismatch");
+    }),
+  );
+
+  it.effect("never shows or reports the credentials of a token-bearing remote URL", () =>
+    Effect.gen(function* () {
+      const fixture = yield* setup();
+      const token = ["ghp_", "x".repeat(36)].join("");
+      fixture.repo.remotes.set(
+        "upstream",
+        `https://oauth2:${token}@github.com/someone/else.git?ref=1`,
+      );
+      const service = yield* fixture.make();
+      const overview = yield* service.getOverview(PROJECT_ID);
+      assert.strictEqual(overview.remoteStatus, "mismatch");
+      assert.strictEqual(overview.remoteUrl, "https://github.com/someone/else.git");
+      const error = yield* service
+        .run({ projectId: PROJECT_ID, kind: "upstream", triage: "rules-only" })
+        .pipe(Effect.flip);
+      assert.include(error.message, "https://github.com/someone/else.git");
+      assert.notInclude(error.message, token);
+      const conflict = yield* service.addRemote(PROJECT_ID).pipe(Effect.flip);
+      assert.strictEqual(conflict.code, "conflict");
+      assert.include(conflict.message, "https://github.com/someone/else.git");
+      assert.notInclude(conflict.message, token);
     }),
   );
 

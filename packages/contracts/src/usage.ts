@@ -3,6 +3,7 @@ import { Schema } from "effect";
 import {
   IsoDateTime,
   NonNegativeInt,
+  PositiveInt,
   ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
@@ -34,6 +35,8 @@ export const UsageCostProvenance = Schema.Literals(["provider-reported", "unrepo
 export type UsageCostProvenance = typeof UsageCostProvenance.Type;
 
 const NonNegativeNumber = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0));
+export const UsageSpeed = Schema.Literals(["standard", "fast", "ultrafast"]);
+export type UsageSpeed = typeof UsageSpeed.Type;
 
 export const UsageTurnFact = Schema.Struct({
   turnId: TurnId,
@@ -55,6 +58,7 @@ export const UsageTurnFact = Schema.Struct({
   /** Immutable native identity captured at completion, independent of runtime projections. */
   nativeSessionId: Schema.optional(TrimmedNonEmptyString),
   startedAt: Schema.optional(IsoDateTime),
+  speed: Schema.optional(UsageSpeed),
 });
 export type UsageTurnFact = typeof UsageTurnFact.Type;
 
@@ -148,6 +152,24 @@ export const UsageFieldReporting = Schema.Struct({
 });
 export type UsageFieldReporting = typeof UsageFieldReporting.Type;
 
+export const UsageCostBreakdown = Schema.Struct({
+  byType: Schema.Struct({
+    input: NonNegativeNumber,
+    output: NonNegativeNumber,
+    cacheRead: NonNegativeNumber,
+    cacheWrite: NonNegativeNumber,
+    unattributed: NonNegativeNumber,
+  }),
+  bySpeed: Schema.Struct({
+    standard: NonNegativeNumber,
+    fast: NonNegativeNumber,
+    ultrafast: NonNegativeNumber,
+    unknown: NonNegativeNumber,
+  }),
+  speedPremiumUsd: NonNegativeNumber,
+});
+export type UsageCostBreakdown = typeof UsageCostBreakdown.Type;
+
 export const UsageMetrics = Schema.Struct({
   nativeInferenceCount: Schema.optional(NonNegativeInt),
   unpricedNativeInferenceCount: Schema.optional(NonNegativeInt),
@@ -160,6 +182,7 @@ export const UsageMetrics = Schema.Struct({
   totalTokens: NonNegativeInt,
   providerReportedCostUsd: Schema.NullOr(NonNegativeNumber),
   estimatedCostUsd: Schema.optional(Schema.NullOr(NonNegativeNumber)),
+  costBreakdown: Schema.optional(UsageCostBreakdown),
   pricedTurnCount: NonNegativeInt,
   unpricedTurnCount: NonNegativeInt,
   reporting: Schema.optional(Schema.NullOr(UsageFieldReporting)).pipe(
@@ -301,6 +324,7 @@ export type CodexAccountUsage = typeof CodexAccountUsage.Type;
 export const UsageSummary = Schema.Struct({
   nativeHistoryError: Schema.optional(Schema.String),
   nativeHistoryStatus: Schema.optional(Schema.Literals(["idle", "refreshing", "ready", "error"])),
+  listPricingRefreshing: Schema.optional(Schema.Boolean),
   range: UsageRange,
   timeZone: TrimmedNonEmptyString,
   generatedAt: IsoDateTime,
@@ -337,6 +361,8 @@ export const AccountUsageErrorCode = Schema.Literals([
   "process-unavailable",
   "invalid-response",
   "temporary-failure",
+  /** The provider's saved sign-in expired; the last-known snapshot stays until it renews. */
+  "credentials-expired",
 ]);
 export type AccountUsageErrorCode = typeof AccountUsageErrorCode.Type;
 export const ClaudeAccountUsageWindow = Schema.Struct({
@@ -383,6 +409,8 @@ export const ClaudeAccountUsage = Schema.Struct({
   ),
   /** Absent in snapshots stored before limit resets were read. */
   limitResets: Schema.optional(Schema.NullOr(ClaudeLimitResets)),
+  /** True when Claude answered that it withholds limit resets from F5's client surface. */
+  limitResetsWithheld: Schema.optional(Schema.Boolean),
 });
 export type ClaudeAccountUsage = typeof ClaudeAccountUsage.Type;
 const sectionState = {
@@ -395,6 +423,8 @@ export const ProviderUsageWindow = Schema.Struct({
   label: TrimmedNonEmptyString,
   usedPercent: NonNegativeNumber,
   resetsAt: Schema.NullOr(IsoDateTime),
+  /** Window length, when the provider reports one; enables the pace tick. */
+  durationMinutes: Schema.optional(Schema.NullOr(PositiveInt)),
 });
 export type ProviderUsageWindow = typeof ProviderUsageWindow.Type;
 export const UsageResetCredits = Schema.Struct({
@@ -443,6 +473,24 @@ export const AccountUsageSection = Schema.Union([
   Schema.Struct({
     ...sectionState,
     kind: Schema.Literal("provider-limits"),
+    /**
+     * The account the latest attempt identified, when it identified one without reading
+     * quotas (an expired sign-in). Retained snapshots and history must belong to it.
+     */
+    accountFingerprint: Schema.optional(TrimmedNonEmptyString),
+    /** Limit reads are off by a provider setting (Antigravity's `/usage` opt-in). */
+    readsDisabled: Schema.optional(Schema.Boolean),
+    /** Why an `unsupported` read did not run, when the reader knows a specific cause. */
+    unsupportedReason: Schema.optional(
+      Schema.Literals(["cli-too-old", "cli-spends-turn", "cli-unrecognized"]),
+    ),
+    /**
+     * A turn on this account recently stopped on an exhausted quota. Observed from the turn
+     * itself, never read from the provider; it expires at `resetsAt`.
+     */
+    quotaExhausted: Schema.optional(
+      Schema.Struct({ observedAt: IsoDateTime, resetsAt: Schema.NullOr(IsoDateTime) }),
+    ),
     snapshot: Schema.NullOr(
       Schema.Struct({
         fetchedAt: IsoDateTime,
@@ -450,6 +498,8 @@ export const AccountUsageSection = Schema.Union([
           windows: Schema.Array(ProviderUsageWindow),
           plan: Schema.optional(TrimmedNonEmptyString),
           accountFingerprint: Schema.optional(TrimmedNonEmptyString),
+          /** AI credits left (Antigravity's `/credits`), when the provider reported them. */
+          credits: Schema.optional(Schema.Struct({ remaining: NonNegativeInt })),
         }),
       }),
     ),

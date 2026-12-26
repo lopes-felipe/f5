@@ -1,5 +1,5 @@
 import { installHeapSnapshotSignal } from "../heapSnapshot.ts";
-import { resolveOtlpConfiguration } from "@t3tools/shared/observability";
+import { ignoredOtlpEnvironment, resolveOtlpConfiguration } from "@t3tools/shared/observability";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { makeOtlpTraceSink, otlpMetricsLayer, otlpResource } from "../OtlpExport.ts";
 import { makeTraceSink } from "../TraceSink.ts";
@@ -7,6 +7,7 @@ import { Effect, FileSystem, Layer, Option, Path, Tracer } from "effect";
 import { version as serverPackageVersion } from "../../../package.json" with { type: "json" };
 
 import { ServerConfig } from "../../config.ts";
+import { makeHeapAttribution } from "../HeapAttribution.ts";
 import { makeLocalFileTracer } from "../LocalFileTracer.ts";
 import { makeMetricSnapshotWriter, sampleEventLoopDelay } from "../Metrics.ts";
 
@@ -24,9 +25,15 @@ export const ObservabilityLive = Layer.unwrap(
       ? yield* settings.value.getSettings.pipe(Effect.result)
       : undefined;
     const remote =
-      saved?._tag === "Failure"
+      config.quietNetwork || saved?._tag === "Failure"
         ? resolveOtlpConfiguration({}, { OTEL_SDK_DISABLED: "true" })
         : resolveOtlpConfiguration(saved?.success.observability, process.env);
+    const ignored = ignoredOtlpEnvironment(process.env);
+    if (ignored.length > 0)
+      yield* Effect.logWarning(
+        "Ignoring OTLP endpoint and header environment variables; set the collector in Settings → Diagnostics",
+        { variables: ignored },
+      );
     const resource = otlpResource(serverPackageVersion, config.profile?.id, remote.attributes);
     if (!config.observabilityEnabled && !remote.traces.url && !remote.metrics.url)
       return Layer.empty;
@@ -52,7 +59,7 @@ export const ObservabilityLive = Layer.unwrap(
         const external = remote.traces.url
           ? yield* makeOtlpTraceSink(remote.traces, resource)
           : undefined;
-        const tracer = yield* makeLocalFileTracer({
+        const baseTracer = yield* makeLocalFileTracer({
           sink: {
             filePath: tracePath,
             push: (record) => {
@@ -72,6 +79,13 @@ export const ObservabilityLive = Layer.unwrap(
           maxFiles: TRACE_MAX_FILES,
           batchWindowMs: TRACE_BATCH_WINDOW_MS,
         });
+        let tracer = baseTracer;
+        // Bun's V8 compatibility API walks the JavaScriptCore heap on every read.
+        if ((local || external) && !process.versions.bun) {
+          const heapAttribution = makeHeapAttribution(baseTracer);
+          yield* heapAttribution.run;
+          tracer = heapAttribution.tracer;
+        }
         yield* Effect.forkScoped(
           sampleEventLoopDelay.pipe(Effect.provideService(Tracer.Tracer, tracer)),
         );

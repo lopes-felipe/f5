@@ -1,8 +1,22 @@
+import type {
+  CaptureCpuProfileInput,
+  CpuProfileArtifact,
+  ResourceUsage,
+  ResourceUsageInput,
+} from "./resources";
 import type { ThreadSearchInput, ThreadSearchResult } from "./threadSearch";
+import type {
+  AgentSessionImportInput,
+  AgentSessionImportResult,
+  AgentSessionScanResult,
+} from "./agentSessions";
 import type {
   McpAppCallToolInput,
   McpAppReadResourceInput,
   McpAppToolInfoInput,
+  McpAppEnsureSessionInput,
+  McpAppApproveToolCallInput,
+  McpAppToolCallApproval,
   McpAppToolInfo,
   McpAppToolResult,
   McpAppUpdateModelContextInput,
@@ -17,6 +31,7 @@ import type {
   HtmlPreviewHostRequest,
   HtmlPreviewResult,
   HtmlPreviewResponse,
+  HtmlRenderUpdateModelContextInput,
 } from "./threadTools";
 import type { ReportClientDiagnosticsInput } from "./server";
 import type {
@@ -26,10 +41,7 @@ import type {
   WorktreesDiscardMovedChangesResult,
   WorktreesSwitchWorkspaceInput,
   WorktreesGetTransitionInput,
-  WorktreesPreviewTransitionRecoveryInput,
-  WorktreesResolveTransitionInput,
   WorkspaceTransitionSnapshot,
-  WorkspaceTransitionRecoveryPreview,
   WorktreesListInput,
   WorktreesListResult,
   WorktreesInspectInput,
@@ -78,6 +90,7 @@ import type {
   AgentBridgeTaskControlInput,
   BotTask,
 } from "./agentBridge";
+import type { DesktopAppIconBridge } from "./appIcon";
 import type { DesktopComputerAutomationBridge } from "./computerAutomation";
 import type {
   UpstreamAcceptSuggestionsInput,
@@ -125,6 +138,8 @@ import type {
   PrHubPeekInput,
   PrHubStack,
   PrHubStackInput,
+  PrHubCompletionsInput,
+  PrHubCompletion,
   PrHubViewedFilesInput,
   PrHubSetViewedFileInput,
   ForgePrepareOperationInput,
@@ -136,6 +151,8 @@ import type {
   AttachmentUpload,
   AttachmentUploadsInput,
   AttachmentCloneToUploadInput,
+  AttachmentMaterializeUploadsResult,
+  AttachmentDiscardMaterializedInput,
 } from "./attachmentUpload";
 import type { ProjectId } from "./baseSchemas";
 import type {
@@ -166,6 +183,7 @@ import type {
   GitRunStackedActionResult,
   GitStatusInvalidatedPayload,
   GitStatusInput,
+  GitStatusProgressPayload,
   GitStatusResult,
 } from "./git";
 import type {
@@ -202,6 +220,9 @@ import type {
 import type {
   ProjectCheckedInConfig,
   ProjectGetCheckedInConfigInput,
+  ProjectListRepositoriesInput,
+  ProjectSetRepositoryInput,
+  ProjectRepository,
 } from "./checkedInProjectFile";
 import type { FilesystemBrowseInput, FilesystemBrowseResult } from "./filesystem";
 import type {
@@ -210,12 +231,14 @@ import type {
 } from "./providerInventory";
 import type {
   ServerConfig,
+  ServerDoctorReport,
   ServerHealth,
   ServerAddKeybindingInput,
   ServerHarnessValidationResult,
   ServerKeybindingMutationResult,
   ServerProviderUpdatedPayload,
   ServerCheckProviderUpdatesInput,
+  ServerRefreshProvidersInput,
   ServerRunProviderUpdateInput,
   ServerRunProviderUpdateResult,
   ServerRemoveKeybindingInput,
@@ -249,13 +272,47 @@ import type { ElicitationSubmitInput, ElicitationSubmitResult } from "./elicitat
 import type {
   McpApplyToLiveSessionsRequest,
   McpApplyToLiveSessionsResult,
-  McpCodexStatusResult,
   McpCommonConfigResult,
   McpEffectiveConfigResult,
   McpGetCommonConfigRequest,
   McpGetLoginStatusRequest,
+  McpGetHubStatusRequest,
+  McpGetHubStatusResult,
+  McpReconnectHubServerRequest,
+  McpGetHubAuthStatusRequest,
+  McpStartHubSignInRequest,
+  McpCompleteHubSignInRequest,
+  McpSignOutHubServerRequest,
+  McpReconnectHubServerResult,
+  McpGetHubAuthStatusResult,
+  McpStartHubSignInResult,
+  McpCompleteHubSignInResult,
+  McpSignOutHubServerResult,
+  McpListToolPinsRequest,
+  McpListToolPinsResult,
+  McpAcceptToolChangesRequest,
+  McpAcceptToolChangesResult,
+  McpListActivityRequest,
+  McpListActivityResult,
+  McpGetThreadServersRequest,
+  McpSetThreadServerEnabledRequest,
+  McpThreadServersResult,
+  McpListComposerPromptsRequest,
+  McpListComposerPromptsResult,
+  McpGetComposerPromptRequest,
+  McpGetComposerPromptResult,
+  McpCompleteComposerPromptRequest,
+  McpCompleteComposerPromptResult,
+  McpListComposerResourcesRequest,
+  McpListComposerResourcesResult,
+  McpReadComposerResourceRequest,
+  McpReadComposerResourceResult,
+  McpSearchCatalogRequest,
+  McpSearchCatalogResult,
+  McpGetRepositoryServersRequest,
+  McpSetRepositoryServerTrustRequest,
+  McpRepositoryServersResult,
   McpGetProviderStatusRequest,
-  McpGetCodexStatusRequest,
   McpGetEffectiveConfigRequest,
   McpGetProjectConfigRequest,
   McpGetServerStatusesRequest,
@@ -270,16 +327,12 @@ import type {
   McpReconnectServerRequest,
   McpReconnectServerResult,
   McpLoginStatusResult,
-  McpOauthLoginStatusRequest,
-  McpOauthLoginStatusResult,
   McpProviderStatusResult,
   McpProjectConfigResult,
-  McpReloadProjectRequest,
   McpReplaceCommonConfigRequest,
   McpReplaceProjectConfigRequest,
   McpServerStatusesResult,
   McpStartLoginRequest,
-  McpStartOauthLoginRequest,
   McpStatusUpdatedPayload,
 } from "./mcp";
 import type {
@@ -355,6 +408,9 @@ import type {
   NextTurnQueueClearInput,
   NextTurnQueueDuplicateInput,
   NextTurnQueueListInput,
+  NextTurnQueueDiagnostics,
+  NextTurnQueueHoldPlacement,
+  NextTurnQueueSetSendConditionInput,
   NextTurnQueueMutationResult,
   NextTurnQueuePromoteInput,
   NextTurnQueueSteerInput,
@@ -367,6 +423,8 @@ import type {
   NextTurnQueueRetryInput,
   NextTurnQueueSetPausedInput,
   NextTurnQueueScheduleUsageLimitResumeInput,
+  NextTurnQueueResendAuthFailedTurnInput,
+  NextTurnQueueResendAuthFailedTurnResult,
   NextTurnQueueCancelUsageLimitResumeInput,
   NextTurnQueueRefreshUsageLimitResumeInput,
   NextTurnQueueSnapshot,
@@ -417,6 +475,7 @@ import type {
   PrHubDetailResult,
   PrHubFilesInput,
   PrHubFilesPage,
+  PrHubChangeBreakdownResult,
   PrHubThreadsInput,
   PrHubReplyInput,
   PrHubRecoverReplyInput,
@@ -494,6 +553,7 @@ import type {
   OrchestrationGetStartupSnapshotInput,
   OrchestrationGetStartupSnapshotResult,
   OrchestrationGetLatestSequenceResult,
+  OrchestrationGetLatestSequenceInput,
   OrchestrationGetThreadCommandExecutionInput,
   OrchestrationGetThreadCommandExecutionResult,
   OrchestrationGetThreadCommandExecutionsInput,
@@ -515,6 +575,7 @@ import type {
   OrchestrationThreadHistoryPage,
   OrchestrationThreadTailDetails,
   OrchestrationGetTurnDiffInput,
+  OrchestrationRetryCheckpointCaptureInput,
   OrchestrationGetTurnDiffResult,
   OrchestrationEvent,
   OrchestrationReadModel,
@@ -596,6 +657,7 @@ export interface DesktopPreviewTabState {
 }
 
 export interface DesktopBrowserProfile {
+  agentsAllowed?: boolean;
   selected?: boolean;
   id: string;
   name: string;
@@ -802,6 +864,8 @@ export interface DesktopNotificationShowInput {
   /** A later notification with the same tag replaces the earlier one. */
   readonly tag?: string;
   readonly silent?: boolean;
+  /** Keep Windows notifications actionable until the user handles them. */
+  readonly requireInteraction?: boolean;
   /** A PNG data URL. Shown on Windows and Linux; macOS always shows the app icon. */
   readonly icon?: string;
   readonly target: DesktopNotificationTarget;
@@ -827,6 +891,7 @@ export interface DesktopNotificationsBridge {
 }
 
 export interface DesktopBridge {
+  getProcessMetrics?: () => Promise<import("./resources").DesktopProcessMetrics>;
   takeAppActivations?: () => Promise<
     readonly import("./desktopAppActivation").DesktopAppActivationRequest[]
   >;
@@ -834,7 +899,14 @@ export interface DesktopBridge {
   completeAppActivation?: (id: string, error?: string) => Promise<void>;
   readonly keepAwake?: DesktopKeepAwakeBridge;
   readonly notifications?: DesktopNotificationsBridge;
+  readonly appIcon?: DesktopAppIconBridge;
   htmlPreview?: (input: HtmlPreviewRequest) => Promise<HtmlPreviewResult>;
+  openActiveHtmlFilePreview?: (grant: {
+    url: string;
+    proof: string;
+    projectId?: string;
+  }) => Promise<void>;
+  closeActiveHtmlFilePreviewForProject?: (projectId: string) => Promise<void>;
   /** Consent for terminals and agents opening login URLs; requests arrive only on macOS. */
   browserOpen?: DesktopBrowserOpenBridge;
   cliCommand?: {
@@ -875,7 +947,8 @@ export interface DesktopBridge {
     fileAction?: { editorTarget: string },
   ) => Promise<T | null>;
   readClipboardText?: (source: "clipboard" | "selection") => Promise<string>;
-  copyImage?: (pngBytes: Uint8Array) => Promise<void>;
+  copyImage?: (pngBytes: Uint8Array, snapshot?: { html: string; text: string }) => Promise<void>;
+  startFileDrag?: (path: string | (() => Promise<string>)) => Promise<boolean>;
   downloadImage?: (bytes: Uint8Array, filename: string) => Promise<DesktopImageDownloadResult>;
   openExternal: (url: string) => Promise<boolean>;
   /** User-initiated local file actions run in main, outside the backend GUI sandbox. */
@@ -911,6 +984,7 @@ export interface DesktopPreviewBridge {
     list: () => Promise<DesktopBrowserProfile[]>;
     create: (name: string, persistent: boolean) => Promise<DesktopBrowserProfile>;
     select: (id: string) => Promise<void>;
+    setAgentsAllowed?: (id: string, allowed: boolean) => Promise<void>;
     delete: (id: string) => Promise<void>;
   };
   browserImport?: {
@@ -941,11 +1015,11 @@ export interface DesktopPreviewBridge {
   cancelPickElement: (tabId: string) => Promise<void>;
   setViewport: (tabId: string, viewport: PreviewViewportSize | null) => Promise<boolean>;
   setColorScheme: (tabId: string, colorScheme: DesktopPreviewColorScheme) => Promise<boolean>;
-  captureScreenshot: (tabId: string) => Promise<PreviewArtifact>;
+  captureScreenshot: (tabId: string, agent?: boolean) => Promise<PreviewArtifact>;
   /** Screenshot and recording retention in days; null restores the default. */
   setArtifactRetention?: (days: number | null) => Promise<void>;
   recording?: {
-    start: (tabId: string) => Promise<DesktopPreviewRecordingStartResult>;
+    start: (tabId: string, agent?: boolean) => Promise<DesktopPreviewRecordingStartResult>;
     appendChunk: (recordingId: string, chunk: ArrayBuffer) => Promise<void>;
     stop: (recordingId: string) => Promise<PreviewArtifact>;
     discard: (recordingId: string) => Promise<void>;
@@ -977,6 +1051,8 @@ export interface DesktopPreviewBridge {
 }
 
 import type * as Scheduled from "./scheduledTasks";
+
+type EnvironmentPathInput<Input> = Input & { readonly environmentId: string };
 
 export interface NativeApi {
   scheduledTasks: {
@@ -1024,6 +1100,8 @@ export interface NativeApi {
     callTool: (input: McpAppCallToolInput) => Promise<McpAppToolResult>;
     readResource: (input: McpAppReadResourceInput) => Promise<unknown>;
     updateModelContext: (input: McpAppUpdateModelContextInput) => Promise<void>;
+    ensureSession: (input: McpAppEnsureSessionInput) => Promise<void>;
+    approveToolCall: (input: McpAppApproveToolCallInput) => Promise<McpAppToolCallApproval>;
   };
   threadSettlement: {
     settleProjectIdle: (input: { projectId: ProjectId }) => Promise<{ settled: number }>;
@@ -1037,6 +1115,8 @@ export interface NativeApi {
   htmlRender: {
     setHost: (input: { available: boolean }) => Promise<void>;
     respond: (input: HtmlPreviewResponse) => Promise<void>;
+    /** What an interactive page tells the agent; absent content clears it. */
+    updateModelContext: (input: HtmlRenderUpdateModelContextInput) => Promise<void>;
     onRequest: (callback: (input: HtmlPreviewHostRequest) => void) => () => void;
   };
   chrome?: {
@@ -1075,9 +1155,19 @@ export interface NativeApi {
   };
 
   attachments: {
-    getUploads: (input: AttachmentUploadsInput) => Promise<Array<AttachmentUpload | null>>;
+    getUploads: (
+      input: AttachmentUploadsInput & { environmentId?: string },
+    ) => Promise<Array<AttachmentUpload | null>>;
     releaseUploads: (input: AttachmentUploadsInput) => Promise<{}>;
-    cloneToUpload: (input: AttachmentCloneToUploadInput) => Promise<AttachmentUpload>;
+    cloneToUpload: (
+      input: AttachmentCloneToUploadInput & { environmentId?: string },
+    ) => Promise<AttachmentUpload>;
+    /** Copies draft uploads to durable server storage and returns their absolute paths. */
+    materializeUploads: (
+      input: AttachmentUploadsInput,
+    ) => Promise<AttachmentMaterializeUploadsResult>;
+    /** Deletes materialized copies that nothing references any more. */
+    discardMaterialized: (input: AttachmentDiscardMaterializedInput) => Promise<{}>;
   };
   profiles?: {
     githubLoginStart: () => Promise<import("./profile").GithubLoginStatus>;
@@ -1097,17 +1187,25 @@ export interface NativeApi {
     create: (input: ProfileCreateInput) => Promise<ProfileSummary>;
     update: (input: ProfileUpdateInput) => Promise<ProfileSummary>;
     remove: (input: { profileId: ProfileId }) => Promise<void>;
+    /** Another profile's transferable server settings, for "Copy from profile". */
+    readSettingsTransfer: (input: {
+      profileId: ProfileId;
+    }) => Promise<import("./settingsTransfer").ProfileSettingsTransfer>;
+    // A remote `environmentId` runs the account command on that host.
     loginStart: (input: {
       instanceId: import("./providerInstance").ProviderInstanceId;
       method?: "browser" | "device-code" | "install";
-    }) => Promise<{ handle: string }>;
-    input: (input: { handle: string; data: string }) => Promise<void>;
-    cancel: (input: { handle: string }) => Promise<void>;
+      environmentId?: string;
+    }) => Promise<{ handle: string; callbackPort?: number }>;
+    input: (input: { handle: string; data: string; environmentId?: string }) => Promise<void>;
+    cancel: (input: { handle: string; environmentId?: string }) => Promise<void>;
     logout: (input: {
       instanceId: import("./providerInstance").ProviderInstanceId;
+      environmentId?: string;
     }) => Promise<{ handle: string }>;
     accountStatus: (input: {
       instanceId: import("./providerInstance").ProviderInstanceId;
+      environmentId?: string;
     }) => Promise<unknown>;
   };
   dialogs: {
@@ -1122,7 +1220,7 @@ export interface NativeApi {
     clear: (input: TerminalClearInput) => Promise<void>;
     restart: (input: TerminalRestartInput) => Promise<TerminalSessionSnapshot>;
     close: (input: TerminalCloseInput) => Promise<void>;
-    onEvent: (callback: (event: TerminalEvent) => void) => () => void;
+    onEvent: (callback: (event: TerminalEvent) => void, environmentId?: string) => () => void;
   };
   preview: {
     open: (input: PreviewOpenInput) => Promise<PreviewSessionSnapshot>;
@@ -1132,7 +1230,11 @@ export interface NativeApi {
     refresh: (input: PreviewRefreshInput) => Promise<void>;
     close: (input: PreviewCloseInput) => Promise<void>;
     list: (input: PreviewListInput) => Promise<PreviewListResult>;
-    listLocalServers: (input?: PreviewListLocalServersInput) => Promise<DiscoveredLocalServerList>;
+    /** With a remote `environmentId`, lists servers that host's F5 terminals started. */
+    listLocalServers: (
+      input?: PreviewListLocalServersInput,
+      environmentId?: string,
+    ) => Promise<DiscoveredLocalServerList>;
     automation: {
       respond: (response: PreviewAutomationResponse) => Promise<void>;
       reportOwner: (owner: PreviewAutomationOwner) => Promise<PreviewAutomationRegistration>;
@@ -1154,7 +1256,13 @@ export interface NativeApi {
     onLocalServersUpdated: (callback: (event: DiscoveredLocalServerList) => void) => () => void;
   };
   projects: {
+    scanAgentSessions: () => Promise<AgentSessionScanResult>;
+    importAgentSessions: (input: AgentSessionImportInput) => Promise<AgentSessionImportResult>;
     getCheckedInConfig: (input: ProjectGetCheckedInConfigInput) => Promise<ProjectCheckedInConfig>;
+    listRepositories: (
+      input: ProjectListRepositoriesInput,
+    ) => Promise<ReadonlyArray<ProjectRepository>>;
+    setRepository: (input: ProjectSetRepositoryInput) => Promise<void>;
     authorizeEntry: (input: ProjectAuthorizeEntryInput) => Promise<ProjectAuthorizeEntryResult>;
     clone: (input: ProjectCloneInput) => Promise<ProjectCloneJob>;
     cloneList: () => Promise<ReadonlyArray<ProjectCloneJob>>;
@@ -1164,25 +1272,37 @@ export interface NativeApi {
       input: ProjectFindByRepositoryInput,
     ) => Promise<ProjectFindByRepositoryResult>;
     cloneCancel: (input: ProjectCloneCancelInput) => Promise<void>;
-    listDirectory: (input: ProjectListDirectoryInput) => Promise<ProjectListEntriesResult>;
-    listEntries: (input: ProjectListEntriesInput) => Promise<ProjectListEntriesResult>;
-    searchEntries: (input: ProjectSearchEntriesInput) => Promise<ProjectSearchEntriesResult>;
+    listDirectory: (
+      input: EnvironmentPathInput<ProjectListDirectoryInput>,
+    ) => Promise<ProjectListEntriesResult>;
+    listEntries: (
+      input: EnvironmentPathInput<ProjectListEntriesInput>,
+    ) => Promise<ProjectListEntriesResult>;
+    searchEntries: (
+      input: EnvironmentPathInput<ProjectSearchEntriesInput>,
+    ) => Promise<ProjectSearchEntriesResult>;
     searchContents: (input: ProjectSearchContentsInput) => Promise<ProjectSearchContentsResult>;
     cancelContentSearch: (
       input: ProjectCancelContentSearchInput,
     ) => Promise<ProjectCancelContentSearchResult>;
-    writeFile: (input: ProjectWriteFileInput) => Promise<ProjectWriteFileResult>;
-    openHtmlPreview: (input: ProjectOpenHtmlPreviewInput) => Promise<{ url: string }>;
+    writeFile: (
+      input: EnvironmentPathInput<ProjectWriteFileInput>,
+    ) => Promise<ProjectWriteFileResult>;
+    openHtmlPreview: (
+      input: ProjectOpenHtmlPreviewInput,
+    ) => Promise<{ url: string; proof: string; projectId?: string }>;
     issueAssetUrl: (input: ProjectIssueAssetUrlInput) => Promise<ProjectIssueAssetUrlResult>;
-    readFile: (input: ProjectReadFileInput) => Promise<ProjectReadFileResult>;
+    readFile: (input: EnvironmentPathInput<ProjectReadFileInput>) => Promise<ProjectReadFileResult>;
     /** Replaces this client's watched files and directories for `cwd`. */
-    setWatchedPaths: (input: ProjectSetWatchedPathsInput) => Promise<ProjectSetWatchedPathsResult>;
+    setWatchedPaths: (
+      input: ProjectSetWatchedPathsInput & { environmentId?: string },
+    ) => Promise<ProjectSetWatchedPathsResult>;
     onWatchedPathsChanged: (
       callback: (payload: ProjectWatchedPathsChangedPayload) => void,
     ) => () => void;
   };
   filesystem: {
-    browse: (input: FilesystemBrowseInput) => Promise<FilesystemBrowseResult>;
+    browse: (input: EnvironmentPathInput<FilesystemBrowseInput>) => Promise<FilesystemBrowseResult>;
   };
   shell: {
     openInEditor: (cwd: string, editor: EditorId, authorization?: string) => Promise<void>;
@@ -1191,13 +1311,15 @@ export interface NativeApi {
   };
   git: {
     // Existing branch/worktree API
-    listBranches: (input: GitListBranchesInput) => Promise<GitListBranchesResult>;
+    listBranches: (
+      input: EnvironmentPathInput<GitListBranchesInput>,
+    ) => Promise<GitListBranchesResult>;
     createWorktree: (input: GitCreateWorktreeInput) => Promise<GitCreateWorktreeResult>;
     prepareWorktree: (input: GitPrepareWorktreeInput) => Promise<GitCreateWorktreeResult>;
     removeWorktree: (input: GitRemoveWorktreeInput) => Promise<void>;
     createBranch: (input: GitCreateBranchInput) => Promise<void>;
-    checkout: (input: GitCheckoutInput) => Promise<void>;
-    init: (input: GitInitInput) => Promise<void>;
+    checkout: (input: EnvironmentPathInput<GitCheckoutInput>) => Promise<void>;
+    init: (input: EnvironmentPathInput<GitInitInput>) => Promise<void>;
     resolvePullRequest: (
       input: GitPullRequestRefInput,
       context?: NativeRequestContext,
@@ -1206,11 +1328,23 @@ export interface NativeApi {
       input: GitPreparePullRequestThreadInput,
     ) => Promise<GitPreparePullRequestThreadResult>;
     // Stacked action API
-    pull: (input: GitPullInput) => Promise<GitPullResult>;
-    status: (input: GitStatusInput, context?: NativeRequestContext) => Promise<GitStatusResult>;
-    runStackedAction: (input: GitRunStackedActionInput) => Promise<GitRunStackedActionResult>;
-    onActionProgress: (callback: (event: GitActionProgressEvent) => void) => () => void;
-    onStatusInvalidated: (callback: (event: GitStatusInvalidatedPayload) => void) => () => void;
+    pull: (input: EnvironmentPathInput<GitPullInput>) => Promise<GitPullResult>;
+    status: (
+      input: EnvironmentPathInput<GitStatusInput>,
+      context?: NativeRequestContext,
+    ) => Promise<GitStatusResult>;
+    runStackedAction: (
+      input: EnvironmentPathInput<GitRunStackedActionInput>,
+    ) => Promise<GitRunStackedActionResult>;
+    onActionProgress: (
+      callback: (event: GitActionProgressEvent) => void,
+      environmentId?: string,
+    ) => () => void;
+    onStatusProgress?: (callback: (event: GitStatusProgressPayload) => void) => () => void;
+    onStatusInvalidated: (
+      callback: (event: GitStatusInvalidatedPayload) => void,
+      environmentId?: string,
+    ) => () => void;
   };
   review: {
     previewDiff: (
@@ -1238,14 +1372,23 @@ export interface NativeApi {
       status: "validated" | "repaired";
     }>;
     undoClaudeTranscriptRepair: (input: { threadId: ThreadId; backupId: string }) => Promise<void>;
-    getConfig: () => Promise<ServerConfig>;
+    /** With a remote `environmentId`, that host's configuration (providers, versions). */
+    getConfig: (environmentId?: string) => Promise<ServerConfig>;
     /** Slow routes, slow SQL statements and event-loop delay since the server started. */
     getHealth: () => Promise<ServerHealth>;
+    getResourceUsage?: (
+      input: ResourceUsageInput,
+      context?: NativeRequestContext,
+    ) => Promise<ResourceUsage>;
+    captureCpuProfile?: (input: CaptureCpuProfileInput) => Promise<CpuProfileArtifact>;
+    listProfileArtifacts?: () => Promise<ReadonlyArray<CpuProfileArtifact>>;
+    /** Point-in-time redacted diagnostic report across environment, database, providers, and storage. */
+    getDoctorReport: () => Promise<ServerDoctorReport>;
     updateSettings: (input: ServerSettingsPatch) => Promise<ServerSettings>;
     getProjectSettings: (input: { projectId: ProjectId }) => Promise<ProjectSettingsResult>;
     migrateClientSetting: (input: MigrateClientSettingInput) => Promise<MigrateClientSettingResult>;
     refreshProviders: (
-      input?: ServerCheckProviderUpdatesInput,
+      input?: ServerRefreshProvidersInput,
     ) => Promise<ServerProviderUpdatedPayload>;
     checkProviderUpdates: (
       input?: ServerCheckProviderUpdatesInput,
@@ -1259,9 +1402,15 @@ export interface NativeApi {
     getProviderInventory: (
       input: ServerGetProviderInventoryInput,
     ) => Promise<ProviderInstanceInventory>;
+    codexConfiguration?: (
+      input: import("./codexConfiguration").ServerCodexConfigurationInput,
+    ) => Promise<import("./codexConfiguration").CodexConfigurationResult>;
     saveProviderFeedback?: (
       input: import("./providerInventory").ServerSaveProviderFeedbackInput,
     ) => Promise<{ path: string }>;
+    trustProviderHooks?: (
+      input: import("./providerInventory").ServerTrustProviderHooksInput,
+    ) => Promise<import("./providerInventory").ServerTrustProviderHooksResult>;
     upsertKeybinding: (input: ServerUpsertKeybindingInput) => Promise<ServerUpsertKeybindingResult>;
     addKeybinding: (input: ServerAddKeybindingInput) => Promise<ServerKeybindingMutationResult>;
     updateKeybinding: (
@@ -1299,16 +1448,60 @@ export interface NativeApi {
     reconnectServer: (input: McpReconnectServerRequest) => Promise<McpReconnectServerResult>;
     startLogin: (input: McpStartLoginRequest) => Promise<McpLoginStatusResult>;
     getLoginStatus: (input: McpGetLoginStatusRequest) => Promise<McpLoginStatusResult>;
-    getCodexStatus: (
-      input: McpGetCodexStatusRequest,
-      context?: NativeRequestContext,
-    ) => Promise<McpCodexStatusResult>;
-    reloadProject: (input: McpReloadProjectRequest) => Promise<McpCodexStatusResult>;
     applyToLiveSessions: (
       input: McpApplyToLiveSessionsRequest,
     ) => Promise<McpApplyToLiveSessionsResult>;
-    startOAuthLogin: (input: McpStartOauthLoginRequest) => Promise<McpOauthLoginStatusResult>;
-    getOAuthStatus: (input: McpOauthLoginStatusRequest) => Promise<McpOauthLoginStatusResult>;
+    getHubStatus: (
+      input: McpGetHubStatusRequest,
+      context?: NativeRequestContext,
+    ) => Promise<McpGetHubStatusResult>;
+    reconnectHubServer: (
+      input: McpReconnectHubServerRequest,
+    ) => Promise<McpReconnectHubServerResult>;
+    getHubAuthStatus: (
+      input: McpGetHubAuthStatusRequest,
+      context?: NativeRequestContext,
+    ) => Promise<McpGetHubAuthStatusResult>;
+    startHubSignIn: (input: McpStartHubSignInRequest) => Promise<McpStartHubSignInResult>;
+    completeHubSignIn: (input: McpCompleteHubSignInRequest) => Promise<McpCompleteHubSignInResult>;
+    signOutHubServer: (input: McpSignOutHubServerRequest) => Promise<McpSignOutHubServerResult>;
+    listToolPins: (input: McpListToolPinsRequest) => Promise<McpListToolPinsResult>;
+    acceptToolChanges: (input: McpAcceptToolChangesRequest) => Promise<McpAcceptToolChangesResult>;
+    listActivity: (
+      input: McpListActivityRequest,
+      context?: NativeRequestContext,
+    ) => Promise<McpListActivityResult>;
+    getThreadServers: (input: McpGetThreadServersRequest) => Promise<McpThreadServersResult>;
+    setThreadServerEnabled: (
+      input: McpSetThreadServerEnabledRequest,
+    ) => Promise<McpThreadServersResult>;
+    listComposerPrompts: (
+      input: McpListComposerPromptsRequest,
+      context?: NativeRequestContext,
+    ) => Promise<McpListComposerPromptsResult>;
+    getComposerPrompt: (input: McpGetComposerPromptRequest) => Promise<McpGetComposerPromptResult>;
+    completeComposerPrompt: (
+      input: McpCompleteComposerPromptRequest,
+      context?: NativeRequestContext,
+    ) => Promise<McpCompleteComposerPromptResult>;
+    listComposerResources: (
+      input: McpListComposerResourcesRequest,
+      context?: NativeRequestContext,
+    ) => Promise<McpListComposerResourcesResult>;
+    readComposerResource: (
+      input: McpReadComposerResourceRequest,
+    ) => Promise<McpReadComposerResourceResult>;
+    searchCatalog: (
+      input: McpSearchCatalogRequest,
+      context?: NativeRequestContext,
+    ) => Promise<McpSearchCatalogResult>;
+    getRepositoryServers: (
+      input: McpGetRepositoryServersRequest,
+      context?: NativeRequestContext,
+    ) => Promise<McpRepositoryServersResult>;
+    setRepositoryServerTrust: (
+      input: McpSetRepositoryServerTrustRequest,
+    ) => Promise<McpRepositoryServersResult>;
     onStatusUpdated: (callback: (payload: McpStatusUpdatedPayload) => void) => () => void;
   };
   storage: {
@@ -1339,18 +1532,25 @@ export interface NativeApi {
   };
   nextTurnQueue: {
     list: (input: NextTurnQueueListInput) => Promise<NextTurnQueueSnapshot>;
+    diagnostics: (input: NextTurnQueueListInput) => Promise<NextTurnQueueDiagnostics>;
+    setSendCondition: (input: NextTurnQueueSetSendConditionInput) => Promise<NextTurnQueueSnapshot>;
     submit: (input: NextTurnQueueSubmitInput) => Promise<TurnSubmissionResult>;
     summary: (context?: NativeRequestContext) => Promise<NextTurnQueueSummary>;
     update: (input: NextTurnQueueUpdateInput) => Promise<NextTurnQueueSnapshot>;
     cancel: (input: NextTurnQueueCancelInput) => Promise<NextTurnQueueMutationResult>;
     reorder: (input: NextTurnQueueReorderInput) => Promise<NextTurnQueueSnapshot>;
     retry: (input: NextTurnQueueRetryInput) => Promise<NextTurnQueueSnapshot>;
-    promote: (input: NextTurnQueuePromoteInput) => Promise<NextTurnQueueSnapshot>;
+    promote: (
+      input: NextTurnQueuePromoteInput & { environmentId?: string },
+    ) => Promise<NextTurnQueueSnapshot>;
     steer: (input: NextTurnQueueSteerInput) => Promise<NextTurnQueueSnapshot>;
     setPaused: (input: NextTurnQueueSetPausedInput) => Promise<NextTurnQueueSnapshot>;
     scheduleUsageLimitResume: (
       input: NextTurnQueueScheduleUsageLimitResumeInput,
     ) => Promise<NextTurnQueueSnapshot>;
+    resendAuthFailedTurn: (
+      input: NextTurnQueueResendAuthFailedTurnInput,
+    ) => Promise<NextTurnQueueResendAuthFailedTurnResult>;
     cancelUsageLimitResume: (input: NextTurnQueueCancelUsageLimitResumeInput) => Promise<{
       readonly kind: "cancelled" | "already_sending";
       readonly snapshot: NextTurnQueueSnapshot;
@@ -1366,6 +1566,7 @@ export interface NativeApi {
     retryDelivery: (input: NextTurnQueueRetryDeliveryInput) => Promise<NextTurnQueueSnapshot>;
     discardDelivery: (input: NextTurnQueueDiscardDeliveryInput) => Promise<NextTurnQueueSnapshot>;
     onUpdated: (callback: (payload: NextTurnQueueSnapshot) => void) => () => void;
+    onHoldPlaced: (callback: (payload: NextTurnQueueHoldPlacement) => void) => () => void;
     onSummaryUpdated: (callback: (payload: NextTurnQueueSummary) => void) => () => void;
   };
   worktrees: {
@@ -1378,12 +1579,6 @@ export interface NativeApi {
     getTransition: (
       input: WorktreesGetTransitionInput,
     ) => Promise<WorkspaceTransitionSnapshot | null>;
-    previewTransitionRecovery: (
-      input: WorktreesPreviewTransitionRecoveryInput,
-    ) => Promise<WorkspaceTransitionRecoveryPreview>;
-    resolveTransition: (
-      input: WorktreesResolveTransitionInput,
-    ) => Promise<WorkspaceTransitionSnapshot>;
 
     inspect: (input: WorktreesInspectInput) => Promise<WorktreesInspectResult>;
     remove: (input: WorktreesRemoveInput) => Promise<WorktreesRemoveResult>;
@@ -1400,7 +1595,12 @@ export interface NativeApi {
     cancel: (input: WorktreeSetupActionInput) => Promise<WorktreeSetupActionResult>;
     retry: (input: WorktreeSetupActionInput) => Promise<WorktreeSetupActionResult>;
     workLocally: (input: WorktreeSetupActionInput) => Promise<WorktreeSetupActionResult>;
-    onUpdated: (callback: (payload: WorktreeSetupUpdatedPayload) => void) => () => void;
+    /** Runs the setup script again after it failed or a restart cut it off. */
+    rerunScript: (input: WorktreeSetupActionInput) => Promise<WorktreeSetupActionResult>;
+    onUpdated: (
+      callback: (payload: WorktreeSetupUpdatedPayload) => void,
+      environmentId?: string,
+    ) => () => void;
   };
   globalSearch: {
     query: (input: GlobalSearchQueryInput) => Promise<GlobalSearchQueryResult>;
@@ -1537,6 +1737,7 @@ export interface NativeApi {
     recoverOperation: (input: ForgeOperationInput) => Promise<ForgeOperation>;
     cancelOperation: (input: ForgeOperationInput) => Promise<ForgeOperation>;
     listReviewerCandidates: (input: PrHubStackInput) => Promise<unknown>;
+    completions: (input: PrHubCompletionsInput) => Promise<ReadonlyArray<PrHubCompletion>>;
     getChecks: (input: PrHubChecksInput) => Promise<PrHubChecksResult>;
     getCheckLog: (input: PrHubCheckLogInput) => Promise<PrHubCheckLog>;
 
@@ -1571,6 +1772,7 @@ export interface NativeApi {
     getTimeline: (input: PrHubTimelineInput) => Promise<PrHubTimelinePage>;
     getUnresolvedThreads: (input: PrHubDetailInput) => Promise<PrHubUnresolvedThreadsResult>;
     getFiles: (input: PrHubFilesInput) => Promise<PrHubFilesPage>;
+    getChangeBreakdown: (input: PrHubDetailInput) => Promise<PrHubChangeBreakdownResult | null>;
     replyReviewThread: (input: PrHubReplyInput) => Promise<PrHubReplyOperation>;
     getReplyOperation: (input: PrHubThreadsInput) => Promise<PrHubReplyOperation | null>;
     recoverReply: (input: PrHubRecoverReplyInput) => Promise<PrHubReplyOperation>;
@@ -1601,7 +1803,9 @@ export interface NativeApi {
   };
   orchestration: {
     searchThread: (input: ThreadSearchInput) => Promise<ThreadSearchResult>;
-    getLatestSequence: () => Promise<OrchestrationGetLatestSequenceResult>;
+    getLatestSequence: (
+      input?: OrchestrationGetLatestSequenceInput,
+    ) => Promise<OrchestrationGetLatestSequenceResult>;
     getSnapshot: () => Promise<OrchestrationReadModel>;
     getStartupSnapshot: (
       input?: OrchestrationGetStartupSnapshotInput,
@@ -1629,6 +1833,7 @@ export interface NativeApi {
     ) => Promise<OrchestrationGetThreadDetailsResult>;
     dispatchCommand: (command: ClientOrchestrationCommand) => Promise<{ sequence: number }>;
     getTurnDiff: (input: OrchestrationGetTurnDiffInput) => Promise<OrchestrationGetTurnDiffResult>;
+    retryCheckpointCapture: (input: OrchestrationRetryCheckpointCaptureInput) => Promise<void>;
     getFullThreadDiff: (
       input: OrchestrationGetFullThreadDiffInput,
     ) => Promise<OrchestrationGetFullThreadDiffResult>;

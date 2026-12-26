@@ -1,4 +1,5 @@
 import { ThreadSettlementSettings } from "../ThreadSettlementSettings";
+import { BRANCH_PREFIX_HELP } from "../branchPrefixHelp";
 import {
   DEFAULT_GIT_TEXT_GENERATION_MODEL,
   DEFAULT_SERVER_SETTINGS,
@@ -7,25 +8,32 @@ import {
   type ServerSettingsPatch,
 } from "@t3tools/contracts";
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
+import { SHIP_POLICY_MODES, type ShipPolicyMode } from "@t3tools/contracts";
+import { SHIP_POLICY_MODE_LABELS } from "@t3tools/shared/shipPolicy";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Equal } from "effect";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
-import {
-  GIT_STATUS_AUTO_REFRESH_INTERVAL_SECONDS_DEFAULT,
-  GIT_STATUS_AUTO_REFRESH_INTERVAL_SECONDS_ENABLED_MIN,
-  GIT_STATUS_AUTO_REFRESH_INTERVAL_SECONDS_MAX,
-  buildAppSettingsPatch,
-} from "../../../appSettings";
+import { buildAppSettingsPatch, getAppModelOptions } from "../../../appSettings";
 import { useSettings, useUpdateSettings } from "../../../hooks/useSettings";
-import { serverConfigQueryOptions, serverQueryKeys } from "../../../lib/serverReactQuery";
+import { DEFAULT_UNIFIED_WEB_SETTINGS, pickSettings } from "../../../hooks/settingsSelection";
+import {
+  selectServerConfigSettings,
+  serverConfigQueryOptions,
+  serverQueryKeys,
+} from "../../../lib/serverReactQuery";
 import { ensureNativeApi } from "../../../nativeApi";
-import { useSettingsRouteContext } from "../SettingsRouteContext";
-import { SettingsCard, SettingsRow } from "../SettingsCard";
+import {
+  SettingsAdvancedGate,
+  SettingsCard,
+  SettingsRow,
+  useSettingHiddenAsAdvanced,
+} from "../SettingsCard";
 import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
 import { IntervalSecondsField } from "../IntervalSecondsField";
+import { formatRefreshInterval, RefreshIntervalSelect } from "../RefreshIntervalSelect";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
 import { Switch } from "../../ui/switch";
 import { Textarea } from "../../ui/textarea";
@@ -35,14 +43,11 @@ import { WorktreeDisposablePathsEditor } from "../WorktreeDisposablePathsEditor"
 
 export { GIT_SETTINGS_DESCRIPTORS } from "./GitSettings.descriptors";
 
-const PR_HUB_POLL_INTERVAL_SECONDS_DEFAULT = 180;
-const PR_HUB_POLL_INTERVAL_SECONDS_ENABLED_MIN = 60;
-const PR_HUB_POLL_INTERVAL_SECONDS_MAX = 3600;
+/** Background refresh choices, in seconds; each select also offers "Off". */
+const GIT_STATUS_REFRESH_PRESETS = [15, 30, 60, 120, 300, 600] as const;
+const PR_HUB_REFRESH_PRESETS = [60, 120, 180, 300, 600, 1800] as const;
 
-const GIT_REFRESH_KEYS = [
-  "enableGitStatusAutoRefresh",
-  "gitStatusAutoRefreshIntervalSeconds",
-] as const;
+const GIT_REFRESH_KEYS = ["gitStatusAutoRefreshIntervalSeconds"] as const;
 const GIT_TEXT_KEYS = ["textGenerationModel"] as const;
 
 const WORKTREE_SUBMODULES_LABELS = {
@@ -68,6 +73,19 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+const selectGitPageSettings = pickSettings([
+  "gitStatusAutoRefreshIntervalSeconds",
+  "prHubStalledAfterHours",
+  "worktreeDisposablePaths",
+  "worktreeSubmodules",
+]);
+
+const selectWritingSettings = pickSettings([
+  "customCodexModels",
+  "sourceControlWriting",
+  "textGenerationModel",
+]);
+
 export function GitSettings() {
   return (
     <>
@@ -82,13 +100,17 @@ export function GitSettings() {
 }
 
 function WorktreeSettings() {
-  const { settings, defaults, updateSettings } = useSettingsRouteContext();
+  const settings = useSettings(selectGitPageSettings);
+  const { updateSettings } = useUpdateSettings();
+  const defaults = DEFAULT_UNIFIED_WEB_SETTINGS;
+  // The card's restore resets the submodules row, so it hides with that row.
+  const submodulesHidden = useSettingHiddenAsAdvanced("git.submodules");
   return (
     <SettingsCard
       title="Worktrees"
       description="How F5 creates and removes git worktrees for threads."
       actions={
-        settings.worktreeSubmodules !== defaults.worktreeSubmodules ? (
+        !submodulesHidden && settings.worktreeSubmodules !== defaults.worktreeSubmodules ? (
           <Button
             size="xs"
             variant="outline"
@@ -110,6 +132,7 @@ function WorktreeSettings() {
         }
       />
       <SettingsRow
+        settingId="git.submodules"
         title="Worktree submodules"
         description="Which git submodules a new worktree checks out."
         control={
@@ -141,7 +164,7 @@ function WorktreeSettings() {
             size="xs"
             variant="outline"
             render={
-              <Link to="/settings" search={{ category: "storage", item: "storage.automation" }} />
+              <Link to="/settings" search={{ category: "data", item: "storage.automation" }} />
             }
           >
             Open cleanup rules
@@ -151,6 +174,7 @@ function WorktreeSettings() {
       <SettingsRow
         title="Disposable worktree changes"
         searchTarget="git.worktree-disposable-paths"
+        keepMountedWhenHidden
         description="Uncommitted changes Storage cleanup may discard, such as regenerated files. Projects can override this list."
       >
         <WorktreeDisposablePathsEditor
@@ -163,17 +187,24 @@ function WorktreeSettings() {
 }
 
 function SyncSettings() {
-  const { settings, defaults, updateSettings } = useSettingsRouteContext();
+  const settings = useSettings(selectGitPageSettings);
+  const { updateSettings } = useUpdateSettings();
+  const defaults = DEFAULT_UNIFIED_WEB_SETTINGS;
   const autoPullDefaultBranch = useSettings((unified) => unified.autoPullDefaultBranch);
-  const { updateSettings: updateServerSettings } = useUpdateSettings();
-  const gitAutoRefreshEnabled = settings.enableGitStatusAutoRefresh;
+  const autoLinkShellCreatedMergeRequests = useSettings(
+    (unified) => unified.autoLinkShellCreatedMergeRequests,
+  );
+  const updateServerSettings = updateSettings;
+  const gitAutoRefreshEnabled = settings.gitStatusAutoRefreshIntervalSeconds > 0;
+  // The card's restore resets the refresh row, so it hides with that row.
+  const refreshHidden = useSettingHiddenAsAdvanced("git.status-refresh");
 
   return (
     <SettingsCard
       title="Sync"
       description="Background git status refreshes and default-branch pulls."
       actions={
-        settings.enableGitStatusAutoRefresh !== defaults.enableGitStatusAutoRefresh ||
+        !refreshHidden &&
         settings.gitStatusAutoRefreshIntervalSeconds !==
           defaults.gitStatusAutoRefreshIntervalSeconds ? (
           <Button
@@ -187,38 +218,24 @@ function SyncSettings() {
       }
     >
       <SettingsRow
+        settingId="git.status-refresh"
         title="Auto-refresh git status"
         description={
           gitAutoRefreshEnabled
-            ? `Keeps local git status refreshed every ${settings.gitStatusAutoRefreshIntervalSeconds} seconds.`
+            ? `Keeps local git status refreshed every ${formatRefreshInterval(settings.gitStatusAutoRefreshIntervalSeconds).toLowerCase()}.`
             : "Stops background refreshes and upstream fetches. Local git status still loads when opened and after explicit git actions."
         }
         control={
-          <div className="flex items-center gap-3">
-            <IntervalSecondsField
-              min={GIT_STATUS_AUTO_REFRESH_INTERVAL_SECONDS_ENABLED_MIN}
-              max={GIT_STATUS_AUTO_REFRESH_INTERVAL_SECONDS_MAX}
-              step={5}
-              value={settings.gitStatusAutoRefreshIntervalSeconds}
-              disabled={!gitAutoRefreshEnabled}
-              onCommit={(value) => updateSettings({ gitStatusAutoRefreshIntervalSeconds: value })}
-              label="Git auto-refresh interval in seconds"
-            />
-            <Switch
-              checked={gitAutoRefreshEnabled}
-              onCheckedChange={(checked) =>
-                updateSettings({
-                  gitStatusAutoRefreshIntervalSeconds: checked
-                    ? GIT_STATUS_AUTO_REFRESH_INTERVAL_SECONDS_DEFAULT
-                    : 0,
-                })
-              }
-              aria-label="Auto-refresh git status"
-            />
-          </div>
+          <RefreshIntervalSelect
+            value={settings.gitStatusAutoRefreshIntervalSeconds}
+            presets={GIT_STATUS_REFRESH_PRESETS}
+            onChange={(seconds) => updateSettings({ gitStatusAutoRefreshIntervalSeconds: seconds })}
+            label="Auto-refresh git status"
+          />
         }
       />
       <SettingsRow
+        settingId="git.auto-pull"
         title="Auto-pull default branches"
         description="Every 15 minutes, fast-forwards a project root that has its default branch checked out, a clean tree and no agent working in it. Never merges or rebases. Pulls appear in the Storage cleanup activity."
         control={
@@ -226,7 +243,10 @@ function SyncSettings() {
             aria-label="Auto-pull default branches"
             checked={autoPullDefaultBranch}
             onCheckedChange={(value) =>
-              void updateServerSettings({ autoPullDefaultBranch: value }).catch((error: unknown) =>
+              void updateServerSettings(
+                { autoPullDefaultBranch: value },
+                { reportErrors: false },
+              ).catch((error: unknown) =>
                 toastManager.add({
                   type: "error",
                   title: "Could not save auto-pull",
@@ -237,21 +257,48 @@ function SyncSettings() {
           />
         }
       />
+      <SettingsRow
+        settingId="git.shell-merge-requests"
+        title="Link shell-created GitLab merge requests"
+        description="Link a merge request to its thread when an agent creates it with glab. Off by default; existing GitHub PR linking is unchanged."
+        control={
+          <Switch
+            aria-label="Link shell-created GitLab merge requests"
+            checked={autoLinkShellCreatedMergeRequests}
+            onCheckedChange={(value) => {
+              void updateServerSettings(
+                { autoLinkShellCreatedMergeRequests: value },
+                { reportErrors: false },
+              ).catch((error: unknown) =>
+                toastManager.add({
+                  type: "error",
+                  title: "Could not save merge request linking",
+                  description: errorMessage(error),
+                }),
+              );
+            }}
+          />
+        }
+      />
     </SettingsCard>
   );
 }
 
 function WritingSettings() {
-  const {
-    settings,
-    defaults,
-    updateSettings,
-    gitTextGenerationModelOptions,
-    selectedGitTextGenerationModelLabel,
-  } = useSettingsRouteContext();
-  const unifiedSettings = useSettings();
-  const { updateSettings: updateUnifiedSettings } = useUpdateSettings();
-  const writingPreferences = unifiedSettings.sourceControlWriting;
+  const settings = useSettings(selectWritingSettings);
+  const { updateSettings } = useUpdateSettings();
+  const updateUnifiedSettings = updateSettings;
+  const defaults = DEFAULT_UNIFIED_WEB_SETTINGS;
+  const gitTextGenerationModelOptions = useMemo(
+    () => getAppModelOptions("codex", settings.customCodexModels, settings.textGenerationModel),
+    [settings.customCodexModels, settings.textGenerationModel],
+  );
+  const selectedGitTextGenerationModelLabel =
+    gitTextGenerationModelOptions.find(
+      (option) =>
+        option.slug === (settings.textGenerationModel ?? DEFAULT_GIT_TEXT_GENERATION_MODEL),
+    )?.name ?? settings.textGenerationModel;
+  const writingPreferences = settings.sourceControlWriting;
   const writingPreferencesRef = useRef(writingPreferences);
   const writingPreferencesUpdatesRef = useRef(0);
   useEffect(() => {
@@ -347,9 +394,10 @@ function WritingSettings() {
               key={writingPreferences.branchNamePrefix}
               aria-label="Generated branch prefix"
               defaultValue={writingPreferences.branchNamePrefix}
-              placeholder="team or username"
+              placeholder="f5"
               onBlur={(event) => updateWritingPreferences({ branchNamePrefix: event.target.value })}
             />
+            <span className="block">{BRANCH_PREFIX_HELP}</span>
           </label>
         </div>
 
@@ -445,14 +493,22 @@ function useSavedListDraft(saved: string) {
 }
 
 function PullRequestSettings() {
-  const { settings, updateSettings } = useSettingsRouteContext();
+  const settings = useSettings(selectGitPageSettings);
+  const { updateSettings } = useUpdateSettings();
   const defaultMergeMethod = useSettings((unified) => unified.prHubDefaultMergeMethod);
   const removeAgentCredits = useSettings((unified) => unified.removeAgentCreditsOnMerge);
-  const { updateSettings: updateServerSettings } = useUpdateSettings();
-  const serverConfigQuery = useQuery(serverConfigQueryOptions());
+  // Older servers have no ship policy; treat that as off.
+  const deliveryMode = useSettings(
+    (unified) => (unified as { shipPolicy?: { mode: ShipPolicyMode } }).shipPolicy?.mode ?? "off",
+  );
+  const updateServerSettings = updateSettings;
+  const serverConfigQuery = useQuery({
+    ...serverConfigQueryOptions(),
+    select: selectServerConfigSettings,
+  });
   const queryClient = useQueryClient();
   const prHubSettings: PrHubSettings =
-    serverConfigQuery.data?.settings?.prHub ?? DEFAULT_SERVER_SETTINGS.prHub;
+    serverConfigQuery.data?.prHub ?? DEFAULT_SERVER_SETTINGS.prHub;
   const prHubRefreshEnabled = prHubSettings.pollIntervalSeconds !== 0;
   // Compared as text: every settings save returns new arrays, and resetting on identity
   // would wipe a draft in one field when another field saves.
@@ -461,12 +517,13 @@ function PullRequestSettings() {
   const mergeMethodValue = defaultMergeMethod ?? "last-used";
 
   const setDefaultMergeMethod = (value: "merge" | "squash" | "rebase" | null) => {
-    void updateServerSettings({ prHubDefaultMergeMethod: value }).catch((error: unknown) =>
-      toastManager.add({
-        type: "error",
-        title: "Could not save merge method",
-        description: errorMessage(error),
-      }),
+    void updateServerSettings({ prHubDefaultMergeMethod: value }, { reportErrors: false }).catch(
+      (error: unknown) =>
+        toastManager.add({
+          type: "error",
+          title: "Could not save merge method",
+          description: errorMessage(error),
+        }),
     );
   };
 
@@ -479,6 +536,22 @@ function PullRequestSettings() {
       existing ? { ...existing, settings: nextSettings } : existing,
     );
   };
+  // Sends only the mode; the server keeps the rest of the global ship policy.
+  const setDeliveryMode = (mode: ShipPolicyMode) =>
+    void ensureNativeApi()
+      .server.updateSettings({ shipPolicy: { mode } })
+      .then((nextSettings) =>
+        queryClient.setQueryData(serverQueryKeys.config(), (existing) =>
+          existing ? { ...existing, settings: nextSettings } : existing,
+        ),
+      )
+      .catch((error: unknown) =>
+        toastManager.add({
+          type: "error",
+          title: "Could not save agent delivery",
+          description: errorMessage(error),
+        }),
+      );
   /** For controls that do not report a failed save themselves. The draft stays to retry. */
   const savePrHubSettings = (patch: PrHubSettingsPatch) =>
     void updatePrHubSettings(patch).catch((error: unknown) =>
@@ -515,6 +588,7 @@ function PullRequestSettings() {
       description="Merge defaults and how PR Hub polls GitHub. Your choice in a merge dialog takes precedence."
     >
       <SettingsRow
+        settingId="git.merge-method"
         title="Default merge method"
         description="Used when the repository allows it."
         control={
@@ -539,6 +613,31 @@ function PullRequestSettings() {
         }
       />
       <SettingsRow
+        title="Agent delivery"
+        description="How far agents take approved work without asking, in every project that does not override it under the project's Git settings."
+        control={
+          <Select
+            value={deliveryMode}
+            onValueChange={(value) => {
+              if (SHIP_POLICY_MODES.includes(value as ShipPolicyMode))
+                setDeliveryMode(value as ShipPolicyMode);
+            }}
+          >
+            <SelectTrigger className="w-56" aria-label="Agent delivery for all projects">
+              <SelectValue>{SHIP_POLICY_MODE_LABELS[deliveryMode]}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end">
+              {SHIP_POLICY_MODES.map((mode) => (
+                <SelectItem key={mode} value={mode}>
+                  {SHIP_POLICY_MODE_LABELS[mode]}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        }
+      />
+      <SettingsRow
+        settingId="git.merge-agent-credits"
         title="Remove agent credits when merging"
         description="Remove recognized agent co-author and generated-by lines from GitHub merge and squash messages. Keeps human credits and original commits. Includes auto-merge; excludes merge queues and stack merges."
         control={
@@ -546,19 +645,22 @@ function PullRequestSettings() {
             aria-label="Remove agent credits when merging"
             checked={removeAgentCredits}
             onCheckedChange={(enabled) =>
-              void updateServerSettings({ removeAgentCreditsOnMerge: enabled }).catch(
-                (error: unknown) =>
-                  toastManager.add({
-                    type: "error",
-                    title: "Could not save merge-message setting",
-                    description: errorMessage(error),
-                  }),
+              void updateServerSettings(
+                { removeAgentCreditsOnMerge: enabled },
+                { reportErrors: false },
+              ).catch((error: unknown) =>
+                toastManager.add({
+                  type: "error",
+                  title: "Could not save merge-message setting",
+                  description: errorMessage(error),
+                }),
               )
             }
           />
         }
       />
       <SettingsRow
+        settingId="git.pr-refresh"
         title="Auto-refresh PR Hub"
         description={
           prHubRefreshEnabled
@@ -566,44 +668,16 @@ function PullRequestSettings() {
             : "Stops scheduled GitHub polling. Manual refresh still works."
         }
         control={
-          <div className="flex items-center gap-3">
-            <IntervalSecondsField
-              min={PR_HUB_POLL_INTERVAL_SECONDS_ENABLED_MIN}
-              max={PR_HUB_POLL_INTERVAL_SECONDS_MAX}
-              step={30}
-              value={
-                prHubSettings.pollIntervalSeconds === 0
-                  ? PR_HUB_POLL_INTERVAL_SECONDS_DEFAULT
-                  : prHubSettings.pollIntervalSeconds
-              }
-              disabled={!prHubRefreshEnabled}
-              onCommit={(value) => updatePrHubSettings({ pollIntervalSeconds: value })}
-              label="PR Hub refresh interval in seconds"
-            />
-            <Switch
-              checked={prHubRefreshEnabled}
-              onCheckedChange={(checked) =>
-                savePrHubSettings({
-                  pollIntervalSeconds: checked ? PR_HUB_POLL_INTERVAL_SECONDS_DEFAULT : 0,
-                })
-              }
-              aria-label="Auto-refresh PR Hub"
-            />
-          </div>
-        }
-      />
-      <SettingsRow
-        title="Discover PRs from GitHub notifications"
-        description="Include notification subjects, including mentions. Never marks GitHub notifications as read."
-        control={
-          <Switch
-            aria-label="Discover PRs from GitHub notifications"
-            checked={prHubSettings.discoverNotifications ?? false}
-            onCheckedChange={(checked) => savePrHubSettings({ discoverNotifications: checked })}
+          <RefreshIntervalSelect
+            value={prHubSettings.pollIntervalSeconds}
+            presets={PR_HUB_REFRESH_PRESETS}
+            onChange={(seconds) => savePrHubSettings({ pollIntervalSeconds: seconds })}
+            label="Auto-refresh PR Hub"
           />
         }
       />
       <SettingsRow
+        settingId="git.pr-stalled"
         title="Flag my PRs as stalled after"
         description="Hours waiting; 0 disables. Marks the row as Stalled in the queue, without notifications."
         control={
@@ -627,6 +701,7 @@ function PullRequestSettings() {
         }
       />
       <SettingsRow
+        settingId="git.pr-stale"
         title="Move PRs to Stale after"
         description="Days without activity; 0 disables. Stale PRs leave the queue, the sidebar count and notifications."
         control={
@@ -642,41 +717,45 @@ function PullRequestSettings() {
           />
         }
       />
-      <div className="space-y-2 border-b border-border py-3 last:border-b-0">
-        <div>
-          <p className="text-sm font-medium text-foreground">
-            Teams whose review requests are mine
-          </p>
-          <p className="text-ui text-muted-foreground">
-            One <code>org/team</code> per line. Requests to other teams stay in the Team queue and
-            don't count as needing you.
-          </p>
+      <SettingsAdvancedGate settingId="git.pr-direct-teams">
+        <div className="space-y-2 border-b border-border py-3 last:border-b-0">
+          <div>
+            <p className="text-sm font-medium text-foreground">
+              Teams whose review requests are mine
+            </p>
+            <p className="text-ui text-muted-foreground">
+              One <code>org/team</code> per line. Requests to other teams stay in the Team queue and
+              don't count as needing you.
+            </p>
+          </div>
+          <Textarea
+            aria-label="Teams whose review requests are mine"
+            className="min-h-16 font-mono text-xs"
+            value={directTeams.draft}
+            onChange={(event) => directTeams.setDraft(event.currentTarget.value)}
+            onBlur={saveDirectTeams}
+            placeholder="org/team"
+          />
         </div>
-        <Textarea
-          aria-label="Teams whose review requests are mine"
-          className="min-h-16 font-mono text-xs"
-          value={directTeams.draft}
-          onChange={(event) => directTeams.setDraft(event.currentTarget.value)}
-          onBlur={saveDirectTeams}
-          placeholder="org/team"
-        />
-      </div>
-      <div className="space-y-2 border-b border-border py-3 last:border-b-0">
-        <div>
-          <p className="text-sm font-medium text-foreground">Excluded repositories</p>
-          <p className="text-ui text-muted-foreground">
-            One <code>owner/repo</code> per line. Excluded PRs are dropped before persistence.
-          </p>
+      </SettingsAdvancedGate>
+      <SettingsAdvancedGate settingId="git.pr-exclude">
+        <div className="space-y-2 border-b border-border py-3 last:border-b-0">
+          <div>
+            <p className="text-sm font-medium text-foreground">Excluded repositories</p>
+            <p className="text-ui text-muted-foreground">
+              One <code>owner/repo</code> per line. Excluded PRs are dropped before persistence.
+            </p>
+          </div>
+          <Textarea
+            aria-label="Excluded repositories"
+            className="min-h-24 font-mono text-xs"
+            value={excludeRepos.draft}
+            onChange={(event) => excludeRepos.setDraft(event.currentTarget.value)}
+            onBlur={saveExcludeRepos}
+            placeholder="owner/repo"
+          />
         </div>
-        <Textarea
-          aria-label="Excluded repositories"
-          className="min-h-24 font-mono text-xs"
-          value={excludeRepos.draft}
-          onChange={(event) => excludeRepos.setDraft(event.currentTarget.value)}
-          onBlur={saveExcludeRepos}
-          placeholder="owner/repo"
-        />
-      </div>
+      </SettingsAdvancedGate>
       <SettingsRow
         title="Clear PR Hub data"
         description="Clears monitoring records for the selected GitHub account. Drafts, operations and manually tracked PRs are retained."

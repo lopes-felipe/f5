@@ -4,6 +4,43 @@ import * as TestClock from "effect/testing/TestClock";
 import { makeNativeHistoryCapability, type NativeHistoryCapability } from "./nativeHistory.ts";
 import { parseMuseHistoryLine } from "./museHistory.ts";
 
+it.effect("invalidates Cursor snapshots on account change and missing credentials", () =>
+  Effect.gen(function* () {
+    let source: string | null = "account-a";
+    let scans = 0;
+    const capability = yield* makeNativeHistoryCapability({
+      enabled: true,
+      provider: "cursor",
+      discover: Effect.succeed("unused"),
+      resolveAccount: Effect.suspend(() =>
+        source === null
+          ? Effect.fail(new Error("signed out"))
+          : Effect.succeed({ source, token: "fixture" }),
+      ),
+      scan: () =>
+        Effect.sync(() => {
+          scans++;
+          return [];
+        }),
+    });
+    yield* capability.refresh();
+    yield* settle(capability);
+    assert.equal((yield* capability.getSnapshot).source, "account-a");
+    yield* capability.refresh();
+    yield* settle(capability);
+    assert.equal(scans, 1);
+    source = "account-b";
+    yield* capability.refresh();
+    yield* settle(capability);
+    assert.equal((yield* capability.getSnapshot).source, "account-b");
+    assert.equal(scans, 2);
+    source = null;
+    yield* capability.refresh();
+    yield* settle(capability);
+    assert.equal((yield* capability.getSnapshot).source, null);
+  }),
+);
+
 const settle = (capability: NativeHistoryCapability) =>
   Effect.gen(function* () {
     while ((yield* capability.getSnapshot).status === "refreshing") yield* Effect.yieldNow;
@@ -20,16 +57,16 @@ it.effect("returns immediately during a single-flight discovery and times it out
       }).pipe(Effect.andThen(Deferred.succeed(started, undefined)), Effect.andThen(Effect.never)),
       scan: () => Effect.succeed([]),
     });
-    yield* capability.refresh;
+    yield* capability.refresh();
     yield* Deferred.await(started);
-    yield* capability.refresh;
+    yield* capability.refresh();
     assert.equal(discoveries, 1);
     assert.equal((yield* capability.getSnapshot).status, "refreshing");
     yield* TestClock.adjust("5 seconds");
     yield* settle(capability);
     assert.equal((yield* capability.getSnapshot).status, "error");
     yield* TestClock.adjust("30 seconds");
-    yield* capability.refresh;
+    yield* capability.refresh();
     yield* Effect.yieldNow;
     assert.equal(discoveries, 2);
   }),
@@ -73,25 +110,26 @@ it.effect("retains the last successful scan on failure and reuses successful dis
               : Effect.succeed([record]);
         }),
     });
-    yield* capability.refresh;
+    yield* capability.refresh();
     yield* settle(capability);
     const first = yield* capability.getSnapshot;
     assert.equal(first.status, "ready");
-    assert.equal(first.records[0]?.row.totalTokens, 120);
+    const firstRecord = first.records[0];
+    assert.equal(firstRecord && "kind" in firstRecord ? firstRecord.row.totalTokens : null, 120);
     yield* TestClock.adjust("30 seconds");
-    yield* capability.refresh;
+    yield* capability.refresh();
     yield* settle(capability);
     assert.equal((yield* capability.getSnapshot).status, "error");
     assert.strictEqual((yield* capability.getSnapshot).records, first.records);
     yield* TestClock.adjust("30 seconds");
-    yield* capability.refresh;
+    yield* capability.refresh();
     yield* TestClock.adjust("2 minutes");
     yield* settle(capability);
     const failed = yield* capability.getSnapshot;
     assert.equal(failed.status, "error");
     assert.strictEqual(failed.records, first.records);
     yield* TestClock.adjust("60 seconds");
-    yield* capability.refresh;
+    yield* capability.refresh();
     yield* settle(capability);
     assert.equal((yield* capability.getSnapshot).status, "ready");
     assert.equal(discoveries, 1);
@@ -114,7 +152,7 @@ it.effect("does not discover or scan disabled instances", () =>
           return [];
         }),
     });
-    yield* capability.refresh;
+    yield* capability.refresh();
     assert.equal((yield* capability.getSnapshot).status, "idle");
     assert.equal(calls, 0);
   }),
@@ -133,22 +171,22 @@ it.effect("backs off repeated discovery failures and exposes a safe actionable r
       }),
       scan: () => Effect.succeed([]),
     });
-    yield* capability.refresh;
+    yield* capability.refresh();
     yield* settle(capability);
     assert.include((yield* capability.getSnapshot).errorMessage, "discovery failed");
     assert.include((yield* capability.getSnapshot).errorMessage, "permission denied");
     assert.notInclude((yield* capability.getSnapshot).errorMessage, "private provider diagnostic");
-    yield* capability.refresh;
+    yield* capability.refresh();
     assert.equal(attempts, 1);
     yield* TestClock.adjust("30 seconds");
-    yield* capability.refresh;
+    yield* capability.refresh();
     yield* settle(capability);
     assert.equal(attempts, 2);
     yield* TestClock.adjust("30 seconds");
-    yield* capability.refresh;
+    yield* capability.refresh();
     assert.equal(attempts, 2);
     yield* TestClock.adjust("30 seconds");
-    yield* capability.refresh;
+    yield* capability.refresh();
     yield* settle(capability);
     assert.equal(attempts, 3);
   }),

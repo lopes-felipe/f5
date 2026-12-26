@@ -13,6 +13,7 @@ import { ServerSettingsService } from "../../serverSettings.ts";
 import { OrchestrationProjectionPipeline } from "../Services/ProjectionPipeline.ts";
 import { ORCHESTRATION_PROJECTOR_NAMES } from "./ProjectionPipeline.ts";
 import { recoverRestartTurnMarkers } from "../../nextTurnQueue/restartTurns.ts";
+import { holdKindForReason } from "../../nextTurnQueue/holdReasons.ts";
 import {
   ApprovalRequestId,
   CommandId,
@@ -22,6 +23,7 @@ import {
   ThreadId,
   TurnId,
   type OrchestrationEvent,
+  type QueueHoldReason,
 } from "@t3tools/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -703,13 +705,13 @@ suite("durable turn lifecycle", (it) => {
         const operationId = `rewind:${name}`;
         const setState = (state: string) =>
           sql`INSERT INTO rewind_operations(operation_id, thread_id, target_message_id, provider_session_id, mode, expected_revision, state, relative_count, retained_count, boundary_json, draft_json, error, created_at, updated_at) VALUES (${operationId}, ${threadId}, 'prompt-1', 'session', 'conversation', 0, ${state}, 1, 0, '[]', '{"text":"Prompt","attachments":[]}', 'rejected', ${at}, ${at}) ON CONFLICT(operation_id) DO UPDATE SET state = ${state}`;
-        const pauseQueue = (reason: string) =>
-          sql`INSERT INTO next_turn_queue_state(thread_id, paused, pause_reason_code, revision, updated_at) VALUES (${threadId}, 1, ${reason}, 1, ${at}) ON CONFLICT(thread_id) DO UPDATE SET paused = 1, pause_reason_code = ${reason}`;
-        const queue = sql<{
-          paused: number;
-          reason: string | null;
-        }>`SELECT paused, pause_reason_code AS reason FROM next_turn_queue_state WHERE thread_id = ${threadId}`.pipe(
-          Effect.map((rows) => rows[0]!),
+        const pauseQueue = (reason: QueueHoldReason) =>
+          sql`INSERT INTO next_turn_queue_holds(thread_id, kind, reason_code, actor, token, placed_at)
+            VALUES (${threadId}, ${holdKindForReason[reason]},
+              ${reason}, 'test', ${operationId}, ${at})`;
+        const queue = sql<{ reason: string }>`SELECT reason_code AS reason
+          FROM next_turn_queue_holds WHERE thread_id = ${threadId} ORDER BY kind`.pipe(
+          Effect.map((rows) => rows.map((row) => row.reason)),
         );
         // Each click gets a fresh command id, as the panel does.
         const dispatch = (intent?: "cancel") =>
@@ -737,9 +739,6 @@ suite("durable turn lifecycle", (it) => {
             retainedTurnIds: [],
             createdAt: at,
           });
-        // The queue state the rewind replaced, as the engine saved it at request time.
-        const savePriorQueue = (reason: string | null) =>
-          sql`UPDATE rewind_requests SET queue_state_json = ${JSON.stringify({ paused: reason ? 1 : 0, pause_reason_code: reason, pause_detail: null })} WHERE operation_id = ${operationId}`;
         const queueItem = () =>
           sql`INSERT INTO next_turn_queue(item_id, thread_id, submission_id, command_id, message_id, position, command_json, created_at, updated_at) VALUES (${`${operationId}:item`}, ${threadId}, ${`${operationId}:submission`}, ${`${operationId}:command`}, 'queued-message', 0, '{}', ${at}, ${at})`;
         return {
@@ -752,7 +751,6 @@ suite("durable turn lifecycle", (it) => {
           exists,
           complete,
           queueItem,
-          savePriorQueue,
         };
       });
 
@@ -760,11 +758,10 @@ suite("durable turn lifecycle", (it) => {
       Effect.gen(function* () {
         const t = yield* setup("complete-keeps-manual-pause");
         yield* t.setState("files-confirmed");
-        yield* t.savePriorQueue("manual_pause");
-        yield* t.pauseQueue("rewind_in_progress");
+        yield* t.pauseQueue("manual_pause");
         yield* t.queueItem();
         yield* t.complete();
-        assert.deepEqual(yield* t.queue, { paused: 1, reason: "manual_pause" });
+        assert.deepEqual(yield* t.queue, ["thread_reverted", "manual_pause"]);
       }),
     );
 
@@ -772,10 +769,9 @@ suite("durable turn lifecycle", (it) => {
       Effect.gen(function* () {
         const t = yield* setup("complete-drops-turn-pause");
         yield* t.setState("files-confirmed");
-        yield* t.savePriorQueue("turn_failed");
-        yield* t.pauseQueue("rewind_in_progress");
+        yield* t.pauseQueue("turn_failed");
         yield* t.complete();
-        assert.deepEqual(yield* t.queue, { paused: 0, reason: null });
+        assert.deepEqual(yield* t.queue, []);
       }),
     );
 
@@ -786,7 +782,7 @@ suite("durable turn lifecycle", (it) => {
         // Recovery parked the rewind for reconciliation before the recheck finished it.
         yield* t.pauseQueue("reconciliation_required");
         yield* t.complete();
-        assert.deepEqual(yield* t.queue, { paused: 0, reason: null });
+        assert.deepEqual(yield* t.queue, []);
       }),
     );
 
@@ -797,7 +793,7 @@ suite("durable turn lifecycle", (it) => {
         yield* t.pauseQueue("manual_pause");
         yield* t.queueItem();
         yield* t.complete();
-        assert.deepEqual(yield* t.queue, { paused: 1, reason: "manual_pause" });
+        assert.deepEqual(yield* t.queue, ["thread_reverted", "manual_pause"]);
       }),
     );
 
@@ -805,9 +801,8 @@ suite("durable turn lifecycle", (it) => {
       Effect.gen(function* () {
         const t = yield* setup("complete-empty-queue");
         yield* t.setState("files-confirmed");
-        yield* t.pauseQueue("rewind_in_progress");
         yield* t.complete();
-        assert.deepEqual(yield* t.queue, { paused: 0, reason: null });
+        assert.deepEqual(yield* t.queue, []);
         assert.equal(yield* t.exists("rewind_requests"), false);
       }),
     );
@@ -816,10 +811,9 @@ suite("durable turn lifecycle", (it) => {
       Effect.gen(function* () {
         const t = yield* setup("complete-with-queue");
         yield* t.setState("files-confirmed");
-        yield* t.pauseQueue("rewind_in_progress");
         yield* t.queueItem();
         yield* t.complete();
-        assert.deepEqual(yield* t.queue, { paused: 1, reason: "thread_reverted" });
+        assert.deepEqual(yield* t.queue, ["thread_reverted"]);
       }),
     );
 
@@ -831,7 +825,7 @@ suite("durable turn lifecycle", (it) => {
         yield* t.dispatch("cancel");
         assert.equal(yield* t.exists("rewind_operations"), false);
         assert.equal(yield* t.exists("rewind_requests"), false);
-        assert.deepEqual(yield* t.queue, { paused: 0, reason: null });
+        assert.deepEqual(yield* t.queue, []);
       }),
     );
 
@@ -877,7 +871,7 @@ suite("durable turn lifecycle", (it) => {
         yield* t.setState("prepared");
         yield* t.pauseQueue("thread_reverted");
         yield* t.dispatch("cancel");
-        assert.deepEqual(yield* t.queue, { paused: 1, reason: "thread_reverted" });
+        assert.deepEqual(yield* t.queue, ["thread_reverted"]);
       }),
     );
   }

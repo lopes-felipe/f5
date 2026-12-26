@@ -1,7 +1,10 @@
 import { unlockThreadNotificationSound } from "../../../threadAttention";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
 import { buildAppSettingsPatch } from "../../../appSettings";
-import { useSettingsRouteContext } from "../SettingsRouteContext";
+import { useSettings, useUpdateSettings } from "../../../hooks/useSettings";
+import { DEFAULT_UNIFIED_WEB_SETTINGS, pickSettings } from "../../../hooks/settingsSelection";
+import { useNotificationPermissionControls } from "../useNotificationPermissionControls";
+import { PrDiscoveryRow } from "../rows/PrDiscoveryRow";
 import { SettingsCard, SettingsRow } from "../SettingsCard";
 import { Button } from "../../ui/button";
 import { Switch } from "../../ui/switch";
@@ -41,16 +44,24 @@ const CHANNELS = [
 
 const POSITION_LABELS = { "top-right": "Top right", "bottom-right": "Bottom right" } as const;
 
+const selectNotificationsSettings = pickSettings([
+  "dndAllowUrgent",
+  "doNotDisturbUntil",
+  "notificationPreferences",
+  "showAttentionBadge",
+  "toastPosition",
+]);
+
 export function NotificationsSettings() {
+  const settings = useSettings(selectNotificationsSettings);
+  const { updateSettings } = useUpdateSettings();
+  const defaults = DEFAULT_UNIFIED_WEB_SETTINGS;
   const {
-    settings,
-    defaults,
-    updateSettings,
     notificationPermission,
     notificationPermissionSummary,
     isRequestingNotificationPermission,
     requestNotificationPermission,
-  } = useSettingsRouteContext();
+  } = useNotificationPermissionControls();
   const preferences = settings.notificationPreferences;
   const systemWanted = NOTIFICATION_SOURCES.some((source) => preferences[source].system);
   const dndSummary = describeDoNotDisturb(settings.doNotDisturbUntil, new Date());
@@ -129,6 +140,13 @@ export function NotificationsSettings() {
         </div>
       </SettingsCard>
 
+      <SettingsCard
+        title="Pull request discovery"
+        description="Where PR Hub finds pull requests that need you."
+      >
+        <PrDiscoveryRow />
+      </SettingsCard>
+
       <SettingsCard title="Delivery">
         <SettingsRow
           title="Do Not Disturb"
@@ -179,6 +197,7 @@ export function NotificationsSettings() {
           }
         />
         <SettingsRow
+          settingId="notifications.toast-position"
           title="Toast position"
           description="Where in-app notifications appear."
           control={
@@ -200,6 +219,7 @@ export function NotificationsSettings() {
           }
         />
         <SettingsRow
+          settingId="notifications.attention-badge"
           title="Show attention badge"
           description="Count threads needing attention on the app icon and window title."
           control={

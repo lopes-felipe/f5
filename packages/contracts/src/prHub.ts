@@ -843,6 +843,8 @@ export const PrHubDetailInput = Schema.Struct({
   accountGeneration: Schema.optional(Schema.String),
   key: PullRequestKey,
   mode: Schema.optional(PrHubReadMode),
+  /** A speculative read may use fresh local detail only. */
+  cacheOnly: Schema.optional(Schema.Boolean),
 });
 export type PrHubDetailInput = typeof PrHubDetailInput.Type;
 
@@ -861,6 +863,7 @@ export const PrHubDetailProviderDetails = Schema.Union([
     provider: Schema.Literals(["gitlab", "azure-devops", "bitbucket", "forgejo", "unknown"]),
     externalId: Schema.optional(Schema.NullOr(Schema.String)),
     headRefOid: Schema.optional(Schema.NullOr(Schema.String)),
+    viewerCanDeleteBranch: Schema.optionalKey(Schema.Boolean),
   }),
 ]);
 export type PrHubDetailProviderDetails = typeof PrHubDetailProviderDetails.Type;
@@ -898,7 +901,9 @@ export const PrHubDetailResult = Schema.Struct({
   detail: PrHubDetail,
   stale: Schema.Boolean,
   warning: Schema.optional(Schema.String),
-  readErrorKind: Schema.optional(Schema.Literals(["rate_limited", "failed"])),
+  readErrorKind: Schema.optional(
+    Schema.Literals(["rate_limited", "failed", "forbidden", "not_found", "unauthenticated"]),
+  ),
   refreshedAt: IsoDateTime,
   rateLimit: Schema.optional(SourceControlRateLimit),
 });
@@ -981,8 +986,24 @@ export const PrHubChangedFile = Schema.Struct({
   blobOid: Schema.optional(Schema.NullOr(Schema.String)),
   patch: Schema.optional(Schema.NullOr(Schema.String)),
   patchStatus: Schema.optional(Schema.Literals(["available", "unavailable", "truncated"])),
+  hasShortenedLines: Schema.optionalKey(Schema.Boolean),
 });
 export type PrHubChangedFile = typeof PrHubChangedFile.Type;
+const PrHubDiffTotals = Schema.Struct({ additions: NonNegativeInt, deletions: NonNegativeInt });
+export const PrHubChangeBreakdown = Schema.Struct({
+  code: PrHubDiffTotals,
+  tests: PrHubDiffTotals,
+  mocks: PrHubDiffTotals,
+  generated: PrHubDiffTotals,
+  docs: PrHubDiffTotals,
+});
+export type PrHubChangeBreakdown = typeof PrHubChangeBreakdown.Type;
+export const PrHubChangeBreakdownResult = Schema.Struct({
+  breakdown: PrHubChangeBreakdown,
+  headOid: Schema.String,
+  baseOid: Schema.String,
+});
+export type PrHubChangeBreakdownResult = typeof PrHubChangeBreakdownResult.Type;
 
 export const PrHubReviewComment = Schema.Struct({
   /** Explicit host permission; absent retains the host-specific fallback. */
@@ -1110,15 +1131,6 @@ export const PrHubUnresolvedThreadsResult = Schema.Struct({
 });
 export type PrHubUnresolvedThreadsResult = typeof PrHubUnresolvedThreadsResult.Type;
 
-export const PrHubFilesInput = Schema.Struct({
-  accountGeneration: Schema.optional(Schema.String),
-  key: PullRequestKey,
-  comparisonMode: Schema.optional(Schema.Literals(["current_pr", "changes_since_review"])),
-  cursor: Schema.optional(Schema.String.check(Schema.isMaxLength(4_096))),
-  mode: Schema.optional(PrHubReadMode),
-});
-export type PrHubFilesInput = typeof PrHubFilesInput.Type;
-
 export const PrHubComparisonIdentity = Schema.Struct({
   baseRepository: Schema.String,
   baseRef: Schema.String,
@@ -1131,6 +1143,21 @@ export const PrHubComparisonIdentity = Schema.Struct({
   mode: Schema.Literals(["current_pr", "changes_since_review"]),
 });
 export type PrHubComparisonIdentity = typeof PrHubComparisonIdentity.Type;
+
+export const PrHubFilesInput = Schema.Struct({
+  accountGeneration: Schema.optional(Schema.String),
+  key: PullRequestKey,
+  comparisonMode: Schema.optional(Schema.Literals(["current_pr", "changes_since_review"])),
+  cursor: Schema.optional(Schema.String.check(Schema.isMaxLength(4_096))),
+  mode: Schema.optional(PrHubReadMode),
+  fullDiffFile: Schema.optional(
+    Schema.Struct({
+      path: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
+      comparison: PrHubComparisonIdentity,
+    }),
+  ),
+});
+export type PrHubFilesInput = typeof PrHubFilesInput.Type;
 
 export const PrHubDraftComment = Schema.Struct({
   id: Schema.String.check(Schema.isMaxLength(128)),
@@ -1305,6 +1332,7 @@ export const PR_HUB_WS_METHODS = {
   recoverOperation: "prHub.recoverOperation",
   cancelOperation: "prHub.cancelOperation",
   listReviewerCandidates: "prHub.listReviewerCandidates",
+  completions: "prHub.completions",
   getChecks: "prHub.getChecks",
   getCheckLog: "prHub.getCheckLog",
 
@@ -1337,6 +1365,7 @@ export const PR_HUB_WS_METHODS = {
   getDetail: "prHub.getDetail",
   getTimeline: "prHub.getTimeline",
   getFiles: "prHub.getFiles",
+  getChangeBreakdown: "prHub.getChangeBreakdown",
   getReviewDraft: "prHub.getReviewDraft",
   saveReviewDraft: "prHub.saveReviewDraft",
   prepareReview: "prHub.prepareReview",

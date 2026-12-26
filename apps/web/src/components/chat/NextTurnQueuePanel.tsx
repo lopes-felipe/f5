@@ -1,9 +1,11 @@
 import { isAdmittedDeliveryQueueItem } from "@t3tools/contracts";
-import { WorkspaceTransitionSummary } from "./WorkspaceTransitionBanner";
+import { workspaceNeedsCard } from "./WorkspaceStatusCard.logic";
 import type {
   CommandId,
   CompactRuntimeConfiguredActivityPayload,
   NextTurnQueueItem,
+  NextTurnQueueHoldEvent,
+  NextTurnQueueSendCondition,
   ProjectSkill,
   ProviderKind,
   ThreadId,
@@ -39,6 +41,7 @@ import { toastManager } from "../ui/toast";
 import {
   deriveQueueAnnouncement,
   describeQueueBlockedState,
+  describeQueueReason,
   isFoldedUsageLimitItem,
   mergeVisibleOrder,
   moveItemInOrder,
@@ -146,7 +149,6 @@ export function NextTurnQueuePanel({
             sessionGeneration: entry.session?.capabilities?.generation ?? null,
             interactionMode: entry.interactionMode,
             runtimeMode: entry.runtimeMode,
-            hasWorktree: entry.worktreePath != null,
           }
         : undefined;
     }),
@@ -164,8 +166,8 @@ export function NextTurnQueuePanel({
   const load = useNextTurnQueueHydration(threadId, !synced);
 
   useEffect(() => {
-    if (state.snapshot?.paused || state.snapshot?.blockedKind === "error") setCollapsed(false);
-  }, [state.snapshot?.blockedKind, state.snapshot?.paused]);
+    if (state.snapshot?.paused) setCollapsed(false);
+  }, [state.snapshot?.paused]);
 
   useEffect(
     () => () => {
@@ -287,25 +289,60 @@ export function NextTurnQueuePanel({
   }
   if (!snapshot) return null;
   const itemCount = snapshot.items.length - hiddenIds.size + state.optimistic.length;
-  if (
-    itemCount === 0 &&
-    !snapshot.paused &&
-    !state.syncError &&
-    snapshot.quarantinedCount === 0 &&
-    (!snapshot.workspaceTransition ||
-      ["completed", "cancelled"].includes(snapshot.workspaceTransition.phase))
-  ) {
+  if (itemCount === 0 && !snapshot.paused && !state.syncError && snapshot.quarantinedCount === 0) {
     return null;
   }
-  const blockedDescription = describeQueueBlockedState(snapshot, {
-    workspaceBannerShown: thread?.hasWorktree ?? false,
-  });
-  // Gate on the delivery the server can still act on, not on the pause reason:
-  // a superseded delivery can leave a stale reason with nothing to recover.
+  // The workspace status card above says what the workspace is doing or needs.
+  const blockedDescription =
+    snapshot.wait &&
+    describeQueueBlockedState(snapshot, {
+      workspaceCardShown: workspaceNeedsCard(snapshot.workspace),
+    });
   const unresolvedDelivery = snapshot.unresolvedDelivery ?? null;
-  const hasDeliveryFailure = unresolvedDelivery !== null;
-  const hasDeliveryPause =
-    snapshot.reasonCode === "delivery_rejected" || snapshot.reasonCode === "delivery_ambiguous";
+  const setPaused = async (paused: boolean) => {
+    const api = readNativeApi();
+    if (!api) return;
+    try {
+      const result = await api.nextTurnQueue.setPaused({
+        threadId,
+        paused,
+        expectedRevision: snapshot.revision,
+      });
+      applySnapshot(result);
+      if (!paused && result.holds.length > 0)
+        toastManager.add({
+          type: "info",
+          title: "Queue still held",
+          description: result.holds
+            .map((hold) => describeQueueReason(hold.reasonCode, hold.detail))
+            .join(" "),
+        });
+    } catch (error) {
+      handleMutationError(error);
+    }
+  };
+  const changeSendCondition = async (
+    item: NextTurnQueueItem,
+    condition: NextTurnQueueSendCondition | null,
+    sendAnyway = false,
+  ) => {
+    let saved = false;
+    await runItemMutation(item, async () => {
+      const api = readNativeApi();
+      if (!api) throw new Error("Server connection is unavailable.");
+      applySnapshot(
+        await api.nextTurnQueue.setSendCondition({
+          threadId,
+          itemId: item.itemId,
+          expectedUpdatedAt: item.updatedAt,
+          condition,
+          ...(sendAnyway ? { sendAnyway } : {}),
+        }),
+      );
+      saved = true;
+    });
+    return saved;
+  };
 
   const runDeliveryRecovery = async (action: "recheck" | "retry" | "discard"): Promise<void> => {
     const api = readNativeApi();
@@ -371,19 +408,7 @@ export function NextTurnQueuePanel({
             variant="ghost"
             size="icon-xs"
             aria-label={snapshot.paused ? "Resume queue" : "Pause queue"}
-            disabled={hasDeliveryFailure}
-            onClick={() => {
-              const api = readNativeApi();
-              if (!api) return;
-              void api.nextTurnQueue
-                .setPaused({
-                  threadId,
-                  paused: !snapshot.paused,
-                  expectedRevision: snapshot.revision,
-                })
-                .then(applySnapshot)
-                .catch((error) => toastManager.add({ type: "error", title: errorMessage(error) }));
-            }}
+            onClick={() => void setPaused(!snapshot.paused)}
           >
             {snapshot.paused ? <PlayIcon /> : <PauseIcon />}
           </Button>
@@ -451,48 +476,67 @@ export function NextTurnQueuePanel({
           {snapshot.quarantinedCount === 1 ? " was" : "s were"} quarantined.
         </p>
       ) : null}
-      {blockedDescription ? (
+      {blockedDescription && (
+        <p className="mt-1 px-2 py-1 text-xs text-muted-foreground">{blockedDescription}</p>
+      )}
+      {snapshot.holds.map((hold) => (
         <div
-          className={`mt-1 rounded px-2 py-1 text-xs ${snapshot.blockedKind === "waiting" ? "text-muted-foreground" : "bg-warning/10 text-warning-foreground"}`}
+          key={hold.kind}
+          className="mt-1 rounded bg-warning/10 px-2 py-1 text-xs text-warning-foreground"
         >
-          {blockedDescription}
-          {snapshot.workspaceTransition && (
-            <WorkspaceTransitionSummary transition={snapshot.workspaceTransition} />
-          )}
-          {hasDeliveryFailure || hasDeliveryPause ? (
-            <span className="ml-1 inline-flex gap-1">
+          {describeQueueReason(hold.reasonCode, hold.detail)}
+          <span className="ml-1 inline-flex gap-1">
+            {hold.actions.includes("workspace") && workspaceNeedsCard(snapshot.workspace) && (
               <Button
-                type="button"
                 variant="link"
                 size="xs"
-                onClick={() => void runDeliveryRecovery("recheck")}
+                onClick={() => {
+                  const card = document.querySelector<HTMLElement>(
+                    '[aria-label="Workspace status"][data-workspace-status]',
+                  );
+                  card?.scrollIntoView({ block: "nearest" });
+                  card?.focus({ preventScroll: true });
+                }}
               >
+                Workspace
+              </Button>
+            )}
+            {hold.actions.includes("send_anyway") && (
+              <Button
+                variant="link"
+                size="xs"
+                onClick={() => {
+                  const item = snapshot.items.find((candidate) => candidate.status !== "failed");
+                  if (item) void changeSendCondition(item, null, true);
+                }}
+              >
+                Send anyway
+              </Button>
+            )}
+            {hold.actions.includes("recheck_delivery") && (
+              <Button variant="link" size="xs" onClick={() => void runDeliveryRecovery("recheck")}>
                 Recheck
               </Button>
-              {hasDeliveryFailure ? (
-                <>
-                  <Button
-                    type="button"
-                    variant="link"
-                    size="xs"
-                    onClick={() => void runDeliveryRecovery("retry")}
-                  >
-                    Retry
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="link"
-                    size="xs"
-                    onClick={() => void runDeliveryRecovery("discard")}
-                  >
-                    Discard
-                  </Button>
-                </>
-              ) : null}
-            </span>
-          ) : null}
+            )}
+            {hold.actions.includes("retry_delivery") && (
+              <Button variant="link" size="xs" onClick={() => void runDeliveryRecovery("retry")}>
+                Retry
+              </Button>
+            )}
+            {hold.actions.includes("discard_delivery") && (
+              <Button variant="link" size="xs" onClick={() => void runDeliveryRecovery("discard")}>
+                Discard
+              </Button>
+            )}
+            {hold.actions.includes("resume") && (
+              <Button variant="link" size="xs" onClick={() => void setPaused(false)}>
+                Resume
+              </Button>
+            )}
+          </span>
         </div>
-      ) : null}
+      ))}
+      {snapshot.paused && <QueueHoldHistory threadId={threadId} revision={snapshot.revision} />}
       {!collapsed ? (
         <DndContext
           sensors={sensors}
@@ -627,7 +671,8 @@ export function NextTurnQueuePanel({
                       );
                     })
                   }
-                  canRunNow={!thread?.activeTurnId && snapshot.reasonCode !== "active_turn"}
+                  canRunNow={!thread?.activeTurnId && snapshot.wait?.reasonCode !== "active_turn"}
+                  onSetSendCondition={changeSendCondition}
                   onRunNow={async (candidate) =>
                     runItemMutation(candidate, async () => {
                       const api = readNativeApi();
@@ -648,5 +693,79 @@ export function NextTurnQueuePanel({
         </DndContext>
       ) : null}
     </section>
+  );
+}
+
+function QueueHoldHistory({
+  threadId,
+  revision,
+}: {
+  readonly threadId: ThreadId;
+  readonly revision: number;
+}) {
+  const [open, setOpen] = useState(false);
+  const [events, setEvents] = useState<ReadonlyArray<NextTurnQueueHoldEvent> | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const api = readNativeApi();
+    if (!open || !api) return;
+    let current = true;
+    setFailed(false);
+    void api.nextTurnQueue.diagnostics({ threadId }).then(
+      (result) => {
+        if (current) setEvents(result.events.slice(0, 10));
+      },
+      () => {
+        if (current) setFailed(true);
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [open, revision, threadId]);
+  return (
+    <details
+      className="mt-1 px-2 text-xs text-muted-foreground"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary className="cursor-pointer">Why is this paused?</summary>
+      {failed ? (
+        <p>Couldn’t load queue history.</p>
+      ) : events === null ? (
+        <p>Loading queue history…</p>
+      ) : (
+        <ul className="space-y-1">
+          {events.map((event) => (
+            <li key={event.id}>
+              {event.action === "released"
+                ? "Released"
+                : event.action === "updated"
+                  ? "Updated"
+                  : "Paused"}{" "}
+              by {event.actor === "user" ? "you" : "F5"} at{" "}
+              {new Date(event.at).toLocaleTimeString()}.{" "}
+              {describeQueueReason(event.reasonCode, event.detail)}
+            </li>
+          ))}
+        </ul>
+      )}
+      <Button
+        variant="link"
+        size="xs"
+        onClick={async () => {
+          const api = readNativeApi();
+          if (!api) return;
+          try {
+            const diagnostics = await api.nextTurnQueue.diagnostics({ threadId });
+            await navigator.clipboard.writeText(JSON.stringify(diagnostics, null, 2));
+            toastManager.add({ type: "success", title: "Queue diagnostics copied" });
+          } catch (error) {
+            toastManager.add({ type: "error", title: errorMessage(error) });
+          }
+        }}
+      >
+        Copy diagnostics
+      </Button>
+    </details>
   );
 }

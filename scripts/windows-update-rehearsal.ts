@@ -280,6 +280,22 @@ async function evaluate<T>(expression: string): Promise<T> {
   throw new Error("No renderer exposes desktopBridge yet");
 }
 const state = () => evaluate<DesktopUpdateState>("window.desktopBridge.getUpdateState()");
+const waitForPackagedBackend = () =>
+  waitFor(
+    "authenticated packaged backend",
+    async () => {
+      const ready = await evaluate<boolean>(`(async () => {
+        const url = new URL(window.desktopBridge.getWsUrl());
+        url.protocol = url.protocol === "wss:" ? "https:" : "http:";
+        const response = await fetch(url.origin + "/api/bootstrap", {
+          signal: AbortSignal.timeout(5000),
+        });
+        return response.ok && Number.isSafeInteger((await response.json()).protocolVersion);
+      })()`);
+      return ready || undefined;
+    },
+    180_000,
+  );
 const settled = (label: string, busy: readonly string[]) =>
   waitFor(
     label,
@@ -541,6 +557,7 @@ try {
   feed.setMode(upgradeOnly ? "normal" : "offline");
   launch(exe, "baseline");
   const initial = await waitFor("renderer bridge", () => state(), 180_000);
+  await waitForPackagedBackend();
   assert(initial.enabled, `Updates disabled: ${initial.message}`);
   assert(initial.currentVersion === baseline, `Running ${initial.currentVersion}`);
   assert(
@@ -663,6 +680,7 @@ try {
   redirectFeed();
   launch(exe, "target");
   const relaunched = await waitFor("upgraded renderer bridge", () => state(), 180_000);
+  await waitForPackagedBackend();
   assert(relaunched.currentVersion === target, `Running ${relaunched.currentVersion}`);
   assert(relaunched.channel === initial.channel, "Upgrade changed the update channel preference");
   const upToDate = await check("normal");

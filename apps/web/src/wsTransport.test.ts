@@ -1,13 +1,26 @@
-import { noteWsSynchronized, noteWsResynchronizing } from "./wsConnectionState";
+import {
+  noteWsSynchronized,
+  noteWsResynchronizing,
+  noteWsSynchronizationError,
+} from "./wsConnectionState";
 import { serverBootstrapFixture } from "./test/serverBootstrap";
-import { F5_PROTOCOL_VERSION, F5_UPGRADE_REQUIRED_CLOSE_CODE } from "@t3tools/contracts";
+import {
+  F5_PROTOCOL_MIN_SERVER,
+  F5_PROTOCOL_VERSION,
+  F5_UPGRADE_REQUIRED_CLOSE_CODE,
+} from "@t3tools/contracts";
 import {
   getProtocolState,
   getServerSendLimits,
   resetProtocolStateForTests,
   protocolFetch,
 } from "./protocolState";
-import { ORCHESTRATION_WS_METHODS, WS_CHANNELS, WS_METHODS } from "@t3tools/contracts";
+import {
+  ORCHESTRATION_WS_METHODS,
+  WS_CHANNELS,
+  WS_METHOD_SINCE_PROTOCOL,
+  WS_METHODS,
+} from "@t3tools/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PROVIDER_UPDATE_TIMEOUT_MS } from "@t3tools/shared/providerUpdate";
 
@@ -21,10 +34,13 @@ import {
   isQueryRetryable,
   jitterReconnectDelay,
   ORPHAN_RELEASE_GRACE_MS,
+  REMOTE_PROTOCOL_REJECTED_MESSAGE,
+  UnconfirmedSubmissionError,
   WsRequestError,
   WsTransport,
 } from "./wsTransport";
 import { readRpcDiagnostics, resetRpcDiagnosticsForTests } from "./rpcDiagnostics";
+import { RpcRequestScheduler } from "./wsRequestScheduler";
 
 type WsEventType = "open" | "message" | "close" | "error";
 type WsEvent = { data?: unknown; type?: string; code?: number };
@@ -110,6 +126,7 @@ beforeEach(() => {
       href: "http://localhost:3020/app/",
       hash: "",
       hostname: "localhost",
+      origin: "http://localhost:3020",
       pathname: "/",
       port: "3020",
       protocol: "http:",
@@ -210,11 +227,11 @@ describe("WsTransport", () => {
     transport.reconnect();
     expect(fetcher).toHaveBeenCalledTimes(2);
     expect(fetcher.mock.calls[0]![1]!.signal?.aborted).toBe(true);
-    replies[0]!({ ok: true } as Response);
+    replies[0]!(Response.json({ authenticated: true }));
     await Promise.resolve();
     await Promise.resolve();
     expect(sockets).toHaveLength(0);
-    replies[1]!({ ok: true } as Response);
+    replies[1]!(Response.json({ authenticated: true }));
     await vi.advanceTimersByTimeAsync(0);
     expect(sockets).toHaveLength(1);
     transport.dispose();
@@ -263,6 +280,39 @@ describe("WsTransport", () => {
     expect(window.history.replaceState).toHaveBeenCalledWith(null, "", "/");
 
     transport.dispose();
+  });
+
+  it("checks a cookie session without the stale worker bearer and clears the stored bearer", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ authenticated: true }));
+    globalThis.fetch = fetchMock;
+    const worker = {
+      scriptURL: "http://localhost:3020/f5-browser-auth.js?v=2",
+      postMessage: vi.fn((_message, [port]: MessagePort[]) => {
+        port!.postMessage({});
+        port!.close();
+      }),
+    };
+    vi.stubGlobal("navigator", {
+      serviceWorker: {
+        controller: worker,
+        getRegistration: async () => ({ active: worker }),
+      },
+    });
+    const transport = new WsTransport();
+    try {
+      await vi.waitFor(() => expect(sockets).toHaveLength(1));
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/auth/status",
+        expect.objectContaining({ headers: { Authorization: "" }, credentials: "same-origin" }),
+      );
+      expect(worker.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ action: "clear", backend: "http://localhost:3020" }),
+        expect.any(Array),
+      );
+    } finally {
+      transport.dispose();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("routes valid push envelopes to channel listeners", () => {
@@ -519,6 +569,50 @@ describe("WsTransport", () => {
 
     transport.dispose();
   });
+
+  it("retries a lost socket quickly and backs off when the replacement also drops", () => {
+    const transport = new WsTransport("ws://localhost:3020");
+    getSocket().open();
+    getSocket().close();
+    vi.advanceTimersByTime(187);
+    expect(sockets).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(2);
+
+    getSocket().open();
+    getSocket().close();
+    vi.advanceTimersByTime(2_999);
+    expect(sockets).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(3);
+    transport.dispose();
+  });
+
+  it.each([false, true])(
+    "checks a socket after a long resume with inbound frames = %s",
+    async (receivesFrame) => {
+      const transport = new WsTransport("ws://localhost:3020");
+      const socket = getSocket();
+      socket.open();
+      const pendingRead = transport.request(WS_METHODS.serverGetConfig).catch(() => undefined);
+      Object.defineProperty(document, "visibilityState", { value: "hidden" });
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(10_000);
+      Object.defineProperty(document, "visibilityState", { value: "visible" });
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(socket.sent).toHaveLength(2);
+      if (receivesFrame) {
+        const { id } = JSON.parse(socket.sent[0]!) as { id: string };
+        socket.serverMessage(JSON.stringify({ id, result: {} }));
+      }
+      await vi.advanceTimersByTimeAsync(1_499);
+      expect(sockets).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sockets).toHaveLength(receivesFrame ? 1 : 2);
+      transport.dispose();
+      await pendingRead;
+    },
+  );
 
   it("coalesces focus, online, and visibility probes to one per ten seconds", async () => {
     const transport = new WsTransport("ws://localhost:3020");
@@ -804,6 +898,97 @@ it.each([undefined, { ...serverBootstrapFixture, protocolVersion: F5_PROTOCOL_VE
   },
 );
 
+it("accepts a remote environment's server inside the window but keeps local exact", () => {
+  const welcome = (protocolVersion: number, minClientProtocolVersion?: number) =>
+    JSON.stringify({
+      type: "push",
+      sequence: 1,
+      channel: WS_CHANNELS.serverWelcome,
+      data: {
+        cwd: "/repo",
+        projectName: "repo",
+        bootstrap: {
+          ...serverBootstrapFixture,
+          protocolVersion,
+          ...(minClientProtocolVersion === undefined ? {} : { minClientProtocolVersion }),
+        },
+      },
+    });
+  const remote = new WsTransport("ws://localhost:3020/", { id: "a".repeat(32) });
+  const remoteSocket = getSocket();
+  expect(new URL(remoteSocket.url).pathname).toBe("/env/" + "a".repeat(32) + "/");
+  expect(new URL(remoteSocket.url).searchParams.get("minServerProtocol")).toBe(
+    String(F5_PROTOCOL_MIN_SERVER),
+  );
+  remoteSocket.open();
+  // A newer remote that still accepts this client stays open and reports its protocol.
+  remoteSocket.serverMessage(welcome(F5_PROTOCOL_VERSION + 2, F5_PROTOCOL_VERSION));
+  expect(remoteSocket.readyState).toBe(MockWebSocket.OPEN);
+  expect(remote.serverProtocolVersion).toBe(F5_PROTOCOL_VERSION + 2);
+  expect(getProtocolState().upgradeRequired).toBe(false);
+  remote.dispose();
+
+  const refused = new WsTransport("ws://localhost:3020/", { id: "b".repeat(32) });
+  const refusedSocket = getSocket();
+  refusedSocket.open();
+  refusedSocket.serverMessage(welcome(F5_PROTOCOL_VERSION + 2));
+  expect(refusedSocket.readyState).toBe(MockWebSocket.CLOSED);
+  // A remote mismatch never asks the local renderer to reload.
+  expect(getProtocolState().upgradeRequired).toBe(false);
+  refused.dispose();
+
+  // A pre-window remote reports no floor and accepts only its own protocol, even when it sits
+  // inside this client's window.
+  const preWindow = new WsTransport("ws://localhost:3020/", { id: "c".repeat(32) });
+  const rejected = vi.fn();
+  preWindow.onProtocolRejected(rejected);
+  const preWindowSocket = getSocket();
+  preWindowSocket.open();
+  const pending = preWindow.request("server.probe", {}, { timeoutMs: null });
+  const failed = expect(pending).rejects.toThrow(REMOTE_PROTOCOL_REJECTED_MESSAGE);
+  preWindowSocket.serverMessage(welcome(F5_PROTOCOL_VERSION - 1));
+  expect(preWindowSocket.readyState).toBe(MockWebSocket.CLOSED);
+  expect(rejected).toHaveBeenCalledWith(REMOTE_PROTOCOL_REJECTED_MESSAGE);
+  preWindow.dispose();
+  return failed;
+});
+
+it("refuses a method the remote runtime predates on every remote request", async () => {
+  const since = WS_METHOD_SINCE_PROTOCOL as Record<string, number>;
+  since["test.newMethod"] = F5_PROTOCOL_VERSION + 1;
+  try {
+    const remote = new WsTransport("ws://localhost:3020/", {
+      id: "e".repeat(32),
+      name: () => "build box",
+    });
+    const socket = getSocket();
+    socket.open();
+    await expect(remote.request("test.newMethod", {})).rejects.toThrow(
+      "Update the runtime on build box to use this feature.",
+    );
+    expect(socket.sent).toHaveLength(0);
+    remote.dispose();
+  } finally {
+    delete since["test.newMethod"];
+  }
+});
+
+it("stops reconnecting a remote that closes with the protocol refusal code", () => {
+  const remote = new WsTransport("ws://localhost:3020/", { id: "d".repeat(32) });
+  const rejected = vi.fn();
+  remote.onProtocolRejected(rejected);
+  const socket = getSocket();
+  socket.open();
+  socket.close(F5_UPGRADE_REQUIRED_CLOSE_CODE);
+  expect(rejected).toHaveBeenCalledWith(REMOTE_PROTOCOL_REJECTED_MESSAGE);
+  expect(getProtocolState().upgradeRequired).toBe(false);
+  window.dispatchEvent(new Event("focus"));
+  window.dispatchEvent(new Event("online"));
+  vi.advanceTimersByTime(60_000);
+  expect(sockets).toHaveLength(1);
+  remote.dispose();
+});
+
 it.each([
   "/ws?token=secret",
   "./ws?token=secret",
@@ -812,6 +997,7 @@ it.each([
 ])("resolves %s and preserves authentication on reconnect", (input) => {
   const expected = new URL(input, window.location.href);
   expected.searchParams.set("protocol", String(F5_PROTOCOL_VERSION));
+  expected.searchParams.set("minServerProtocol", String(F5_PROTOCOL_MIN_SERVER));
   const transport = new WsTransport(input);
   expect(getSocket().url).toBe(expected.href);
   getSocket().open();
@@ -819,6 +1005,25 @@ it.each([
   vi.advanceTimersByTime(3_000);
   expect(getSocket().url).toBe(expected.href);
   transport.dispose();
+});
+
+it("obtains a fresh desktop bootstrap URL for each reconnect without overriding explicit URLs", () => {
+  let token = "first";
+  window.desktopBridge = {
+    getWsUrl: () => "ws://127.0.0.1:3773/?token=" + token,
+  } as never;
+  const transport = new WsTransport();
+  expect(new URL(getSocket().url).searchParams.get("token")).toBe("first");
+  token = "rotated";
+  transport.reconnect();
+  expect(new URL(getSocket().url).searchParams.get("token")).toBe("rotated");
+  transport.dispose();
+  const explicit = new WsTransport("wss://remote.example/?token=explicit");
+  token = "another";
+  explicit.reconnect();
+  expect(new URL(getSocket().url).hostname).toBe("remote.example");
+  expect(new URL(getSocket().url).searchParams.get("token")).toBe("explicit");
+  explicit.dispose();
 });
 
 it("rejects timeout-free websocket requests when HTTP reports an upgrade, without waiting for socket traffic", async () => {
@@ -875,6 +1080,197 @@ it("admits stop and answers during resynchronization but never queues mutations 
   ).rejects.toMatchObject({ code: "ConnectionNotReady" });
   transport.dispose();
 });
+
+const messageSubmission = {
+  submissionId: "submission-1",
+  command: { type: "thread.turn.start", commandId: "command-1", message: { text: "hello" } },
+  intent: "auto",
+};
+
+it("keeps a sent message pending through backoff and resends it after synchronization", async () => {
+  const transport = new WsTransport("ws://localhost:3020");
+  const first = getSocket();
+  first.open();
+  noteWsSynchronized();
+  const pending = transport.request(WS_METHODS.nextTurnQueueSubmit, messageSubmission, {
+    timeoutMs: 100,
+  });
+  const settled = vi.fn();
+  void pending.then(settled, settled);
+  const sent = first.sent[0]!;
+  first.close();
+
+  // A socket that fails to synchronize never spends a resend.
+  await vi.advanceTimersByTimeAsync(500);
+  const unsynchronized = getSocket();
+  unsynchronized.open();
+  expect(unsynchronized.sent).toEqual([]);
+  unsynchronized.close();
+  await vi.advanceTimersByTimeAsync(3_000);
+  const replacement = getSocket();
+  replacement.open();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(settled).not.toHaveBeenCalled();
+  expect(replacement.sent).toEqual([]);
+
+  noteWsSynchronized();
+  expect(replacement.sent).toEqual([sent]);
+  const { id } = JSON.parse(sent);
+  first.serverMessage(JSON.stringify({ id, result: "stale" }));
+  replacement.serverMessage(JSON.stringify({ id, result: "accepted" }));
+  await expect(pending).resolves.toBe("accepted");
+  transport.dispose();
+});
+
+it("resends a lost message at most twice", async () => {
+  const transport = new WsTransport("ws://localhost:3020");
+  getSocket().open();
+  noteWsSynchronized();
+  const pending = transport.request(WS_METHODS.nextTurnQueueSubmit, messageSubmission);
+  const rejected = expect(pending).rejects.toThrow("WebSocket connection closed.");
+  const sent = getSocket().sent[0]!;
+  for (const delay of [500, 3_000]) {
+    getSocket().close();
+    await vi.advanceTimersByTimeAsync(delay);
+    getSocket().open();
+    noteWsSynchronized();
+    expect(getSocket().sent).toEqual([sent]);
+  }
+  getSocket().close();
+  await rejected;
+
+  await vi.advanceTimersByTimeAsync(4_000);
+  getSocket().open();
+  noteWsSynchronized();
+  expect(getSocket().sent).toEqual([]);
+  transport.dispose();
+});
+
+it.each(["reconnect timeout", "synchronization failure"] as const)(
+  "stops a pending resend after %s and leaves the outcome unconfirmed",
+  async (failure) => {
+    const transport = new WsTransport("ws://localhost:3020");
+    getSocket().open();
+    noteWsSynchronized();
+    const pending = transport.request(WS_METHODS.nextTurnQueueSubmit, messageSubmission, {
+      timeoutMs: null,
+    });
+    const rejected = expect(pending).rejects.toBeInstanceOf(UnconfirmedSubmissionError);
+    getSocket().close();
+    await vi.advanceTimersByTimeAsync(500);
+    const replacement = getSocket();
+    replacement.open();
+    if (failure === "reconnect timeout") {
+      await vi.advanceTimersByTimeAsync(59_500);
+    } else {
+      noteWsSynchronizationError("Synchronization failed repeatedly. Reload the app to recover.");
+    }
+    await rejected;
+    noteWsSynchronized();
+    expect(replacement.sent).toEqual([]);
+    transport.dispose();
+  },
+);
+
+it("gives a resent message a full response deadline when its first attempt was nearly expired", async () => {
+  const transport = new WsTransport("ws://localhost:3020");
+  getSocket().open();
+  noteWsSynchronized();
+  const pending = transport.request(WS_METHODS.nextTurnQueueSubmit, messageSubmission, {
+    timeoutMs: 1_000,
+  });
+  const settled = vi.fn();
+  void pending.then(settled, settled);
+  const rejected = expect(pending).rejects.toMatchObject({
+    name: "UnconfirmedSubmissionError",
+    message: "Request timed out: nextTurnQueue.submit",
+  });
+  await vi.advanceTimersByTimeAsync(999);
+  getSocket().close();
+  await vi.advanceTimersByTimeAsync(500);
+  getSocket().open();
+  noteWsSynchronized();
+  expect(getSocket().sent).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(999);
+  expect(settled).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  await rejected;
+  transport.dispose();
+});
+
+it("leaves the outcome unconfirmed if the reconnect queue cannot admit the resend", async () => {
+  const transport = new WsTransport("ws://localhost:3020");
+  const socket = getSocket();
+  socket.open();
+  noteWsSynchronized();
+  const pending = transport.request(WS_METHODS.nextTurnQueueSubmit, messageSubmission);
+  const rejected = expect(pending).rejects.toBeInstanceOf(UnconfirmedSubmissionError);
+  vi.spyOn(RpcRequestScheduler.prototype, "enqueue").mockReturnValueOnce({
+    ok: false,
+    lane: "ordinary",
+  });
+  socket.close();
+  await rejected;
+  await vi.advanceTimersByTimeAsync(500);
+  getSocket().open();
+  noteWsSynchronized();
+  expect(getSocket().sent).toEqual([]);
+  transport.dispose();
+});
+
+it("does not replay unsent messages or other mutations on socket loss", async () => {
+  const transport = new WsTransport("ws://localhost:3020");
+  const socket = getSocket();
+  socket.open();
+  const unsent = transport.request(WS_METHODS.nextTurnQueueSubmit, messageSubmission);
+  const unsentRejected = expect(unsent).rejects.toMatchObject({ code: "ConnectionNotReady" });
+  const control = transport.request(WS_METHODS.nextTurnQueueSteer, { itemId: "queued-message" });
+  const controlRejected = expect(control).rejects.toThrow("WebSocket connection closed.");
+  expect(socket.sent).toHaveLength(1);
+  socket.close();
+  await unsentRejected;
+  await controlRejected;
+  await expect(
+    transport.request(WS_METHODS.nextTurnQueueSubmit, messageSubmission),
+  ).rejects.toMatchObject({ code: "ConnectionNotReady" });
+
+  await vi.advanceTimersByTimeAsync(500);
+  getSocket().open();
+  noteWsSynchronized();
+  expect(getSocket().sent).toEqual([]);
+  transport.dispose();
+});
+
+it.each(["abort", "dispose", "upgrade"] as const)(
+  "settles a pending resend when it is stopped by %s",
+  async (stop) => {
+    const transport = new WsTransport("ws://localhost:3020");
+    const controller = new AbortController();
+    getSocket().open();
+    noteWsSynchronized();
+    const pending = transport.request(WS_METHODS.nextTurnQueueSubmit, messageSubmission, {
+      signal: controller.signal,
+    });
+    const rejected = expect(pending).rejects.toThrow(
+      stop === "abort" ? "aborted" : stop === "dispose" ? "Transport disposed" : "F5 was updated",
+    );
+    getSocket().close();
+    if (stop === "abort") controller.abort();
+    else if (stop === "dispose") transport.dispose();
+    else {
+      await vi.advanceTimersByTimeAsync(500);
+      getSocket().close(F5_UPGRADE_REQUIRED_CLOSE_CODE);
+    }
+    await rejected;
+    await vi.advanceTimersByTimeAsync(1_000);
+    if (stop === "abort") {
+      getSocket().open();
+      noteWsSynchronized();
+      expect(getSocket().sent).toEqual([]);
+    }
+    transport.dispose();
+  },
+);
 
 it("honours retryAfterMs for busy reads without replaying rejected mutations", async () => {
   const transport = new WsTransport("ws://localhost:3020");
@@ -941,6 +1337,51 @@ describe("admission-aware scheduling", () => {
     });
 
   beforeEach(() => resetRpcDiagnosticsForTests());
+
+  it("preserves the unknown outcome when a queued resend expires waiting for the runtime", async () => {
+    const { transport, socket } = connectSynchronized();
+    const pending = transport.request(WS_METHODS.nextTurnQueueSubmit, messageSubmission, {
+      timeoutMs: 100,
+    });
+    const rejected = expect(pending).rejects.toBeInstanceOf(UnconfirmedSubmissionError);
+    socket.close();
+    await vi.advanceTimersByTimeAsync(500);
+    const replacement = getSocket();
+    replacement.open();
+    replacement.serverMessage(welcome({ state: "starting", revision: 1 }));
+    noteWsSynchronized();
+    await vi.advanceTimersByTimeAsync(100);
+    await rejected;
+    replacement.serverMessage(readiness({ state: "ready", revision: 2 }));
+    expect(replacement.sent).toEqual([]);
+    transport.dispose();
+  });
+
+  it("does not spend a reconnect resend on ServerStarting retries within the same socket", async () => {
+    const { transport, socket } = connectSynchronized();
+    const pending = transport.request(WS_METHODS.nextTurnQueueSubmit, messageSubmission);
+    const frame = socket.sent[0]!;
+    const { id } = JSON.parse(frame);
+    socket.close();
+    await vi.advanceTimersByTimeAsync(500);
+    const second = getSocket();
+    second.open();
+    noteWsSynchronized();
+    second.serverMessage(
+      JSON.stringify({ id, error: { code: "ServerStarting", message: "Starting" } }),
+    );
+    second.serverMessage(readiness({ state: "ready", revision: 1 }));
+    expect(second.sent).toEqual([frame, frame]);
+    second.close();
+    await vi.advanceTimersByTimeAsync(3_000);
+    const third = getSocket();
+    third.open();
+    noteWsSynchronized();
+    expect(third.sent).toEqual([frame]);
+    respond(third, id, { result: "accepted" });
+    await expect(pending).resolves.toBe("accepted");
+    transport.dispose();
+  });
 
   it("sends at most eight ordinary requests and releases a slot per response", async () => {
     const { transport, socket } = connectSynchronized();
@@ -1034,6 +1475,22 @@ describe("admission-aware scheduling", () => {
     respond(socket, sentEnvelopes(socket)[0]!.id);
     expect(socket.sent).toHaveLength(8);
     expect(readRpcDiagnostics().counters.rpcQueueExpired).toBe(1);
+    transport.dispose();
+    await Promise.all(blockers);
+  });
+  it("bounds queued Codex configuration reads without adding an execution timeout", async () => {
+    const { transport, socket } = connectSynchronized();
+    const blockers = Array.from({ length: 8 }, () =>
+      transport.request("projects.writeFile", {}, { timeoutMs: null }).catch(() => undefined),
+    );
+    const read = transport.request("server.codexConfiguration", {
+      instanceId: "codex",
+      action: { type: "read" },
+    });
+    const rejected = expect(read).rejects.toMatchObject({ code: "QueueExpired" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await rejected;
+    expect(socket.sent).toHaveLength(8);
     transport.dispose();
     await Promise.all(blockers);
   });
@@ -1356,6 +1813,7 @@ describe("admission-aware scheduling", () => {
       "BackgroundShed",
       "RpcQueueFull",
       "ResponseEncodeFailed",
+      "WorkspaceSearchRestricted",
     ])
       expect(isQueryRetryable(new WsRequestError("x", code))).toBe(false);
     expect(isQueryRetryable(new DOMException("aborted", "AbortError"))).toBe(false);

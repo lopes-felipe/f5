@@ -5,6 +5,7 @@ import {
   type ForgeAction,
   type ForgeCapabilities,
   type PrHubCheck,
+  type PrReviewDecision,
   type SourceControlPullRequestAction,
   type SourceControlPullRequestRef,
 } from "@t3tools/contracts";
@@ -12,6 +13,7 @@ import { quoteGitPatchPath, unquoteGitPatchPath } from "@t3tools/shared/gitPatch
 import { parseSourceControlPullRequestUrl } from "@t3tools/shared/sourceControl";
 import type { PrReviewPosition } from "@t3tools/shared/prReview";
 import { forgeRequestBudget, updateForgeRequestBudget } from "./forgeRequestBudget.ts";
+import { completionCandidates } from "../prHub/completionCandidates.ts";
 import { gitLabHeadPipelineChecks, gitLabTriggerJobChecks } from "./gitLabPipelineChecks.ts";
 import { markRequiredForgejoChecks } from "./forgejoRequiredChecks.ts";
 import {
@@ -43,6 +45,8 @@ export interface ForgeDetail extends SourceControlPullRequestSummary {
   readonly raw: Readonly<Record<string, unknown>>;
   readonly checks?: ReadonlyArray<PrHubCheck>;
   readonly checksComplete?: boolean;
+  readonly reviewDecision?: PrReviewDecision;
+  readonly viewerCanDeleteBranch?: boolean;
 }
 export interface ForgeCommentInput {
   readonly ref: SourceControlPullRequestRef;
@@ -63,15 +67,59 @@ export interface ForgeWorkflowRun {
   readonly attempt: number;
   readonly completed: boolean;
 }
+export type ForgeRepositoryContent =
+  | {
+      readonly kind: "file";
+      readonly path: string;
+      readonly size: number;
+      /** Null when the forge didn't return the content (too large) or it isn't UTF-8 text. */
+      readonly text: string | null;
+      readonly binary: boolean;
+    }
+  | {
+      readonly kind: "directory";
+      readonly path: string;
+      readonly entries: ReadonlyArray<{
+        readonly name: string;
+        readonly type: "file" | "dir" | "symlink" | "submodule";
+        readonly size: number;
+      }>;
+    };
 export interface ForgeProvider extends SourceControlProvider {
+  /** A file or directory listing at `revision` (the default branch when omitted). Read-only. */
+  readonly readRepositoryContent?: (input: {
+    readonly ref: SourceControlPullRequestRef;
+    readonly path: string;
+    readonly revision?: string | undefined;
+  }) => Effect.Effect<ForgeRepositoryContent, SourceControlProviderError>;
+  readonly openChangeRequest?: (input: {
+    readonly ref: SourceControlPullRequestRef;
+    readonly head: string;
+    readonly base?: string | undefined;
+    readonly title: string;
+    readonly body: string;
+    readonly draft: boolean;
+  }) => Effect.Effect<ForgeDetail, SourceControlProviderError>;
+  readonly completions?: (
+    ref: SourceControlPullRequestRef,
+    input: { readonly sigil: "@" | "#" | "!"; readonly query: string },
+  ) => Effect.Effect<
+    ReadonlyArray<import("@t3tools/contracts").PrHubCompletion>,
+    SourceControlProviderError
+  >;
   readonly forgeCapabilities: ForgeCapabilities;
   readonly listPullRequests: (
     ref: SourceControlPullRequestRef,
     limit?: number,
+    options?: { readonly state: "open" | "closed" | "merged" | "all" },
   ) => Effect.Effect<ReadonlyArray<ForgeDetail>, SourceControlProviderError>;
   readonly getDetail: (
     ref: SourceControlPullRequestRef,
-    options?: { readonly checks?: boolean },
+    options?: {
+      readonly checks?: boolean;
+      readonly branchPermission?: boolean;
+      readonly review?: boolean;
+    },
   ) => Effect.Effect<ForgeDetail, SourceControlProviderError>;
   readonly getFiles: (
     ref: SourceControlPullRequestRef,
@@ -89,7 +137,13 @@ export interface ForgeProvider extends SourceControlProvider {
     input: ForgeCommentInput,
   ) => Effect.Effect<unknown, SourceControlProviderError>;
   readonly submitReview: (
-    input: ForgeCommentInput & { readonly verdict: "comment" | "approve" | "request-changes" },
+    input: ForgeCommentInput & {
+      readonly verdict: "comment" | "approve" | "request-changes";
+      readonly comments?: Extract<
+        import("@t3tools/contracts").ForgeMutationPayload,
+        { kind: "review" }
+      >["comments"];
+    },
   ) => Effect.Effect<unknown, SourceControlProviderError>;
   readonly performAction: (input: {
     readonly ref: SourceControlPullRequestRef;
@@ -135,6 +189,7 @@ export interface ForgeProvider extends SourceControlProvider {
   }) => Effect.Effect<unknown, SourceControlProviderError>;
   readonly listReviewerCandidates: (
     ref: SourceControlPullRequestRef,
+    detail?: ForgeDetail,
   ) => Effect.Effect<unknown, SourceControlProviderError>;
   readonly setLabels: (input: {
     readonly ref: SourceControlPullRequestRef;
@@ -238,6 +293,8 @@ export function makeForgeSourceControlProvider(options: {
     body?: unknown,
     raw = false,
     repositoryOverride?: string,
+    graphql = false,
+    extraHeaders?: Readonly<Record<string, string>>,
   ) =>
     Effect.gen(function* () {
       const a = yield* account(ref, cwd);
@@ -263,7 +320,10 @@ export function makeForgeSourceControlProvider(options: {
           "Bitbucket repositories must be specified as workspace/repository.",
           "forbidden",
         );
-      const url = `${root(repositoryOverride ? { ...a, repository: repositoryOverride } : a)}${suffix}${kind === "azure-devops" ? `${suffix.includes("?") ? "&" : "?"}api-version=7.1` : ""}`;
+      const url =
+        graphql && kind === "gitlab"
+          ? "https://" + a.host + "/api/graphql"
+          : `${root(repositoryOverride ? { ...a, repository: repositoryOverride } : a)}${suffix}${kind === "azure-devops" ? `${suffix.includes("?") ? "&" : "?"}api-version=7.1` : ""}`;
       const budget = forgeRequestBudget(a);
       if (!budget)
         return yield* error(method, "The bounded account request budget is full.", "rate_limited");
@@ -286,6 +346,7 @@ export function makeForgeSourceControlProvider(options: {
               try: async (signal) => {
                 const headers: Record<string, string> = {
                   Accept: raw ? "text/plain" : "application/json",
+                  ...extraHeaders,
                 };
                 if (kind === "gitlab") headers["PRIVATE-TOKEN"] = a.token;
                 else
@@ -493,11 +554,284 @@ export function makeForgeSourceControlProvider(options: {
         return yield* error("reference", "Invalid pull request reference.", "invalid_response");
       return ref;
     });
-  const getDetail = (ref: SourceControlPullRequestRef, options?: { readonly checks?: boolean }) =>
+  const gitLabGraphql = (
+    ref: SourceControlPullRequestRef,
+    query: string,
+    variables: Record<string, unknown>,
+  ) =>
+    request(
+      ref,
+      undefined,
+      "",
+      "POST",
+      {
+        query,
+        variables: { fullPath: ref.repository, ...variables },
+      },
+      false,
+      undefined,
+      true,
+    ).pipe(
+      Effect.flatMap((value) => {
+        const data = object(object(value).data);
+        return rows(object(value).errors).length || !Object.keys(data).length
+          ? Effect.fail(
+              error(
+                "graphql",
+                "GitLab returned an incomplete GraphQL response.",
+                "invalid_response",
+              ),
+            )
+          : Effect.succeed(data);
+      }),
+    );
+  const gitLabOptional = <A>(read: Effect.Effect<A, SourceControlProviderError>, fallback: A) =>
+    read.pipe(Effect.orElseSucceed(() => fallback));
+  const gitLabSourceBranch = (ref: SourceControlPullRequestRef) =>
+    gitLabGraphql(
+      ref,
+      `query($fullPath: ID!, $iid: String!) {
+        project(fullPath: $fullPath) {
+          mergeRequest(iid: $iid) {
+            state sourceBranch diffHeadSha
+            sourceProject { fullPath }
+            userPermissions { removeSourceBranch }
+          }
+        }
+      }`,
+      { iid: String(ref.number) },
+    ).pipe(Effect.map((data) => object(object(data.project).mergeRequest)));
+  const gitLabDiscussions = (ref: SourceControlPullRequestRef, compare: boolean) =>
+    Effect.gen(function* () {
+      const discussions = yield* pagedRows(ref, pull(ref) + "/discussions");
+      if (!discussions.length) return discussions;
+      const edits = new Map<string, string>();
+      let after: string | null = null;
+      const query = `query($fullPath: ID!, $iid: String!, $after: String) {
+        project(fullPath: $fullPath) {
+          mergeRequest(iid: $iid) {
+            notes(first: 100, after: $after) {
+              pageInfo { hasNextPage endCursor }
+              nodes { id lastEditedAt lastEditedBy { username } resolved }
+            }
+          }
+        }
+      }`;
+      const refs =
+        compare &&
+        discussions.some((discussion) => rows(discussion.notes).some((note) => note.position))
+          ? yield* gitLabOptional(
+              request(ref, undefined, pull(ref)).pipe(
+                Effect.map((value) => object(object(value).diff_refs)),
+              ),
+              {},
+            )
+          : {};
+      // The fresh timeline owns edit timestamps, including when a watch also reads threads.
+      for (let page = 0; !compare && page < 10; page++) {
+        const data = yield* gitLabOptional(
+          gitLabGraphql(ref, query, { iid: String(ref.number), after }),
+          {},
+        );
+        const notes = object(object(object(data.project).mergeRequest).notes);
+        for (const note of rows(notes.nodes)) {
+          const id = text(note.id).trim().split("/").at(-1);
+          const edited = text(note.lastEditedAt);
+          // Resolution can advance the stamp while retaining the previous text editor.
+          if (
+            id &&
+            /^\d+$/.test(id) &&
+            edited &&
+            text(object(note.lastEditedBy).username).trim() &&
+            note.resolved !== true
+          )
+            edits.set(id, edited);
+        }
+        const pageInfo = object(notes.pageInfo);
+        const cursor = text(pageInfo.endCursor);
+        if (pageInfo.hasNextPage !== true || !cursor || cursor === after) break;
+        after = cursor;
+      }
+      const keys = ["base_sha", "start_sha", "head_sha"] as const;
+      return discussions.map((discussion) => {
+        const notes = rows(discussion.notes).filter((note) => note.system !== true);
+        const root = notes[0];
+        const position = object(root?.position);
+        const outdated =
+          keys.every((key) => text(position[key]) && text(refs[key])) &&
+          keys.some((key) => position[key] !== refs[key]);
+        const overviewFinding =
+          discussion.individual_note !== true &&
+          root?.resolvable === true &&
+          root.resolved !== true &&
+          !position.new_path &&
+          !position.old_path;
+        return {
+          ...discussion,
+          isOutdated: outdated,
+          overviewFinding,
+          notes: notes.map((note, index) => ({
+            ...note,
+            updated_at: compare ? note.updated_at : (edits.get(String(note.id)) ?? null),
+            overviewFinding: overviewFinding && index === 0,
+            web_url:
+              text(note.web_url) ||
+              "https://" +
+                ref.host +
+                "/" +
+                ref.repository +
+                "/-/merge_requests/" +
+                ref.number +
+                "#note_" +
+                String(note.id),
+          })),
+        };
+      });
+    });
+  const gitLabListFacts = (
+    ref: SourceControlPullRequestRef,
+    details: ReadonlyArray<ForgeDetail>,
+    includePipeline = true,
+  ) =>
+    Effect.gen(function* () {
+      if (!details.length) return details;
+      const readListFacts = (reviewFields: string) =>
+        gitLabGraphql(
+          ref,
+          `query($fullPath: ID!, $iids: [String!]) {
+            metadata { enterprise }
+            project(fullPath: $fullPath) {
+              mergeRequests(iids: $iids, first: 100) {
+                nodes {
+                  iid approved approvedBy(first: 1) { nodes { username } }
+                  ${reviewFields}
+                  ${includePipeline ? "headPipeline { status }" : ""}
+                }
+              }
+            }
+          }`,
+          { iids: details.map((detail) => String(detail.number)) },
+        );
+      const data = yield* gitLabOptional(
+        readListFacts("changeRequesters(first: 1) { nodes { username } }").pipe(
+          Effect.catchIf(
+            (cause) => cause.kind === "invalid_response",
+            () =>
+              readListFacts(
+                "reviewers(first: 20) { pageInfo { hasNextPage endCursor } nodes { mergeRequestInteraction { reviewState } } }",
+              ),
+          ),
+        ),
+        {},
+      );
+      const facts = new Map(
+        rows(object(object(data.project).mergeRequests).nodes).map((row) => [Number(row.iid), row]),
+      );
+      return yield* Effect.forEach(
+        details,
+        (detail) =>
+          Effect.gen(function* (): Effect.fn.Return<ForgeDetail, SourceControlProviderError> {
+            const row = facts.get(detail.number);
+            if (!row) return detail;
+            const approvals = object(row.approvedBy).nodes;
+            const hasApprovals = Array.isArray(approvals) && approvals.length > 0;
+            const enterprise = object(data.metadata).enterprise;
+            const changeRequesters = object(row.changeRequesters).nodes;
+            const requested = (reviewers: Json) =>
+              rows(reviewers.nodes).some(
+                (reviewer) =>
+                  object(reviewer.mergeRequestInteraction).reviewState === "REQUESTED_CHANGES",
+              );
+            let reviewers = object(row.reviewers);
+            let changesRequested = Array.isArray(changeRequesters)
+              ? changeRequesters.length > 0
+              : requested(reviewers);
+            const cursors = new Set<string>();
+            while (
+              !Array.isArray(changeRequesters) &&
+              !changesRequested &&
+              object(reviewers.pageInfo).hasNextPage === true &&
+              cursors.size < 10
+            ) {
+              const after = text(object(reviewers.pageInfo).endCursor);
+              if (!after || cursors.has(after)) break;
+              cursors.add(after);
+              const next = yield* gitLabOptional(
+                gitLabGraphql(
+                  ref,
+                  `query($fullPath: ID!, $iid: String!, $after: String!) {
+              project(fullPath: $fullPath) {
+                mergeRequest(iid: $iid) {
+                  reviewers(first: 100, after: $after) {
+                    pageInfo { hasNextPage endCursor }
+                    nodes { mergeRequestInteraction { reviewState } }
+                  }
+                }
+              }
+            }`,
+                  { iid: String(detail.number), after },
+                ),
+                {},
+              );
+              const page = object(object(object(next.project).mergeRequest).reviewers);
+              if (!Array.isArray(page.nodes)) break;
+              reviewers = page;
+              changesRequested = requested(reviewers);
+            }
+            const reviewIncomplete =
+              !Array.isArray(changeRequesters) && object(reviewers.pageInfo).hasNextPage === true;
+            const reviewDecision = changesRequested
+              ? "changes_requested"
+              : reviewIncomplete || typeof row.approved !== "boolean" || !Array.isArray(approvals)
+                ? undefined
+                : row.approved
+                  ? hasApprovals
+                    ? "approved"
+                    : "none"
+                  : hasApprovals || enterprise === true
+                    ? "review_required"
+                    : enterprise === false
+                      ? "none"
+                      : undefined;
+            return {
+              ...detail,
+              ...(reviewDecision === undefined ? {} : { reviewDecision }),
+              ...(Object.hasOwn(row, "headPipeline")
+                ? {
+                    raw: { ...detail.raw, head_pipeline: row.headPipeline },
+                    checks: gitLabHeadPipelineChecks(row.headPipeline),
+                    checksComplete: row.headPipeline == null,
+                  }
+                : {}),
+            };
+          }),
+        { concurrency: 4 },
+      );
+    });
+  const getDetail = (
+    ref: SourceControlPullRequestRef,
+    options?: {
+      readonly checks?: boolean;
+      readonly branchPermission?: boolean;
+      readonly review?: boolean;
+    },
+  ) =>
     request(ref, undefined, pull(ref)).pipe(
       Effect.flatMap((value) =>
         Effect.gen(function* () {
           let detail = summary(value, ref);
+          if (kind === "gitlab" && options?.review && detail.state === "open") {
+            const [facts] = yield* gitLabListFacts(ref, [detail], false);
+            if (facts?.reviewDecision !== undefined)
+              detail = { ...detail, reviewDecision: facts.reviewDecision };
+          }
+          if (kind === "gitlab" && options?.branchPermission && detail.state !== "open") {
+            const source = yield* gitLabOptional(gitLabSourceBranch(ref), {});
+            detail = {
+              ...detail,
+              viewerCanDeleteBranch: object(source.userPermissions).removeSourceBranch === true,
+            };
+          }
           if (kind === "gitlab" && detail.isCrossRepository) {
             const source = object(value).source_project_id;
             const project = object(
@@ -738,6 +1072,62 @@ export function makeForgeSourceControlProvider(options: {
     if (input.verdict === "comment") return writeComment(input);
     if ((kind === "gitlab" || kind === "bitbucket") && input.body.trim())
       return unsupported("review body requires a separate durable comment step");
+    if (kind === "gitlab" && input.verdict === "request-changes")
+      return Effect.gen(function* () {
+        const viewer = yield* account(input.ref);
+        if (!viewer.login.trim())
+          return yield* error(
+            "request-changes",
+            "The current GitLab reviewer is unavailable.",
+            "unauthenticated",
+          );
+        const target = { projectPath: input.ref.repository, iid: String(input.ref.number) };
+        const mutations = [
+          {
+            name: "mergeRequestSetReviewers",
+            query:
+              "mutation($projectPath: ID!, $iid: String!, $reviewers: [String!]!) { mergeRequestSetReviewers(input: { projectPath: $projectPath, iid: $iid, reviewerUsernames: $reviewers, operationMode: APPEND }) { errors } }",
+            variables: { ...target, reviewers: [viewer.login] },
+          },
+          {
+            name: "mergeRequestRequestChanges",
+            query:
+              "mutation($projectPath: ID!, $iid: String!) { mergeRequestRequestChanges(input: { projectPath: $projectPath, iid: $iid }) { errors } }",
+            variables: target,
+          },
+        ];
+        for (const mutation of mutations) {
+          const result = object(
+            yield* request(
+              input.ref,
+              undefined,
+              "",
+              "POST",
+              { query: mutation.query, variables: mutation.variables },
+              false,
+              undefined,
+              true,
+            ),
+          );
+          const payload = object(object(result.data)[mutation.name]);
+          const errors = payload.errors;
+          if ((Array.isArray(result.errors) && result.errors.length) || !Array.isArray(errors))
+            return yield* error(
+              "request-changes",
+              "GitLab refused the review mutation or returned an invalid response.",
+              "invalid_response",
+              true,
+            );
+          if (errors.length)
+            return yield* error(
+              "request-changes",
+              "GitLab refused it: " + errors.map(String).join("; "),
+              "generic",
+              true,
+            );
+        }
+        return { state: "changes_requested" };
+      });
     if (kind === "gitlab")
       return request(input.ref, undefined, `${pull(input.ref)}/approve`, "POST", {
         sha: input.headSha,
@@ -1036,20 +1426,223 @@ export function makeForgeSourceControlProvider(options: {
     input: { cwd: string; url: string },
     fn: (ref: SourceControlPullRequestRef) => Effect.Effect<unknown, SourceControlProviderError>,
   ) => refFrom(input.url, input.cwd).pipe(Effect.flatMap(fn), Effect.asVoid);
+  const createChangeRequest = (input: {
+    readonly ref?: SourceControlPullRequestRef;
+    readonly cwd?: string;
+    readonly base: string;
+    readonly head: string;
+    readonly title: string;
+    readonly body: string;
+    readonly draft?: boolean;
+  }) =>
+    request(
+      input.ref,
+      input.cwd,
+      kind === "gitlab" ? "/merge_requests" : kind === "forgejo" ? "/pulls" : "/pullrequests",
+      "POST",
+      kind === "gitlab"
+        ? {
+            source_branch: input.head,
+            target_branch: input.base,
+            title:
+              input.draft && !/^(?:Draft:|\[Draft\]|\(Draft\))/iu.test(input.title)
+                ? "Draft: " + input.title
+                : input.title,
+            description: input.body,
+          }
+        : kind === "bitbucket"
+          ? {
+              title: input.title,
+              description: input.body,
+              source: { branch: { name: input.head } },
+              destination: { branch: { name: input.base } },
+            }
+          : kind === "forgejo"
+            ? { title: input.title, body: input.body, head: input.head, base: input.base }
+            : {
+                title: input.title,
+                description: input.body,
+                sourceRefName: "refs/heads/" + input.head,
+                targetRefName: "refs/heads/" + input.base,
+                ...(input.draft ? { isDraft: true } : {}),
+              },
+    );
+  const repositoryDefaultBranch = (value: unknown) =>
+    text(
+      object(value).default_branch ??
+        object(object(value).mainbranch).name ??
+        object(value).defaultBranch,
+    ).replace(/^refs\/heads\//, "") || null;
   return {
     kind,
-    listPullRequests: (ref, limit = 100) =>
+    ...(kind === "gitlab"
+      ? ({
+          deletePullRequestBranch: (input) =>
+            Effect.gen(function* () {
+              const ref = parseSourceControlPullRequestUrl(input.url, "gitlab");
+              const refused = (detail: string) =>
+                error("delete-branch", detail, "forbidden", false);
+              if (!ref) return yield* refused("Invalid GitLab merge request reference.");
+              const source = yield* gitLabSourceBranch(ref);
+              const repository = text(object(source.sourceProject).fullPath);
+              const branch = text(source.sourceBranch);
+              const headOid = text(source.diffHeadSha);
+              if (
+                !["closed", "merged"].includes(text(source.state).toLowerCase()) ||
+                !repository ||
+                !branch ||
+                !headOid ||
+                headOid !== input.expectedHeadOid
+              )
+                return yield* refused(
+                  "The closed or merged request's source branch could not be verified.",
+                );
+              const endpoint = "/repository/branches/" + enc(branch);
+              const current = yield* request(
+                ref,
+                undefined,
+                endpoint,
+                "GET",
+                undefined,
+                false,
+                repository,
+              ).pipe(
+                Effect.catchIf(
+                  (cause) => input.inspectOnly === true && cause.kind === "not_found",
+                  (cause) =>
+                    Effect.gen(function* () {
+                      const pattern = "^" + branch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$";
+                      const branches = yield* request(
+                        ref,
+                        undefined,
+                        "/repository/branches?per_page=1&regex=" + enc(pattern),
+                        "GET",
+                        undefined,
+                        false,
+                        repository,
+                      );
+                      if (!Array.isArray(branches) || branches.length !== 0) return yield* cause;
+                      return null;
+                    }),
+                ),
+              );
+              const result = { host: ref.host, repository, branch, headOid };
+              if (current === null && input.inspectOnly) return { ...result, absent: true };
+              const commit = object(object(current).commit);
+              if (object(current).default !== false || commit.id !== headOid)
+                return yield* refused(
+                  "The source branch is the default branch or its head changed.",
+                );
+              if (input.inspectOnly) return { ...result, absent: false };
+              if (object(source.userPermissions).removeSourceBranch !== true)
+                return yield* refused("GitLab does not allow you to delete this source branch.");
+              const authoredAt = Date.parse(text(commit.authored_date));
+              // GitLab compares author dates here. A concurrent push with an older or equal
+              // author date can still move the branch between the SHA read and the delete.
+              yield* request(
+                ref,
+                undefined,
+                endpoint,
+                "DELETE",
+                undefined,
+                false,
+                repository,
+                false,
+                Number.isFinite(authoredAt)
+                  ? { "If-Unmodified-Since": new Date(authoredAt).toUTCString() }
+                  : undefined,
+              );
+              return { ...result, absent: true };
+            }),
+        } satisfies Pick<ForgeProvider, "deletePullRequestBranch">)
+      : {}),
+    openChangeRequest: (input) =>
+      Effect.gen(function* () {
+        const { ref, head } = input;
+        if (input.draft && (kind === "bitbucket" || kind === "forgejo"))
+          return yield* unsupported("open a draft pull request");
+        const query =
+          kind === "gitlab"
+            ? "/merge_requests?state=opened&source_branch=" + enc(head)
+            : kind === "azure-devops"
+              ? "/pullrequests?searchCriteria.status=active&searchCriteria.sourceRefName=" +
+                enc("refs/heads/" + head)
+              : kind === "bitbucket"
+                ? "/pullrequests?state=OPEN&q=" + enc("source.branch.name=" + JSON.stringify(head))
+                : "/pulls?state=open";
+        const existing = (yield* pagedRows(ref, query))
+          .map((item) => summary(item, ref))
+          .filter((item) => item.headRefName === head && item.isCrossRepository !== true);
+        if (existing.length > 1)
+          return yield* error(
+            "create",
+            "More than one open pull request uses this branch.",
+            "generic",
+          );
+        if (existing[0]) return existing[0];
+        const base = input.base ?? repositoryDefaultBranch(yield* request(ref, undefined, ""));
+        if (!base || base === head)
+          return yield* error(
+            "create",
+            "Select a base branch different from the pushed branch.",
+            "generic",
+          );
+        const created = yield* createChangeRequest({
+          ref,
+          base,
+          head,
+          title: input.title,
+          body: input.body,
+          draft: input.draft,
+        });
+        const result = summary(object(created), ref);
+        if (!Number.isSafeInteger(result.number) || result.number < 1)
+          return yield* error(
+            "create",
+            "The forge returned an invalid pull request reference.",
+            "invalid_response",
+          );
+        return result;
+      }),
+    listPullRequests: (ref, limit = 100, options) =>
       request(
         ref,
         undefined,
         kind === "gitlab"
-          ? `/merge_requests?state=opened&per_page=${Math.min(limit, 100)}`
+          ? "/merge_requests?state=" +
+              (options?.state === "open" || !options ? "opened" : options.state) +
+              "&per_page=" +
+              Math.min(limit, 100)
           : kind === "forgejo"
-            ? `/pulls?state=open&limit=${Math.min(limit, 100)}`
+            ? "/pulls?state=" +
+              (options?.state === "merged" ? "closed" : (options?.state ?? "open")) +
+              "&limit=" +
+              Math.min(limit, 100)
             : kind === "bitbucket"
-              ? `/pullrequests?state=OPEN&pagelen=${Math.min(limit, 100)}`
-              : `/pullrequests?searchCriteria.status=active&$top=${Math.min(limit, 100)}`,
-      ).pipe(Effect.map((value) => rows(value).map((value) => summary(value, ref)))),
+              ? "/pullrequests?" +
+                {
+                  open: "state=OPEN",
+                  merged: "state=MERGED",
+                  closed: "state=DECLINED&state=SUPERSEDED",
+                  all: "state=OPEN&state=MERGED&state=DECLINED&state=SUPERSEDED",
+                }[options?.state ?? "open"] +
+                "&pagelen=" +
+                Math.min(limit, 100)
+              : "/pullrequests?searchCriteria.status=" +
+                {
+                  open: "active",
+                  merged: "completed",
+                  closed: "abandoned",
+                  all: "all",
+                }[options?.state ?? "open"] +
+                "&$top=" +
+                Math.min(limit, 100),
+      ).pipe(
+        Effect.map((value) => rows(value).map((value) => summary(value, ref))),
+        Effect.flatMap((details) =>
+          kind === "gitlab" ? gitLabListFacts(ref, details) : Effect.succeed(details),
+        ),
+      ),
     forgeCapabilities: caps,
     capability,
     capabilities: SOURCE_CONTROL_PULL_REQUEST_ACTIONS.map(capability),
@@ -1073,44 +1666,43 @@ export function makeForgeSourceControlProvider(options: {
     performAction,
     setReviewers,
     getReviewThreads: (ref) =>
-      kind !== "forgejo"
-        ? pagedRows(
-            ref,
-            `${pull(ref)}/${kind === "gitlab" ? "discussions" : kind === "azure-devops" ? "threads" : "comments"}`,
-          )
-        : pagedRows(ref, `${pull(ref)}/reviews`).pipe(
-            Effect.flatMap((reviews) =>
-              Effect.forEach(
-                reviews,
-                (review) =>
-                  pagedRows(ref, `${pull(ref)}/reviews/${Number(review.id)}/comments`).pipe(
-                    Effect.map((comments) => ({ ...review, comments })),
-                  ),
-                { concurrency: 4 },
-              ),
-            ),
-          ),
-    getComments: (ref) =>
-      kind === "forgejo"
-        ? Effect.all([
-            pagedRows(ref, `${issue(ref)}/comments`),
-            pagedRows(ref, `${pull(ref)}/reviews`).pipe(
+      kind === "gitlab"
+        ? gitLabDiscussions(ref, true)
+        : kind !== "forgejo"
+          ? pagedRows(ref, `${pull(ref)}/${kind === "azure-devops" ? "threads" : "comments"}`)
+          : pagedRows(ref, `${pull(ref)}/reviews`).pipe(
               Effect.flatMap((reviews) =>
                 Effect.forEach(
-                  rows(reviews),
+                  reviews,
                   (review) =>
-                    pagedRows(ref, `${pull(ref)}/reviews/${enc(String(review.id))}/comments`).pipe(
+                    pagedRows(ref, `${pull(ref)}/reviews/${Number(review.id)}/comments`).pipe(
                       Effect.map((comments) => ({ ...review, comments })),
                     ),
                   { concurrency: 4 },
                 ),
               ),
             ),
-          ]).pipe(Effect.map(([comments, reviews]) => [...rows(comments), ...reviews]))
-        : pagedRows(
-            ref,
-            `${pull(ref)}/${kind === "gitlab" ? "discussions" : kind === "azure-devops" ? "threads" : "comments"}`,
-          ),
+    getComments: (ref) =>
+      kind === "gitlab"
+        ? gitLabDiscussions(ref, false)
+        : kind === "forgejo"
+          ? Effect.all([
+              pagedRows(ref, `${issue(ref)}/comments`),
+              pagedRows(ref, `${pull(ref)}/reviews`).pipe(
+                Effect.flatMap((reviews) =>
+                  Effect.forEach(
+                    rows(reviews),
+                    (review) =>
+                      pagedRows(
+                        ref,
+                        `${pull(ref)}/reviews/${enc(String(review.id))}/comments`,
+                      ).pipe(Effect.map((comments) => ({ ...review, comments }))),
+                    { concurrency: 4 },
+                  ),
+                ),
+              ),
+            ]).pipe(Effect.map(([comments, reviews]) => [...rows(comments), ...reviews]))
+          : pagedRows(ref, `${pull(ref)}/${kind === "azure-devops" ? "threads" : "comments"}`),
     getDiff: (ref) =>
       kind === "azure-devops"
         ? azureFiles(ref).pipe(Effect.map((files) => files.map((f) => f.patch ?? "").join("\n")))
@@ -1197,18 +1789,85 @@ export function makeForgeSourceControlProvider(options: {
             : { [kind === "forgejo" ? "body" : "description"]: input.body }),
         },
       ),
-    listReviewerCandidates: (ref) =>
+    listReviewerCandidates: (ref, detail) =>
       !caps.reviewers.listCandidates
         ? unsupported("reviewer-candidates")
-        : request(
-            ref,
-            undefined,
-            kind === "gitlab"
-              ? "/members/all"
-              : kind === "bitbucket"
-                ? "/default-reviewers"
-                : "/collaborators",
+        : kind === "forgejo"
+          ? Effect.gen(function* () {
+              const pr = detail ?? (yield* getDetail(ref));
+              // Reviewer eligibility includes read-only collaborators. Older
+              // servers may only have the unpaginated assignee endpoint.
+              const users = yield* request(ref, undefined, "/reviewers").pipe(
+                Effect.catch((cause) =>
+                  cause.kind === "not_found"
+                    ? request(ref, undefined, "/assignees")
+                    : Effect.fail(cause),
+                ),
+              );
+              if (!Array.isArray(users))
+                return yield* error(
+                  "reviewer-candidates",
+                  "Invalid Forgejo reviewer list.",
+                  "invalid_response",
+                );
+              const seen = new Set(["", text(object(pr.raw.user).login).trim().toLowerCase()]);
+              return users.filter((user) => {
+                const login = text(object(user).login).trim().toLowerCase();
+                if (seen.has(login)) return false;
+                seen.add(login);
+                return true;
+              });
+            })
+          : kind === "gitlab"
+            ? request(ref, undefined, "/members/all")
+            : kind === "bitbucket"
+              ? request(ref, undefined, "/default-reviewers")
+              : unsupported("reviewer-candidates"),
+    completions: (ref, input) => {
+      if (kind !== "gitlab" && kind !== "forgejo") return Effect.succeed([]);
+      if (kind === "forgejo" && input.sigil !== "@") return Effect.succeed([]);
+      if (input.sigil === "!" && kind !== "gitlab") return Effect.succeed([]);
+      const numeric = /^\d+$/.test(input.query);
+      const params = new URLSearchParams({ per_page: "100", limit: "100" });
+      if (input.sigil === "@") {
+        if (input.query.length >= 3) params.set(kind === "gitlab" ? "search" : "q", input.query);
+        return request(
+          ref,
+          undefined,
+          (kind === "gitlab" ? "/users" : "/collaborators") + "?" + params,
+        ).pipe(Effect.map((v) => completionCandidates(v, input.sigil, input.query)));
+      }
+      if (kind === "gitlab") {
+        params.set("order_by", "updated_at");
+        if (!numeric && input.query.length >= 3) {
+          params.set("search", input.query);
+          params.set("in", "title");
+        }
+        const path = input.sigil === "!" ? "/merge_requests" : "/issues";
+        const recent = request(ref, undefined, path + "?" + params);
+        const exact = numeric
+          ? request(
+              ref,
+              undefined,
+              path + "?iids[]=" + encodeURIComponent(input.query) + "&per_page=1",
+            )
+          : Effect.succeed([]);
+        return Effect.all([exact, recent]).pipe(
+          Effect.map((pages) =>
+            completionCandidates(
+              pages.flatMap((v) => (Array.isArray(v) ? v : [])),
+              input.sigil,
+              input.query,
+            ),
           ),
+        );
+      }
+      if (input.query) params.set("q", input.query);
+      params.set("state", "all");
+      return request(ref, undefined, "/issues?" + params).pipe(
+        Effect.map((v) => completionCandidates(v, "#", input.query)),
+      );
+    },
     setLabels: (input) =>
       !caps.labels
         ? unsupported("labels")
@@ -1286,17 +1945,10 @@ export function makeForgeSourceControlProvider(options: {
               : `/pullrequests?q=${enc(input.qualifiers.join(" "))}`,
           ),
     getDefaultBranch: (input) =>
-      request(undefined, input.cwd, "").pipe(
-        Effect.map(
-          (v) =>
-            text(
-              object(v).default_branch ??
-                object(object(v).mainbranch).name ??
-                object(v).defaultBranch,
-            ).replace(/^refs\/heads\//, "") || null,
-        ),
-      ),
+      request(undefined, input.cwd, "").pipe(Effect.map(repositoryDefaultBranch)),
     getRepositoryCloneUrls: (input) =>
+      // PR resolution already checks the checkout host. Reuse its account routing
+      // even when the API returns a canonical URL with a different repository path.
       request(undefined, input.cwd, "", "GET", undefined, false, input.repository).pipe(
         Effect.map((value) => {
           const v = object(value),
@@ -1324,34 +1976,13 @@ export function makeForgeSourceControlProvider(options: {
         catch: () => error("create", "Unable to read pull request body.", "generic"),
       }).pipe(
         Effect.flatMap((body) =>
-          request(
-            undefined,
-            input.cwd,
-            kind === "gitlab" ? "/merge_requests" : kind === "forgejo" ? "/pulls" : "/pullrequests",
-            "POST",
-            kind === "gitlab"
-              ? {
-                  source_branch: input.headSelector,
-                  target_branch: input.baseBranch,
-                  title: input.title,
-                  description: body,
-                }
-              : kind === "bitbucket"
-                ? {
-                    title: input.title,
-                    description: body,
-                    source: { branch: { name: input.headSelector } },
-                    destination: { branch: { name: input.baseBranch } },
-                  }
-                : kind === "forgejo"
-                  ? { title: input.title, body, head: input.headSelector, base: input.baseBranch }
-                  : {
-                      title: input.title,
-                      description: body,
-                      sourceRefName: `refs/heads/${input.headSelector}`,
-                      targetRefName: `refs/heads/${input.baseBranch}`,
-                    },
-          ),
+          createChangeRequest({
+            cwd: input.cwd,
+            base: input.baseBranch,
+            head: input.headSelector,
+            title: input.title,
+            body,
+          }),
         ),
         Effect.asVoid,
       ),

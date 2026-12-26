@@ -2,8 +2,8 @@ import { ThreadId } from "@t3tools/contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { isAgentComputerActive, useAgentComputerActivityStore } from "./agentComputerActivityStore";
 import {
-  chromeIdleReservation,
   computerUseBannerAmbient,
+  computerUseBannerLeases,
   computerUseBannerTargets,
   computerUseBannerText,
   primaryComputerHolder,
@@ -198,15 +198,16 @@ describe("computer use banner text", () => {
     appName: "TextEdit",
     state: "active" as const,
   };
+  const pausedHere = { [threadId]: true };
   it("names the app for background control and counts several agents", () => {
     for (const state of ["waiting-user", "waiting-agent"] as const)
-      expect(computerUseBannerText({ holders: [{ ...holder, state }] }, true)).toBe(
+      expect(computerUseBannerText({ holders: [{ ...holder, state }] }, pausedHere)).toBe(
         "Computer control paused",
       );
     expect(
-      computerUseBannerText({ holders: [{ ...holder, state: "pending-consent" }] }, true),
+      computerUseBannerText({ holders: [{ ...holder, state: "pending-consent" }] }, pausedHere),
     ).toBe("Agent waiting for computer access approval");
-    expect(computerUseBannerText({ holders: [holder] }, false)).toBe(
+    expect(computerUseBannerText({ holders: [holder] }, {})).toBe(
       "Working in background · TextEdit",
     );
     expect(
@@ -217,7 +218,7 @@ describe("computer use banner text", () => {
             { ...holder, threadId: ThreadId.makeUnsafe("b"), appId: "n", appName: "Notes" },
           ],
         },
-        false,
+        {},
       ),
     ).toBe("2 agents working in background · TextEdit, Notes");
     expect(
@@ -230,7 +231,7 @@ describe("computer use banner text", () => {
     expect(
       computerUseBannerText(
         { holders: [holder, { ...holder, delivery: "foreground", appId: undefined }] },
-        false,
+        {},
       ),
     ).toBe("An agent is controlling this computer");
     expect(
@@ -239,29 +240,29 @@ describe("computer use banner text", () => {
           holders: [holder],
           pendingTakeover: { threadId, appId: "x", appName: "Notes", state: "waiting-idle" },
         },
-        false,
+        {},
       ),
     ).toBe("An agent will take over Notes when you stop using the mouse and keyboard");
     expect(
       computerUseBannerText(
         { holders: [{ ...holder, state: "paused", pauseCause: "target-active" }] },
-        false,
+        {},
       ),
     ).toBe("Computer control paused · you are using that app");
     expect(
       computerUseBannerText(
         { holders: [{ ...holder, state: "recovery", pauseCause: "outcome-unknown" }] },
-        false,
+        {},
       ),
     ).toBe("Needs recovery · check TextEdit before resuming · last action's result is unknown");
-    expect(computerUseBannerText({ holders: [], otherProfile: true }, false)).toBe(
+    expect(computerUseBannerText({ holders: [], otherProfile: true }, {})).toBe(
       "An agent in another F5 profile is controlling this computer",
     );
-    expect(computerUseBannerText({ holders: [] }, false)).toBeNull();
+    expect(computerUseBannerText({ holders: [] }, {})).toBeNull();
   });
   it("names who a waiting thread waits for, by profile across profiles", () => {
     const waiting = { ...holder, state: "waiting-agent" as const };
-    expect(computerUseBannerText({ holders: [waiting] }, false)).toBe("Waiting for another agent");
+    expect(computerUseBannerText({ holders: [waiting] }, {})).toBe("Waiting for another agent");
     expect(
       computerUseBannerText(
         {
@@ -272,7 +273,7 @@ describe("computer use banner text", () => {
             },
           ],
         },
-        false,
+        {},
       ),
     ).toBe("Waiting for an agent in “Dev” · using Chrome");
     expect(waitingForAgentText({ token: "t", activity: "computer", threadTitle: "Refactor" })).toBe(
@@ -282,63 +283,84 @@ describe("computer use banner text", () => {
       "Waiting for another agent · holding Chrome",
     );
   });
-  it("says whether an agent is using Chrome, not that it controls the computer", () => {
+  it("leaves active Chrome to the thread card and header chip in every phase", () => {
     const chrome = { threadId, delivery: "foreground" as const, state: "active" as const };
-    // An idle runtime only reserves Chrome, which another thread preempts, so the banner
-    // says nothing, except just after a call ended.
-    expect(computerUseBannerText({ holders: [{ ...chrome, browser: "idle" }] }, false)).toBeNull();
-    expect(chromeIdleReservation({ holders: [{ ...chrome, browser: "idle" }] }, false)).toBe(true);
-    expect(chromeIdleReservation({ holders: [{ ...chrome, browser: "idle" }] }, false, true)).toBe(
-      false,
-    );
-    // Mid-turn, between Chrome calls, the banner keeps Pause and Stop.
-    expect(
-      chromeIdleReservation({ holders: [{ ...chrome, browser: "idle" }] }, false, false, true),
-    ).toBe(false);
-    expect(
-      computerUseBannerText({ holders: [{ ...chrome, browser: "idle" }] }, false, false, true),
-    ).toBe("An agent is using Chrome");
-    expect(computerUseBannerText({ holders: [{ ...chrome, browser: "idle" }] }, false, true)).toBe(
-      "An agent is using Chrome",
-    );
-    expect(computerUseBannerText({ holders: [{ ...chrome, browser: "working" }] }, false)).toBe(
-      "An agent is using Chrome",
-    );
-    expect(computerUseBannerText({ holders: [{ ...chrome, browser: "unknown" }] }, false)).toBe(
-      "An agent may be using Chrome",
-    );
+    // Agent Chrome never takes the mouse or keyboard: running, ready or unreported, the
+    // banner says nothing about it.
+    for (const browser of ["idle", "working", "unknown"] as const) {
+      const leases = { holders: [{ ...chrome, browser }] };
+      expect(computerUseBannerText(leases, {})).toBeNull();
+      expect(computerUseBannerLeases(leases, {}).holders).toEqual([]);
+      expect(computerUseBannerTargets(leases)).toEqual([]);
+    }
     // Without the Chrome marker (an older server), the holder keeps the louder wording.
-    expect(computerUseBannerText({ holders: [chrome] }, false)).toBe(
+    expect(computerUseBannerText({ holders: [chrome] }, {})).toBe(
       "An agent is controlling this computer",
     );
-    // A local pause still shows on an idle runtime.
-    expect(computerUseBannerText({ holders: [{ ...chrome, browser: "idle" }] }, true)).toBe(
+    // A local pause, or the server's, still shows on a Chrome holder.
+    expect(computerUseBannerText({ holders: [{ ...chrome, browser: "idle" }] }, pausedHere)).toBe(
       "Computer control paused",
     );
     expect(
-      computerUseBannerText(
-        { holders: [{ ...chrome, browser: "idle" }], otherProfile: true },
-        false,
-      ),
-    ).toBe("An agent in another F5 profile is controlling this computer");
-    // Chrome in use never gets the quieter style; background control does.
-    const ambient = (browser: "idle" | "working" | "unknown") =>
-      computerUseBannerAmbient({ holders: [{ ...chrome, browser }] }, false);
-    expect(ambient("idle")).toBe(false);
-    expect(ambient("working")).toBe(false);
-    expect(ambient("unknown")).toBe(false);
-    expect(computerUseBannerAmbient({ holders: [holder] }, false)).toBe(true);
-    expect(computerUseBannerAmbient({ holders: [holder] }, true)).toBe(false);
-    expect(computerUseBannerAmbient({ holders: [holder], otherProfile: true }, false)).toBe(false);
-    // An idle Chrome runtime doesn't outrank an agent working in an app.
-    const idle = { ...chrome, threadId: ThreadId.makeUnsafe("b"), browser: "idle" as const };
-    expect(primaryComputerHolder({ holders: [idle, holder] })).toBe(holder);
-    expect(computerUseBannerText({ holders: [idle, holder] }, false)).toBe(
-      "Working in background · TextEdit",
-    );
+      computerUseBannerAmbient({ holders: [{ ...chrome, browser: "idle" }] }, pausedHere),
+    ).toBe(false);
     expect(
-      computerUseBannerText({ holders: [{ ...chrome, browser: "idle", state: "paused" }] }, false),
+      computerUseBannerText({ holders: [{ ...chrome, browser: "idle", state: "paused" }] }, {}),
     ).toBe("Computer control paused");
+    // So does a Chrome holder waiting for another agent.
+    expect(
+      computerUseBannerText(
+        { holders: [{ ...chrome, browser: "working", state: "waiting-agent" }] },
+        {},
+      ),
+    ).toBe("Waiting for another agent");
+    // Another profile's control still shows over quiet Chrome.
+    expect(
+      computerUseBannerText({ holders: [{ ...chrome, browser: "idle" }], otherProfile: true }, {}),
+    ).toBe("An agent in another F5 profile is controlling this computer");
+    // A pending takeover keeps its holder in the banner.
+    const takeover = {
+      holders: [{ ...chrome, browser: "working" as const }],
+      pendingTakeover: { threadId, appId: "x", appName: "Notes", state: "waiting-idle" as const },
+    };
+    expect(computerUseBannerLeases(takeover, {}).holders).toHaveLength(1);
+    // So does an unconfirmed Stop, so the banner names the thread and keeps its controls.
+    const working = { holders: [{ ...chrome, browser: "working" as const }] };
+    expect(computerUseBannerLeases(working, {}, { [threadId]: true }).holders).toHaveLength(1);
+    expect(computerUseBannerTargets(working, {}, { [threadId]: true })).toEqual([threadId]);
+    expect(computerUseBannerText(takeover, {})).toBe(
+      "An agent will take over Notes when you stop using the mouse and keyboard",
+    );
+  });
+  it("speaks for an agent working in an app while another thread uses Chrome", () => {
+    const chrome = {
+      threadId: ThreadId.makeUnsafe("b"),
+      delivery: "foreground" as const,
+      state: "active" as const,
+      browser: "working" as const,
+    };
+    const leases = { holders: [chrome, holder] };
+    expect(computerUseBannerText(leases, {})).toBe("Working in background · TextEdit");
+    expect(computerUseBannerTargets(leases)).toEqual([threadId]);
+    expect(computerUseBannerAmbient(leases, {})).toBe(true);
+    expect(computerUseBannerAmbient({ holders: [holder] }, pausedHere)).toBe(false);
+    expect(computerUseBannerAmbient({ holders: [holder], otherProfile: true }, {})).toBe(false);
+  });
+  it("lets an unreported Chrome holder yield to one with a call running", () => {
+    const chrome = { delivery: "foreground" as const, state: "active" as const };
+    const silent = {
+      ...chrome,
+      threadId: ThreadId.makeUnsafe("silent"),
+      browser: "unknown" as const,
+    };
+    const working = { ...chrome, threadId, browser: "working" as const };
+    expect(primaryComputerHolder({ holders: [silent, working] })).toBe(working);
+    // Alone, or with nothing running, it still speaks for itself; recovery keeps it first.
+    expect(primaryComputerHolder({ holders: [silent] })).toBe(silent);
+    const idle = { ...working, browser: "idle" as const };
+    expect(primaryComputerHolder({ holders: [silent, idle] })).toBe(silent);
+    const recovering = { ...silent, state: "recovery" as const };
+    expect(primaryComputerHolder({ holders: [recovering, working] })).toBe(recovering);
   });
 });
 

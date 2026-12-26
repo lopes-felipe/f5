@@ -5,6 +5,36 @@ import {
   resolveModelCapabilities,
 } from "./model";
 import { describe, expect, it } from "vitest";
+import { Schema } from "effect";
+import { ModelSelection } from "@t3tools/contracts";
+import { createModelCapabilities, getProviderOptionDescriptors } from "./model";
+
+it("accepts imported legacy Ultracode selections and translates them into effort plus a toggle", () => {
+  const selection = Schema.decodeUnknownSync(ModelSelection)({
+    instanceId: "claudeAgent",
+    model: "claude-opus-5",
+    options: [{ id: "effort", value: "ultracode" }],
+  });
+  const caps = createModelCapabilities({
+    optionDescriptors: [
+      {
+        id: "effort",
+        label: "Effort",
+        type: "select",
+        options: [
+          { id: "low", label: "Low" },
+          { id: "ultracode", label: "Ultracode" },
+        ],
+      },
+    ],
+  });
+  expect(getProviderOptionDescriptors({ caps, selections: selection.options })).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: "effort", currentValue: "xhigh" }),
+      expect.objectContaining({ id: "ultracode", currentValue: true }),
+    ]),
+  );
+});
 import {
   CLAUDE_CODE_EFFORT_OPTIONS,
   DEFAULT_GIT_TEXT_GENERATION_MODEL_BY_PROVIDER,
@@ -293,11 +323,12 @@ describe("resolveSelectableModel", () => {
 
 describe("model catalog invariants", () => {
   const providers = Object.keys(MODEL_OPTIONS_BY_PROVIDER) as ProviderKind[];
-  const defaultMaps = [
-    DEFAULT_MODEL_BY_PROVIDER,
-    DEFAULT_THREAD_TITLE_MODEL_BY_PROVIDER,
-    DEFAULT_GIT_TEXT_GENERATION_MODEL_BY_PROVIDER,
-  ] as const;
+  const defaultMaps = [DEFAULT_MODEL_BY_PROVIDER, DEFAULT_THREAD_TITLE_MODEL_BY_PROVIDER] as const;
+
+  it.each(providers)("keeps the %s text-generation default round-trippable", (provider) => {
+    const model = DEFAULT_GIT_TEXT_GENERATION_MODEL_BY_PROVIDER[provider];
+    expect(normalizeModelSlug(model, provider)).toBe(model);
+  });
 
   it.each(providers)("keeps %s built-in slugs unique and round-trippable", (provider) => {
     const slugs = MODEL_OPTIONS_BY_PROVIDER[provider].map((model) => model.slug);
@@ -312,6 +343,9 @@ describe("model catalog invariants", () => {
     for (const defaults of defaultMaps) {
       expect(slugs.has(defaults[provider])).toBe(true);
     }
+    // Cursor's models come from the account's live catalog; its static list is only Auto,
+    // and its aliases still normalize slugs stored by older versions.
+    if (provider === "cursor") return;
     for (const target of Object.values(MODEL_SLUG_ALIASES_BY_PROVIDER[provider])) {
       expect(slugs.has(target)).toBe(true);
     }

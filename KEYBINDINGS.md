@@ -101,6 +101,16 @@ See the full schema for more details: [`packages/contracts/src/keybindings.ts`](
     "when": "!terminalFocus && !dialogFocus"
   },
   {
+    "key": "alt+arrowdown",
+    "command": "timeline.nextIssue",
+    "when": "!editableFocus && !terminalFocus && !dialogFocus"
+  },
+  {
+    "key": "alt+arrowup",
+    "command": "timeline.previousIssue",
+    "when": "!editableFocus && !terminalFocus && !dialogFocus"
+  },
+  {
     "key": "mod+shift+a",
     "command": "composer.runtimeMode",
     "when": "isElectron && !terminalFocus && !dialogFocus"
@@ -337,7 +347,7 @@ Invalid rules are ignored. Invalid config files are ignored. Warnings are logged
 - `chat.queueTurnNext`: queue the composer contents next (`Alt+Enter` by default)
 - `composer.stash`: save and clear the current composer draft (`Mod+S` while the composer is focused by default)
 - `editor.openFavorite`: open the visible file preview in the last-used editor, or the current project/worktree when no file preview is visible
-- `thread.switchRecentNext`: cycle to the next recent tab/page (`Ctrl+Tab` by default). This now includes thread tabs, workflow pages, and settings.
+- `thread.switchRecentNext`: cycle to the next recent tab/page (`Ctrl+Tab` by default). It includes thread tabs, workflow pages, settings, and the top-level pages you have visited (Home, Pull Requests, Usage, Upstream, Scheduled, Worktrees).
 - `thread.switchRecentPrevious`: cycle to the previous recent tab/page (`Ctrl+Shift+Tab` by default)
 - `model.switchRecent`: cycle to the next recent model (`Alt+Tab` by default)
 - `model.favorite.next` / `model.favorite.previous`: switch to the next or previous favorite
@@ -348,9 +358,13 @@ Invalid rules are ignored. Invalid config files are ignored. Warnings are logged
   default binding)
 - `composer.effortUp` / `composer.effortDown`: step the reasoning effort (`Mod+Alt+Up` /
   `Mod+Alt+Down` by default)
+- `timeline.nextIssue` / `timeline.previousIssue`: jump to the next or previous work log group with
+  an error or warning, opening it and focusing its header (`Alt+Down` / `Alt+Up` by default, outside
+  text fields)
 - `commandPalette.toggle`: open or close the command palette
 - `workspace.focusNext` / `workspace.focusPrevious`: move focus to the next or previous workspace area (`F6` / `Shift+F6` by default)
 - `help.shortcuts`: open or close the keyboard shortcuts reference (`Mod+/` by default)
+- `thread.regenerateTitle`: regenerate the focused thread's title. Assign a shortcut in **Settings → Keyboard**.
 - `palette.files`: open the command palette in project-file mode
 - `projectContentSearch.toggle`: open the command palette in project-content mode
 - `script.{id}.run`: run a project script by id (for example `script.test.run`)

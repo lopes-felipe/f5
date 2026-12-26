@@ -1,4 +1,5 @@
 import { threadWorkspaceCwd } from "@t3tools/shared/threadWorkspace";
+import { canResumeAtUsageReset, usageLimitFailureKey } from "@t3tools/shared/usageLimit";
 import { readManagedWorktreesDirectories } from "../worktreesDirectory.ts";
 import { WorkspaceTransitions } from "../persistence/Services/WorkspaceTransitions.ts";
 import { sameMoveSnapshot, isMoveCopySnapshot, type MoveSnapshot } from "../git/moveSnapshot.ts";
@@ -8,6 +9,7 @@ import * as FS from "node:fs/promises";
 import * as Path from "node:path";
 import { legacyT3BaseDir } from "@t3tools/shared/appStatePaths";
 import { ServerConfig } from "../config.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
 import {
   ProjectionTurnRepository,
   type ProjectionTurnRepositoryShape,
@@ -15,16 +17,22 @@ import {
 import { WorktreeSetupGate, type WorktreeSetupGateShape } from "./Services/WorktreeSetupGate.ts";
 import {
   type InPlaceSwitchBlockerKind,
+  type OrchestrationThread,
   ThreadId,
   WorktreeSetupSnapshot,
   worktreeSetupGatesTurn,
   WorkspaceTransitionSnapshot,
 } from "@t3tools/contracts";
-import { Effect, Exit, Option, Schema, Scope } from "effect";
+import { Clock, Effect, Exit, Option, Schema, Scope } from "effect";
+import {
+  autoResumeUsageLimitEnabled,
+  usageLimitResumeCandidate,
+} from "../nextTurnQueue/usageLimitResume.ts";
 
 import { GitCore, type GitCoreShape, type RegisteredWorktree } from "../git/Services/GitCore.ts";
 import { canonicalWorktreePath } from "../git/worktreePaths.ts";
 import { nonDisposablePaths } from "../git/worktreeDisposablePaths.ts";
+import { nestedWorktreeOwner } from "./worktreeRepositoryPaths.ts";
 import {
   readOtherProfileManagedRoots,
   assertExclusiveProfileCheckout,
@@ -40,7 +48,10 @@ import {
   type IgnoredFilesRemovalPolicy,
 } from "../git/worktreeIgnoredFiles.ts";
 export { blockingIgnoredEntries } from "../git/worktreeIgnoredFiles.ts";
-import { NextTurnQueueStore } from "../nextTurnQueue/Services/NextTurnQueueStore.ts";
+import {
+  NextTurnQueueStore,
+  usageResumeAllowsAuto,
+} from "../nextTurnQueue/Services/NextTurnQueueStore.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { TerminalManager } from "../terminal/Services/Manager.ts";
@@ -79,8 +90,6 @@ export interface WorktreeClaims {
     readonly cwd: string;
     readonly live?: boolean;
   }>;
-  /** Referencing threads that record a worktree path, and so a branch, for this checkout. */
-  readonly worktreeThreadIds?: ReadonlyArray<ThreadId>;
   /** False when pending turn starts could not be read because the service is missing. */
   readonly pendingTurnsChecked?: boolean;
 }
@@ -158,7 +167,6 @@ export const readWorktreeClaims = Effect.fn("readWorktreeClaims")(function* (pat
     target !== null && candidate !== null && pathContains(target, candidate);
   const readModel = yield* engine.getReadModel();
   const threadIds: ThreadId[] = [];
-  const worktreeThreadIds: ThreadId[] = [];
   const deletedThreadIds: ThreadId[] = [];
   const activeThreadIds: ThreadId[] = [];
   const setupThreadIds: ThreadId[] = [];
@@ -187,7 +195,6 @@ export const readWorktreeClaims = Effect.fn("readWorktreeClaims")(function* (pat
       continue;
     }
     threadIds.push(thread.id);
-    if (thread.worktreePath !== null) worktreeThreadIds.push(thread.id);
     const session = thread.session;
     if (
       session &&
@@ -341,7 +348,6 @@ export const readWorktreeClaims = Effect.fn("readWorktreeClaims")(function* (pat
     queuedThreadIds,
     terminals: liveTerminals,
     sessions: liveSessions,
-    worktreeThreadIds,
     pendingTurnsChecked: Option.isSome(turns),
   } satisfies WorktreeClaims;
 });
@@ -392,17 +398,17 @@ export interface InPlaceSwitchBlocker {
 }
 
 /**
- * What stops switching the branch of `usage`'s checkout in place. Live use
- * always blocks: running or pending turns, queued work, setup and transition
- * owners, and terminals. In the project folder, idle and archived local
- * threads and their idle provider sessions do not: they already follow the
- * folder's live branch. A managed worktree keeps the strict rule, because its
- * threads record a branch and would see a drift banner. `otherProfile` is
- * added by callers that check other profiles; this function is pure.
+ * What stops switching the branch of `usage`'s checkout in place. Only live
+ * use blocks: running or pending turns, queued work, setup and transition
+ * owners, terminals, and agent sessions that are starting or running. Idle and
+ * archived threads and their idle sessions do not, in the project folder and
+ * in a worktree alike: a thread follows whatever branch its folder is on.
+ * `otherProfile` is added by callers that check other profiles; this function
+ * is pure.
  */
 export function inPlaceSwitchBlockers(
   usage: WorktreeClaims,
-  options: { readonly requester: ThreadId | null; readonly projectCheckout: boolean },
+  options: { readonly requester: ThreadId | null },
 ): ReadonlyArray<InPlaceSwitchBlocker> {
   // Without the turn repository, accepted-but-undelivered turns are invisible;
   // refuse rather than let a wiring gap skip that check.
@@ -427,18 +433,9 @@ export function inPlaceSwitchBlockers(
     seen.add(key);
     blockers.push({ kind: "terminal", threadId: terminal.threadId });
   }
-  const live = new Set(blockers.map((blocker) => blocker.threadId));
-  if (!options.projectCheckout) {
-    for (const id of usage.threadIds) if (!live.has(id)) add("thread", id);
-    for (const session of usage.sessions) add("session", session.threadId);
-    return blockers;
-  }
-  // A thread that records a worktree path records a branch for this checkout
-  // and would see a drift banner, even when the path is also a project root.
-  for (const id of usage.worktreeThreadIds ?? []) if (!live.has(id)) add("thread", id);
-  // An idle session of a local thread follows the folder. A starting, connecting
-  // or running session is live use, and one whose thread is not a known
-  // reference (deleted or from elsewhere) is not proven idle.
+  // An idle session follows the folder. A starting, connecting or running
+  // session is live use, and one whose thread is not a known reference
+  // (deleted or from elsewhere) is not proven idle.
   const known = new Set<string>(usage.threadIds);
   for (const session of usage.sessions)
     if (session.live || !known.has(session.threadId)) add("session", session.threadId);
@@ -450,7 +447,6 @@ const SWITCH_BLOCKER_LABELS: Record<InPlaceSwitchBlockerKind, string> = {
   queued: "queued messages",
   setup: "workspace setup",
   terminal: "open terminal",
-  thread: "uses this worktree",
   session: "agent session",
   otherProfile: "another profile",
   unknown: "usage could not be verified",
@@ -521,6 +517,18 @@ export type WorktreeRemovalPolicy = WorktreeRemovalContext &
     | {
         readonly kind: "manual";
         readonly approvedIgnoredEntries?: ReadonlyArray<string> | undefined;
+        /**
+         * Ignored files go without being named, but only build and cache
+         * output, as in automatic cleanup. Anything else refuses the removal.
+         */
+        readonly disposableIgnoredOnly?: boolean | undefined;
+        /**
+         * Nobody confirmed the removal. A worktree that any thread still uses,
+         * or a group of worktrees, is then refused, and ignored files are
+         * treated as with `disposableIgnoredOnly`. Being part of the policy,
+         * it is checked again under the locks like everything else.
+         */
+        readonly silent?: boolean | undefined;
       }
     | { readonly kind: "autoCleanup" | "legacyCleanup" | "ownedRollback" }
     | {
@@ -547,9 +555,58 @@ const isStorageCleanupPolicy = (
 ): policy is Extract<WorktreeRemovalPolicy, { kind: "storageMaintenance" | "externalCleanup" }> =>
   policy.kind === "storageMaintenance" || policy.kind === "externalCleanup";
 
+const worktreeHasUsageLimitRecovery = Effect.fn("worktreeHasUsageLimitRecovery")(function* (
+  threads: ReadonlyArray<OrchestrationThread>,
+  claims: WorktreeClaims,
+) {
+  const waiting = threads.filter(
+    (thread) =>
+      claims.threadIds.includes(thread.id) &&
+      !thread.archivedAt &&
+      !thread.settledAt &&
+      thread.session?.usageLimit,
+  );
+  if (waiting.length === 0) return false;
+  const settingsService = yield* Effect.serviceOption(ServerSettingsService);
+  const settings = Option.isSome(settingsService)
+    ? yield* settingsService.value.getSettings.pipe(Effect.orElseSucceed(() => null))
+    : null;
+  const now = yield* Clock.currentTimeMillis;
+  const queue = yield* NextTurnQueueStore;
+  for (const thread of waiting) {
+    const resetsAt = thread.session?.usageLimit?.resetsAt;
+    const future = !!resetsAt && Date.parse(resetsAt) > now;
+    if (future && thread.snoozedUntil && Date.parse(thread.snoozedUntil) > now) return true;
+    const limit = usageLimitResumeCandidate(thread);
+    if (
+      !limit ||
+      (settings && !autoResumeUsageLimitEnabled(settings, thread.projectId)) ||
+      (resetsAt && !canResumeAtUsageReset(resetsAt, now))
+    )
+      continue;
+    const ledger = yield* queue.getUsageResumeLedger(thread.id).pipe(Effect.result);
+    if (ledger._tag === "Failure") return true;
+    const current = ledger.success;
+    // Before the reset the dispatcher can register a new failure. After the
+    // reset it requires an existing entry for this failure to schedule a retry.
+    if (current && current.limitKey === usageLimitFailureKey(limit)) {
+      if (usageResumeAllowsAuto(current)) return true;
+    } else if (future || !resetsAt) {
+      return true;
+    }
+  }
+  return false;
+});
+
+const USAGE_LIMIT_CLEANUP_BLOCK = "a thread is waiting to resume after a usage limit";
+/** Why a removal nobody confirmed is refused while a thread, archived or not, uses the folder. */
+const SILENT_REMOVAL_IN_USE = "a thread uses this worktree";
+
 const ignoredRemovalPolicy = (policy: WorktreeRemovalPolicy): IgnoredFilesRemovalPolicy =>
   policy.kind === "manual"
-    ? { kind: "manual", approvedEntries: policy.approvedIgnoredEntries }
+    ? policy.disposableIgnoredOnly || policy.silent
+      ? { kind: "rebuildable" }
+      : { kind: "manual", approvedEntries: policy.approvedIgnoredEntries }
     : // Automatic cleanup may run unattended on rules users enabled long ago, so
       // it gets no wider an ignored-file exception than storage maintenance.
       policy.kind === "autoCleanup" || isStorageCleanupPolicy(policy)
@@ -589,6 +646,7 @@ export const evaluateWorktreeRemoval = Effect.fn("evaluateWorktreeRemoval")(func
         entries: ReadonlyArray<string>;
         truncated: boolean;
         requiresApproval: boolean;
+        disposableOnly: boolean;
       }
     | undefined;
   let ignoredReason: string | null = null;
@@ -657,6 +715,7 @@ export const evaluateWorktreeRemoval = Effect.fn("evaluateWorktreeRemoval")(func
       blockedReasons,
       linkedThreads: [] as ThreadId[],
       deletedThreadClaims: [] as ThreadId[],
+      grouped: false,
       ignoredEntries,
       branch,
       headSha,
@@ -688,15 +747,80 @@ export const evaluateWorktreeRemoval = Effect.fn("evaluateWorktreeRemoval")(func
     blockedReasons.push(
       "a preparation operation owns this checkout; finish or explicitly recover it first",
     );
-  const entries = yield* git.listWorktrees(input.projectCwd).pipe(
-    Effect.orElseSucceed(() => {
-      blockedReasons.push("worktree registrations could not be read");
-      return [];
-    }),
-  );
+  const manifest = git.readWorktreeGroup ? yield* git.readWorktreeGroup(input.path) : null;
+  const group = manifest?.root ? null : manifest;
+  const verifiedChildren: string[] = [];
+  const childIgnoredEntries: string[] = [];
+  let childIgnoredTruncated = false;
+  if (manifest && target && manifest.projectRoot === (yield* canonical(input.projectCwd))) {
+    for (const member of manifest.members) {
+      if (member.path === target || !pathContains(target, member.path)) continue;
+      const owner = yield* git
+        .readWorktreePreparation(member.path)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (
+        owner?.owner !== nestedWorktreeOwner(target) ||
+        owner.repositoryIdentity !== member.identity
+      )
+        continue;
+      if (
+        !(yield* Effect.tryPromise(() => FS.lstat(member.path)).pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        ))
+      )
+        continue;
+      const identity = yield* git
+        .inspectCheckoutIdentity(member.path)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (identity?.canonicalRoot !== member.path || identity.commonDir !== member.identity) {
+        blockedReasons.push("a nested checkout identity could not be verified");
+        continue;
+      }
+      const child = yield* git.inspectCheckout(member.path).pipe(Effect.orElseSucceed(() => null));
+      if (
+        !child?.registration ||
+        child.registration.isMain ||
+        child.registration.locked !== null ||
+        !child.branch ||
+        child.operation ||
+        child.hasInitializedSubmodules ||
+        child.hasTrackedChanges ||
+        child.hasUntrackedChanges
+      )
+        blockedReasons.push("a nested checkout has local changes or unsafe removal state");
+      if (!child) continue;
+      verifiedChildren.push(member.path);
+      const prefix = Path.relative(target, member.path).replaceAll("\\", "/") + "/";
+      childIgnoredEntries.push(...child.ignoredEntries.map((entry) => prefix + entry));
+      childIgnoredTruncated ||= child.ignoredTruncated;
+    }
+  }
+  const isUnderChild = (entry: string) =>
+    verifiedChildren.some((child) => pathContains(child, Path.resolve(input.path, entry)));
+  if (group) {
+    const ownedRollback =
+      input.policy.kind === "ownedRollback" && input.policy.ownThreadId === group.threadId;
+    if (
+      (yield* canonical(input.projectCwd)) !== group.projectRoot ||
+      (!ownedRollback && input.policy.kind !== "manual")
+    )
+      blockedReasons.push(
+        "Worktree group cleanup requires verified ownership and an explicit request.",
+      );
+  }
+  const entries = group
+    ? []
+    : yield* git.listWorktrees(input.projectCwd).pipe(
+        Effect.orElseSucceed(() => {
+          blockedReasons.push("worktree registrations could not be read");
+          return [];
+        }),
+      );
   const registration: RegisteredWorktree | null =
     entries.find((entry) => entry.canonicalPath === target) ?? null;
-  if (!registration && exists) blockedReasons.push("not registered in the expected repository");
+  if (!group && !registration && exists)
+    blockedReasons.push("not registered in the expected repository");
   if (registration?.isMain) blockedReasons.push("the main checkout cannot be removed");
   if (registration?.locked !== null && registration?.locked !== undefined)
     blockedReasons.push("the worktree is locked");
@@ -711,6 +835,13 @@ export const evaluateWorktreeRemoval = Effect.fn("evaluateWorktreeRemoval")(func
       blockedReasons.push("it contains a project checkout");
   }
   const claims = yield* readWorktreeClaims(input.path);
+  // A removal nobody confirmed leaves alone whatever a person would be asked
+  // about. This runs again under the locks, so a thread that attached after
+  // the client looked still keeps its folder.
+  if (input.policy.kind === "manual" && input.policy.silent) {
+    if (claims.threadIds.length > 0) blockedReasons.push(SILENT_REMOVAL_IN_USE);
+    if (manifest) blockedReasons.push("it is a group of worktrees");
+  }
   const archiveableThreadIds =
     isStorageCleanupPolicy(input.policy) && input.policy.archiveIdleThreads
       ? (yield* engine.getReadModel()).threads
@@ -821,6 +952,9 @@ export const evaluateWorktreeRemoval = Effect.fn("evaluateWorktreeRemoval")(func
       !claims.deletedThreadIds.includes(input.policy.ownThreadId)
     )
       blockedReasons.push("an agent session is open in it");
+    const model = yield* engine.getReadModel();
+    if (yield* worktreeHasUsageLimitRecovery(model.threads, claims))
+      blockedReasons.push(USAGE_LIMIT_CLEANUP_BLOCK);
   }
   if (exists && registration) {
     const common = yield* git.resolveCommonDir(input.projectCwd).pipe(
@@ -842,15 +976,28 @@ export const evaluateWorktreeRemoval = Effect.fn("evaluateWorktreeRemoval")(func
       : [];
     const inspected = matches
       ? yield* git
-          .inspectCheckout(
-            input.path,
-            disposablePaths.length > 0 ? { changesFingerprint: true } : undefined,
+          .inspectCheckout(input.path, {
+            ...(disposablePaths.length > 0 || verifiedChildren.length > 0
+              ? { changesFingerprint: true }
+              : {}),
+            verifyHiddenTrackedChanges:
+              isStorageCleanupPolicy(input.policy) ||
+              input.policy.kind === "autoCleanup" ||
+              input.policy.kind === "legacyCleanup",
+          })
+          .pipe(
+            Effect.catch((error) => {
+              blockedReasons.push(
+                error.operation === "GitCore.inspectCheckout.hiddenTrackedChanges"
+                  ? error.detail
+                  : "checkout status could not be read",
+              );
+              return Effect.succeed(null);
+            }),
           )
-          .pipe(Effect.orElseSucceed(() => null))
       : null;
-    if (!inspected && matches) blockedReasons.push("checkout status could not be read");
     if (inspected) {
-      ignoredEntries = inspected.ignoredEntries;
+      ignoredEntries = inspected.ignoredEntries.filter((entry) => !isUnderChild(entry));
       branch = inspected.branch;
       headSha = inspected.headSha;
       if (isStorageCleanupPolicy(input.policy)) {
@@ -904,16 +1051,20 @@ export const evaluateWorktreeRemoval = Effect.fn("evaluateWorktreeRemoval")(func
       if (inspected.branch === null && !(isStorageCleanupPolicy(input.policy) && headMerged))
         blockedReasons.push("HEAD is detached");
       if (inspected.operation) blockedReasons.push(`a ${inspected.operation} is in progress`);
-      const changedPaths = inspected.changedPaths;
-      if (
-        archiveableThreadIds.length > 0 &&
-        (inspected.hasTrackedChanges || inspected.hasUntrackedChanges)
-      )
+      const childUntracked = new Set((inspected.untrackedPaths ?? []).filter(isUnderChild));
+      const hasUntrackedChanges =
+        verifiedChildren.length > 0 && inspected.untrackedPaths
+          ? inspected.untrackedPaths.some((entry) => !childUntracked.has(entry))
+          : inspected.hasUntrackedChanges;
+      const hasChanges = inspected.hasTrackedChanges || hasUntrackedChanges;
+      const changedPaths = inspected.changedPaths?.filter((entry) => !childUntracked.has(entry));
+      if (archiveableThreadIds.length > 0 && hasChanges)
         blockedReasons.push(
           "Archive and remove requires a clean worktree; save local changes first.",
         );
       const discardable =
-        (inspected.hasTrackedChanges || inspected.hasUntrackedChanges) &&
+        hasChanges &&
+        verifiedChildren.length === 0 &&
         disposablePaths.length > 0 &&
         changedPaths !== undefined &&
         changedPaths.length > 0 &&
@@ -924,7 +1075,7 @@ export const evaluateWorktreeRemoval = Effect.fn("evaluateWorktreeRemoval")(func
           paths: [...changedPaths].toSorted(),
           fingerprint: inspected.changesFingerprint!,
         };
-      else if (inspected.hasTrackedChanges || inspected.hasUntrackedChanges) {
+      else if (hasChanges) {
         const copies =
           input.policy.kind === "ownedRollback"
             ? input.policy.ownedCreation?.copiedSnapshot
@@ -939,18 +1090,7 @@ export const evaluateWorktreeRemoval = Effect.fn("evaluateWorktreeRemoval")(func
         if (!verifiedCopies)
           blockedReasons.push("it has uncommitted changes (including untracked files)");
       }
-      ignoredReason = yield* ignoredFilesBlockRemoval(
-        git,
-        input.path,
-        { entries: inspected.ignoredEntries, truncated: inspected.ignoredTruncated },
-        ignoredRemovalPolicy(input.policy),
-      );
-      ignoredFiles = {
-        entries: inspected.ignoredEntries,
-        truncated: inspected.ignoredTruncated,
-        requiresApproval:
-          input.policy.kind === "manual" && !inspected.ignoredTruncated && ignoredReason !== null,
-      };
+      childIgnoredTruncated ||= inspected.ignoredTruncated;
       if (input.policy.kind === "ownedRollback") {
         const proof = input.policy.ownedCreation;
         const receipt = yield* git
@@ -973,12 +1113,43 @@ export const evaluateWorktreeRemoval = Effect.fn("evaluateWorktreeRemoval")(func
       }
     }
   }
+  if (exists && (group || registration)) {
+    ignoredEntries = [...new Set([...ignoredEntries, ...childIgnoredEntries])];
+    const ignoredPolicy = ignoredRemovalPolicy(input.policy);
+    ignoredReason = yield* ignoredFilesBlockRemoval(
+      git,
+      input.path,
+      { entries: ignoredEntries, truncated: childIgnoredTruncated },
+      ignoredPolicy,
+    );
+    const entries = ignoredEntries;
+    ignoredFiles = {
+      entries,
+      truncated: childIgnoredTruncated,
+      requiresApproval:
+        input.policy.kind === "manual" && !childIgnoredTruncated && ignoredReason !== null,
+      // The same rule automatic cleanup applies, so a person is asked only
+      // about the rest. Only a manual removal reads it, and when its policy is
+      // that rule already, the check above has answered it.
+      disposableOnly:
+        input.policy.kind === "manual" &&
+        !childIgnoredTruncated &&
+        entries.length > 0 &&
+        (ignoredPolicy.kind === "rebuildable"
+          ? ignoredReason === null
+          : (yield* Effect.promise(() =>
+              blockingIgnoredEntriesOnDisk(input.path, entries, { kind: "rebuildable" }),
+            )).length === 0),
+    };
+  }
   return {
     exists,
     registration,
     blockedReasons: [...new Set([...blockedReasons, ...(ignoredReason ? [ignoredReason] : [])])],
     linkedThreads: claims.threadIds,
     deletedThreadClaims: claims.deletedThreadIds,
+    /** The folder is a group of worktrees, with or without a checkout of its own. */
+    grouped: manifest !== null,
     ignoredEntries,
     branch,
     headSha,
@@ -998,6 +1169,7 @@ export const evaluateWorktreeRemoval = Effect.fn("evaluateWorktreeRemoval")(func
 
 /** Every caller uses the same preview and locked re-evaluation, including rollback. */
 export const removeWorktreeSafely = Effect.fn("removeWorktreeSafely")(function* (input: {
+  readonly layoutRemove?: string;
   readonly projectCwd: string;
   readonly path: string;
   readonly policy: WorktreeRemovalPolicy;
@@ -1028,6 +1200,29 @@ export const removeWorktreeSafely = Effect.fn("removeWorktreeSafely")(function* 
     };
   const preview = yield* evaluateWorktreeRemoval(input);
   if (preview.blockedReasons.length) return preview;
+  const group = git.readWorktreeGroup ? yield* git.readWorktreeGroup(input.path) : null;
+  if (group && !group.root) {
+    return yield* withWorktreeLifecycleLock(
+      input.path,
+      Effect.gen(function* () {
+        const checked = yield* evaluateWorktreeRemoval(input);
+        if (checked.blockedReasons.length) return checked;
+        if (input.isCancelled?.())
+          return { ...checked, blockedReasons: ["Cleanup was cancelled."] };
+        const removed = yield* git
+          .removeWorktree({
+            cwd: input.projectCwd,
+            path: input.path,
+            ignoredFiles: ignoredRemovalPolicy(input.policy),
+            ...(input.layoutRemove ? { layoutRemove: input.layoutRemove } : {}),
+          })
+          .pipe(Effect.result);
+        if (removed._tag === "Failure")
+          return { ...checked, blockedReasons: [removed.failure.detail] };
+        return checked;
+      }),
+    );
+  }
   const common = yield* git.resolveCommonDir(input.projectCwd);
   return yield* withWorktreeLifecycleLock(
     input.path,
@@ -1054,8 +1249,6 @@ export const removeWorktreeSafely = Effect.fn("removeWorktreeSafely")(function* 
               return checked;
             }
           }
-          // Git inspection can be slow. Only freeze orchestration writes for the
-          // final state/claim check and removal, inside the lifecycle locks.
           const maintenanceGate = isStorageCleanupPolicy(input.policy)
             ? yield* engine.acquireMaintenanceLock()
             : null;
@@ -1108,6 +1301,15 @@ export const removeWorktreeSafely = Effect.fn("removeWorktreeSafely")(function* 
               "HEAD changed since inspection. Review the checkout again.",
             );
           if (claims.unknown) checked.blockedReasons.push("workspace usage could not be verified");
+          // The claims were just read again, as the last thing before Git
+          // runs: a thread that attached during the checks above keeps its folder.
+          if (
+            input.policy.kind === "manual" &&
+            input.policy.silent &&
+            claims.threadIds.length > 0 &&
+            !checked.blockedReasons.includes(SILENT_REMOVAL_IN_USE)
+          )
+            checked.blockedReasons.push(SILENT_REMOVAL_IN_USE);
           if (
             isStorageCleanupPolicy(input.policy) &&
             !sameDiscardableChanges(checked.discardChanges, input.expectedDiscardChanges)
@@ -1153,7 +1355,25 @@ export const removeWorktreeSafely = Effect.fn("removeWorktreeSafely")(function* 
               checked.blockedReasons.push("Cleanup was cancelled.");
               return checked;
             }
+            // Grouped automatic removals are rejected by evaluateWorktreeRemoval.
+            // For ordinary automatic cleanup, serialize the last projection read
+            // with orchestration commits. Git removal keeps the workspace locks.
+            if (input.policy.kind === "autoCleanup") {
+              const waiting = yield* Effect.acquireUseRelease(
+                engine.acquireMaintenanceLock(),
+                () =>
+                  Effect.flatMap(engine.getReadModel(), (model) =>
+                    worktreeHasUsageLimitRecovery(model.threads, claims),
+                  ),
+                (gate) => Scope.close(gate, Exit.void),
+              );
+              if (waiting) {
+                checked.blockedReasons.push(USAGE_LIMIT_CLEANUP_BLOCK);
+                return checked;
+              }
+            }
             yield* git.removeWorktree({
+              ...(input.layoutRemove ? { layoutRemove: input.layoutRemove } : {}),
               cwd: input.projectCwd,
               path: input.path,
               ignoredFiles: ignoredRemovalPolicy(input.policy),

@@ -2,6 +2,24 @@ import { ThreadId } from "@t3tools/contracts";
 import { afterEach, expect, it, vi } from "vitest";
 import { makeQueueRetryScheduler } from "./retryScheduler.ts";
 afterEach(() => vi.useRealTimers());
+
+it("rechecks a 30-day deadline without overflowing the timer", async () => {
+  vi.useFakeTimers();
+  const threadId = ThreadId.makeUnsafe("long-schedule");
+  const deadline = Date.now() + 30 * 24 * 60 * 60 * 1_000;
+  const send = vi.fn();
+  const retries = makeQueueRetryScheduler((id) => {
+    if (Date.now() < deadline) retries.schedule(id, deadline - Date.now());
+    else send(id);
+  });
+  retries.schedule(threadId, deadline - Date.now());
+  await vi.advanceTimersByTimeAsync(deadline - Date.now() - 1);
+  expect(send).not.toHaveBeenCalled();
+  expect(retries.size).toBe(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(send).toHaveBeenCalledExactlyOnceWith(threadId);
+  expect(retries.size).toBe(0);
+});
 it("coalesces storms at the earliest wakeup and releases unrelated threads fairly", async () => {
   vi.useFakeTimers();
   const wake = vi.fn(),

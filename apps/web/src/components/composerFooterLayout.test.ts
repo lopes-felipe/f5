@@ -3,8 +3,16 @@ import { describe, expect, it } from "vitest";
 import {
   COMPOSER_FOOTER_COMPACT_BREAKPOINT_PX,
   COMPOSER_FOOTER_WIDE_ACTIONS_COMPACT_BREAKPOINT_PX,
+  composerDockTimelineHeight,
   shouldUseCompactComposerFooter,
 } from "./composerFooterLayout";
+
+it("reserves the collapsed dock height as notices expand and collapse", () => {
+  expect(composerDockTimelineHeight(180, 0, 0)).toBe(180);
+  expect(composerDockTimelineHeight(300, 120, 0)).toBe(180);
+  expect(composerDockTimelineHeight(250, 120, 50)).toBe(180);
+  expect(composerDockTimelineHeight(180, 0, 0)).toBe(180);
+});
 
 describe("shouldUseCompactComposerFooter", () => {
   it("stays expanded without a measured width", () => {

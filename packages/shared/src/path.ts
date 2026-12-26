@@ -41,8 +41,12 @@ export function isWindowsAbsolutePath(value: string): boolean {
 const QUOTED_PATH_AT_END = /(?:'((?:[^']|'\\'')+)'|"([^"]+)")\s*$/;
 const SHELL_ESCAPE = /\\([\s'"\\()[\]{}<>|&;$`!*?#~^=])/g;
 
+export function isHomeRelativePath(value: string): boolean {
+  return value.startsWith("~/") || value.startsWith("~\\");
+}
+
 function isHostPath(value: string): boolean {
-  return value.startsWith("/") || value.startsWith("~/") || isWindowsAbsolutePath(value);
+  return value.startsWith("/") || isHomeRelativePath(value) || isWindowsAbsolutePath(value);
 }
 
 /**

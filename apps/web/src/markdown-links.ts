@@ -1,5 +1,6 @@
 import { defaultUrlTransform } from "react-markdown";
-import { isNetworkPath, workspaceRelativeFilePath } from "@t3tools/shared/path";
+import { parseLocalEditorFileUrl } from "@t3tools/shared/editorLinks";
+import { isHomeRelativePath, isNetworkPath, workspaceRelativeFilePath } from "@t3tools/shared/path";
 import { threadIdOfThreadReferenceUrl } from "@t3tools/shared/threadReferences";
 
 import { formatWorkspaceRelativePath } from "./filePathDisplay";
@@ -104,9 +105,9 @@ export function resolveMarkdownFileLinkTarget(
     return null;
   }
 
-  if (!fileUrlTarget && !isLikelyPathCandidate(decodedPath)) return null;
-
   const pathWithPosition = appendLocalFileUrlPosition(decodedPath, decodedHash);
+  if (isHomeRelativePath(decodedPath)) return pathWithPosition;
+  if (!fileUrlTarget && !isLikelyPathCandidate(decodedPath)) return null;
   if (!isRelativePath(pathWithPosition)) {
     return pathWithPosition;
   }
@@ -319,7 +320,12 @@ export function rewriteMarkdownFileUriHref(href: string): string {
  * includes `C:` and `file:`. Local file links keep their destination so they still become
  * file chips; everything else gets the default sanitizing.
  */
-export function chatMarkdownUrlTransform(href: string): string {
+export function chatMarkdownUrlTransform(href: string, key = "href"): string {
+  if (key === "href") {
+    const editorUrl = parseLocalEditorFileUrl(href);
+    if (editorUrl) return editorUrl.href;
+  }
+  if (/^f5:\/\/model\/[a-zA-Z][a-zA-Z0-9_-]*\/[^/?#\s]+$/u.test(href)) return href;
   // A bare thread reference opens the thread in the app; other `f5:` links stay stripped.
   if (threadIdOfThreadReferenceUrl(href)) return href;
   // Destinations arrive percent-encoded, so `C:\me` is `C:%5Cme` here.

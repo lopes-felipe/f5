@@ -1,21 +1,49 @@
 import {
   DISPLAY_PROFILE_KEYS,
   RUNTIME_WARNING_VISIBILITY_OPTIONS,
-  WORK_LOG_FILTER_OPTIONS,
   WORK_LOG_MODE_OPTIONS,
-  SCREEN_READER_ANNOUNCEMENT_OPTIONS,
   type AppSettings,
   buildAppSettingsPatch,
   parsePersistedAppSettings,
 } from "../../../appSettings";
-import { useServerCapability } from "../../../protocolState";
 import { isElectron } from "../../../env";
 import { DisplayProfileSelector } from "../DisplayProfileSelector";
-import { useSettingsRouteContext } from "../SettingsRouteContext";
+import { ChatMathSettings } from "../rows/ChatMathSettings";
+import { FollowUpBehaviorRow } from "../rows/FollowUpBehaviorRow";
 import { SettingsCard, SettingsRow } from "../SettingsCard";
 import { Button } from "../../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
 import { Switch } from "../../ui/switch";
+import { useSettings, useUpdateSettings } from "../../../hooks/useSettings";
+import { DEFAULT_UNIFIED_WEB_SETTINGS, pickSettings } from "../../../hooks/settingsSelection";
+
+const selectConversationSettings = pickSettings([
+  "alwaysExpandAgentCommandTranscripts",
+  "collapseCompletedWorkLogs",
+  "compactChatLayout",
+  "composerRichTextEnabled",
+  "diffFileDefaultState",
+  "diffWordWrap",
+  "enableAssistantStreaming",
+  "expandMcpToolCallCardsByDefault",
+  "expandMcpToolCalls",
+  "expandWorkflowThreadsByDefault",
+  "followUpBehavior",
+  "htmlRenderInteractivity",
+  "keepEarlierTurnWork",
+  "keepRunningThreadsSynced",
+  "loadRemoteImagesInChat",
+  "persistentUsageLimits",
+  "proactivePanelsEnabled",
+  "runtimeWarningVisibility",
+  "sendShortcut",
+  "showAgentCommandTranscripts",
+  "showFileChangeDiffsInline",
+  "showPromptCacheIndicator",
+  "showProviderRuntimeMetadata",
+  "showReasoningExpanded",
+  "workLogMode",
+]);
 
 export { CONVERSATION_SETTINGS_DESCRIPTORS } from "./ConversationSettings.descriptors";
 
@@ -33,31 +61,22 @@ const WORK_LOG_MODE_LABELS = {
   essential: "Essential",
   diagnostics: "Diagnostics",
 } as const;
-const SCREEN_READER_ANNOUNCEMENT_LABELS = {
-  status: "Status only",
-  messages: "Status and messages",
-  everything: "Everything",
-} as const;
-const WORK_LOG_FILTER_LABELS = {
-  all: "All activity",
-  tools: "Tools",
-  hooks: "Hooks",
-  issues: "Issues",
-} as const;
 
 const COMPOSER_KEYS = [
+  "persistentUsageLimits",
   "sendShortcut",
+  "followUpBehavior",
   "composerRichTextEnabled",
-  "composerCollapseOnScroll",
   "compactChatLayout",
 ] as const;
+
 const MESSAGE_KEYS = [
   "enableAssistantStreaming",
   "loadRemoteImagesInChat",
   "diffWordWrap",
   "diffFileDefaultState",
 ] as const;
-const WORK_LOG_KEYS = ["workLogMode", "workLogFilter", "screenReaderAnnouncements"] as const;
+const WORK_LOG_KEYS = ["workLogMode", "keepEarlierTurnWork"] as const;
 
 function hasSettingsChanges<K extends keyof AppSettings>(
   keys: readonly K[],
@@ -77,10 +96,6 @@ function isWorkLogMode(value: string | null): value is AppSettings["workLogMode"
   return WORK_LOG_MODE_OPTIONS.some((option) => option === value);
 }
 
-function isWorkLogFilter(value: string | null): value is AppSettings["workLogFilter"] {
-  return WORK_LOG_FILTER_OPTIONS.some((option) => option === value);
-}
-
 function RestoreDefaultsButton({ onClick }: { readonly onClick: () => void }) {
   return (
     <Button size="xs" variant="outline" onClick={onClick}>
@@ -90,8 +105,9 @@ function RestoreDefaultsButton({ onClick }: { readonly onClick: () => void }) {
 }
 
 export function ConversationSettings() {
-  const composerRedesign = useServerCapability("composer-redesign");
-  const { settings, defaults, updateSettings } = useSettingsRouteContext();
+  const settings = useSettings(selectConversationSettings);
+  const { updateSettings } = useUpdateSettings();
+  const defaults = DEFAULT_UNIFIED_WEB_SETTINGS;
   const defaultDisplaySettings = parsePersistedAppSettings(null);
   const activityChanged =
     hasSettingsChanges(WORK_LOG_KEYS, settings, defaults) ||
@@ -111,6 +127,19 @@ export function ConversationSettings() {
         }
       >
         <SettingsRow
+          settingId="conversation.persistent-usage-limits"
+          title="Keep usage limits visible"
+          description="Keep the selected provider's 5-hour and weekly limits and this thread's context usage above the composer."
+          control={
+            <Switch
+              aria-label="Keep usage limits visible"
+              checked={settings.persistentUsageLimits}
+              onCheckedChange={(persistentUsageLimits) => updateSettings({ persistentUsageLimits })}
+            />
+          }
+        />
+        <SettingsRow
+          settingId="conversation.send-shortcut"
           title="Send shortcut"
           description="Shift+Enter always inserts a new line."
           control={
@@ -134,7 +163,9 @@ export function ConversationSettings() {
             </Select>
           }
         />
+        <FollowUpBehaviorRow />
         <SettingsRow
+          settingId="conversation.composer-editor"
           title="Rich text editor"
           description="Style Markdown while keeping its source editable. Turn off for plain text."
           control={
@@ -145,20 +176,8 @@ export function ConversationSettings() {
             />
           }
         />
-        {composerRedesign && (
-          <SettingsRow
-            title="Collapse composer while scrolling"
-            description="Make room for the conversation when you scroll. Typing or clicking the editor expands it; leaving the editor never collapses it."
-            control={
-              <Switch
-                aria-label="Collapse composer while scrolling"
-                checked={settings.composerCollapseOnScroll}
-                onCheckedChange={(checked) => updateSettings({ composerCollapseOnScroll: checked })}
-              />
-            }
-          />
-        )}
         <SettingsRow
+          settingId="conversation.compact-layout"
           title="Compact chat layout"
           description="Show tasks, queued turns and non-critical notices as chips above the composer, and runtime info in the header."
           control={
@@ -190,6 +209,7 @@ export function ConversationSettings() {
         }
       >
         <SettingsRow
+          settingId="conversation.streaming"
           title="Stream assistant messages"
           description="Show token-by-token output while a response is in progress."
           control={
@@ -203,6 +223,7 @@ export function ConversationSettings() {
           }
         />
         <SettingsRow
+          settingId="conversation.remote-images"
           title="Load remote images in chat"
           description="Allow HTTPS images from external websites, and HTTPS images and scripts in HTML pages agents show. Even when off, an HTML page opened in a web browser rather than the desktop app can still navigate away, taking what it shows with it."
           control={
@@ -214,6 +235,21 @@ export function ConversationSettings() {
           }
         />
         <SettingsRow
+          settingId="conversation.interactive-html-pages"
+          title="Interactive HTML pages"
+          description="Let HTML pages agents show send a message, after you confirm it, and tell the agent what you chose in them. Off, pages only display."
+          control={
+            <Switch
+              aria-label="Interactive HTML pages"
+              checked={settings.htmlRenderInteractivity === true}
+              onCheckedChange={(checked) =>
+                updateSettings({ htmlRenderInteractivity: Boolean(checked) })
+              }
+            />
+          }
+        />
+        <SettingsRow
+          settingId="conversation.word-wrap"
           title="Wrap long code and table lines"
           description="Wrap chat code blocks, tables, diffs, and file previews instead of scrolling sideways."
           control={
@@ -225,6 +261,7 @@ export function ConversationSettings() {
           }
         />
         <SettingsRow
+          settingId="conversation.diff-default"
           title="Default diff file state"
           description="Whether files in a diff start expanded, collapsed, or sized automatically."
           control={
@@ -248,6 +285,8 @@ export function ConversationSettings() {
         />
       </SettingsCard>
 
+      <ChatMathSettings />
+
       <SettingsCard
         title="Activity detail"
         searchTarget="conversation.display-density"
@@ -268,35 +307,7 @@ export function ConversationSettings() {
         <div className="space-y-4">
           <div>
             <SettingsRow
-              title="Screen reader announcements"
-              description="Status only reads turn transitions. Status and messages also reads finished messages during a turn. Everything adds the agent's current step. This setting applies to this device."
-              control={
-                <Select
-                  value={settings.screenReaderAnnouncements}
-                  onValueChange={(value) => {
-                    if (SCREEN_READER_ANNOUNCEMENT_OPTIONS.some((option) => option === value))
-                      updateSettings({
-                        screenReaderAnnouncements:
-                          value as AppSettings["screenReaderAnnouncements"],
-                      });
-                  }}
-                >
-                  <SelectTrigger className="w-48" aria-label="Screen reader announcements">
-                    <SelectValue>
-                      {SCREEN_READER_ANNOUNCEMENT_LABELS[settings.screenReaderAnnouncements]}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup>
-                    {SCREEN_READER_ANNOUNCEMENT_OPTIONS.map((value) => (
-                      <SelectItem key={value} value={value}>
-                        {SCREEN_READER_ANNOUNCEMENT_LABELS[value]}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-              }
-            />
-            <SettingsRow
+              settingId="conversation.work-log-detail"
               title="Work log detail level"
               description="Essential hides successful hooks and reviews. Diagnostics shows the full activity history."
               control={
@@ -320,32 +331,28 @@ export function ConversationSettings() {
               }
             />
             <SettingsRow
-              title="Work log category"
-              description="Show all work-log entries or limit every chat to one category."
+              settingId="conversation.work-log-earlier-turns"
+              title="Keep earlier turns' work"
+              description="Show reads, searches and tool calls from finished turns, not only their edits. Finished turns still collapse when “Collapse finished work logs” is on."
               control={
-                <Select
-                  value={settings.workLogFilter}
-                  onValueChange={(value) => {
-                    if (isWorkLogFilter(value)) updateSettings({ workLogFilter: value });
-                  }}
-                >
-                  <SelectTrigger className="w-36" aria-label="Work log category">
-                    <SelectValue>{WORK_LOG_FILTER_LABELS[settings.workLogFilter]}</SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup align="end">
-                    {WORK_LOG_FILTER_OPTIONS.map((option) => (
-                      <SelectItem key={option} value={option}>
-                        {WORK_LOG_FILTER_LABELS[option]}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
+                <Switch
+                  checked={settings.keepEarlierTurnWork}
+                  onCheckedChange={(checked) =>
+                    updateSettings({ keepEarlierTurnWork: Boolean(checked) })
+                  }
+                  aria-label="Keep earlier turns' work"
+                />
               }
             />
           </div>
 
-          <DisplayProfileSelector settings={settings} updateSettings={updateSettings}>
+          <DisplayProfileSelector
+            settings={settings}
+            updateSettings={updateSettings}
+            disclosure={false}
+          >
             <SettingsRow
+              settingId="conversation.workflow-expand"
               title="Auto-expand workflows in sidebar"
               description="Show subthreads nested under each workflow without clicking to open."
               control={
@@ -359,6 +366,7 @@ export function ConversationSettings() {
               }
             />
             <SettingsRow
+              settingId="conversation.command-output"
               title="Show command output in thread"
               description="Display the commands agents run and their output inline. When off, only a summary appears in the work log."
               control={
@@ -372,6 +380,7 @@ export function ConversationSettings() {
               }
             />
             <SettingsRow
+              settingId="conversation.command-expand"
               title="Auto-expand command output"
               description={`Open command output automatically instead of requiring a click.${
                 !settings.showAgentCommandTranscripts
@@ -390,6 +399,7 @@ export function ConversationSettings() {
               }
             />
             <SettingsRow
+              settingId="conversation.mcp-details"
               title="Show MCP tool call details"
               description="Display inputs and results as expandable cards. When off, only the server and tool name appear."
               control={
@@ -403,6 +413,7 @@ export function ConversationSettings() {
               }
             />
             <SettingsRow
+              settingId="conversation.mcp-expand"
               title="Auto-expand MCP cards"
               description={`Open MCP cards automatically when they appear.${
                 !settings.expandMcpToolCalls ? " Enable “Show MCP tool call details” first." : ""
@@ -419,8 +430,9 @@ export function ConversationSettings() {
               }
             />
             <SettingsRow
+              settingId="conversation.reasoning"
               title="Auto-expand reasoning"
-              description="Show the model's thinking inline instead of collapsed."
+              description="Show the model's thinking inline instead of collapsed, including thoughts between tool calls."
               control={
                 <Switch
                   checked={settings.showReasoningExpanded}
@@ -432,6 +444,7 @@ export function ConversationSettings() {
               }
             />
             <SettingsRow
+              settingId="conversation.collapse-work-logs"
               title="Collapse finished work logs"
               description="Fold a turn's tool calls into a one-line summary once you send the next message. The latest turn always stays open."
               control={
@@ -445,6 +458,7 @@ export function ConversationSettings() {
               }
             />
             <SettingsRow
+              settingId="conversation.prompt-cache"
               title="Show prompt cache misses"
               description="Flag replies whose turn re-sent most of its context instead of reading it from the provider's cache, and show the thread's cache history in the context meter."
               control={
@@ -458,6 +472,7 @@ export function ConversationSettings() {
               }
             />
             <SettingsRow
+              settingId="conversation.proactive-panels"
               title="Proactive panels"
               description="Open linked pull requests and completed turn diffs in the side panel. Your manual panel choices take priority."
               control={
@@ -471,6 +486,7 @@ export function ConversationSettings() {
               }
             />
             <SettingsRow
+              settingId="conversation.running-thread-sync"
               title="Keep running threads synced"
               description="On desktop, keep active conversations ready to open without a message-sync flash. Uses additional memory for running threads."
               control={
@@ -485,6 +501,7 @@ export function ConversationSettings() {
               }
             />
             <SettingsRow
+              settingId="conversation.inline-diffs"
               title="Show file diffs inline"
               description="Display the full diff for each file change. When off, only the file name and line counts appear."
               control={
@@ -498,6 +515,7 @@ export function ConversationSettings() {
               }
             />
             <SettingsRow
+              settingId="conversation.runtime-warnings"
               title="Runtime warnings"
               description="Choose how much detail to show for runtime warnings from providers."
               control={
@@ -524,6 +542,7 @@ export function ConversationSettings() {
               }
             />
             <SettingsRow
+              settingId="conversation.provider-metadata"
               title="Show provider metadata"
               description="Display the active model, CLI version, and session details above the thread."
               control={

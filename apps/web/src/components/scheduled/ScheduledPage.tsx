@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { projectChoices } from "../../lib/projectChoices";
 import { Link } from "@tanstack/react-router";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -12,7 +13,7 @@ import { NativeSelect } from "../ui/select";
 import { describeSchedule } from "@t3tools/shared/cronSchedule";
 import { ensureNativeApi } from "../../nativeApi";
 import { useStore } from "../../store";
-import { useSettings, useUpdateSettings } from "../../hooks/useSettings";
+import { type UnifiedWebSettings, useSettings, useUpdateSettings } from "../../hooks/useSettings";
 import { scheduledQueryKey, scheduledTasksQueryOptions } from "../../lib/scheduledTasksQuery";
 import { Button } from "../ui/button";
 import { ScheduledTaskDialog } from "./ScheduledTaskDialog";
@@ -20,8 +21,12 @@ import { Switch } from "../ui/switch";
 import { Input } from "../ui/input";
 import { SettingsCard, SettingsRow } from "../settings/SettingsCard";
 import { isElectron } from "../../env";
+import { environmentUnavailableReason } from "../../environmentCapabilities";
 import { requestNotificationPermission, useNotificationPermissionState } from "../../notifications";
 
+function selectScheduledTasks(settings: UnifiedWebSettings) {
+  return settings.scheduledTasks;
+}
 function scheduleSummary(task: ScheduledTask) {
   try {
     return describeSchedule(task.cron, task.timezone);
@@ -102,9 +107,18 @@ export function ScheduledPage({
     else setError("That conversation is no longer available.");
     onThreadRequestHandled?.();
   }, [newTaskThreadId, threadsHydrated, requestedThreadProjectId, onThreadRequestHandled]);
-  const creationProjectId = filterProject?.id ?? (unknownFilter ? undefined : projects[0]?.id);
+  // Without a filter, default to a project that can schedule tasks: remote ones cannot yet.
+  const creationProjectId =
+    filterProject?.id ??
+    (unknownFilter
+      ? undefined
+      : (
+          projectChoices(projects).find(
+            (p) => !environmentUnavailableReason(p.environmentId, "scheduledTasks"),
+          ) ?? projectChoices(projects)[0]
+        )?.id);
   const permission = useNotificationPermissionState();
-  const settings = useSettings();
+  const scheduledTasks = useSettings(selectScheduledTasks);
   const { updateSettings } = useUpdateSettings();
   const run = async (action: () => Promise<unknown>) => {
     setBusy(true);
@@ -144,11 +158,14 @@ export function ScheduledPage({
           control={
             <Switch
               aria-label="Scheduler enabled"
-              checked={settings.scheduledTasks.enabled}
+              checked={scheduledTasks.enabled}
               disabled={busy}
               onCheckedChange={(enabled) =>
                 void run(() =>
-                  updateSettings({ scheduledTasks: { ...settings.scheduledTasks, enabled } }),
+                  updateSettings(
+                    { scheduledTasks: { ...scheduledTasks, enabled } },
+                    { reportErrors: false },
+                  ),
                 )
               }
             />
@@ -164,15 +181,16 @@ export function ScheduledPage({
               type="number"
               min={1}
               max={10}
-              value={settings.scheduledTasks.maxConcurrentRuns}
+              value={scheduledTasks.maxConcurrentRuns}
               disabled={busy}
               onChange={(e) => {
                 const cap = Number(e.target.value);
                 if (Number.isInteger(cap) && cap >= 1 && cap <= 10)
                   void run(() =>
-                    updateSettings({
-                      scheduledTasks: { ...settings.scheduledTasks, maxConcurrentRuns: cap },
-                    }),
+                    updateSettings(
+                      { scheduledTasks: { ...scheduledTasks, maxConcurrentRuns: cap } },
+                      { reportErrors: false },
+                    ),
                   );
               }}
             />
@@ -223,7 +241,12 @@ export function ScheduledPage({
           }
         >
           <option value="">All projects ({list.data?.tasks.length ?? 0})</option>
-          {projects.map((p) => (
+          {filterProject?.archived && (
+            <option hidden disabled value={filterProject.id}>
+              {filterProject.name} (archived)
+            </option>
+          )}
+          {projectChoices(projects).map((p) => (
             <option key={p.id} value={p.id}>
               {p.name} ({counts.get(p.id) ?? 0})
             </option>
@@ -304,7 +327,7 @@ export function ScheduledPage({
             <div className="mt-3 flex flex-wrap gap-2">
               <Button
                 size="sm"
-                disabled={busy || !settings.scheduledTasks.enabled}
+                disabled={busy || !scheduledTasks.enabled}
                 onClick={() =>
                   void run(() =>
                     ensureNativeApi().scheduledTasks.runNow({

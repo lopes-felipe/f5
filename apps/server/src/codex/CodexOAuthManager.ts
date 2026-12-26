@@ -1,14 +1,14 @@
-import { assertOAuthPortAvailable } from "../profiles/ProviderAccountService";
 import {
-  type McpOauthLoginStatusRequest,
   McpOauthLoginStatusResult,
-  type McpStartOauthLoginRequest,
+  type ProjectId,
+  type ProviderInstanceId,
   type ProviderStartOptions,
 } from "@t3tools/contracts";
 import { CODEX_MCP_OAUTH_LOGIN_TIMEOUT_SEC } from "@t3tools/shared/codexOAuthTiming";
 import { Effect, FiberSet, Layer, Schema, ServiceMap } from "effect";
 
 import { combineStatusMessage } from "../mcp/combineStatusMessage.ts";
+import { CODEX_ADMIN_MCP_CONFIG } from "../mcp/hub/nativeHubOptions.ts";
 import { ProjectMcpConfigService } from "../mcp/ProjectMcpConfigService.ts";
 import { reloadCodexMcpConfigAfterLogin } from "../mcp/reloadCodexMcpConfigAfterLogin.ts";
 import { toCodexProviderStartOptions } from "../provider/codexProviderOptions.ts";
@@ -16,10 +16,7 @@ import { ProviderService } from "../provider/Services/ProviderService.ts";
 import type { CodexControlClient } from "./CodexControlClient.ts";
 import { CodexControlClientRegistry } from "./CodexControlClientRegistry.ts";
 import { CodexMcpEventBus } from "./CodexMcpEventBus.ts";
-import {
-  preflightCodexOAuthCallback,
-  validateCodexOAuthCallbackConfig,
-} from "./CodexOAuthCallbackPreflight.ts";
+import { preflightCodexOAuthCallback } from "./CodexOAuthCallbackPreflight.ts";
 import {
   codexServerNamesMatch,
   codexServerStatusCanReconcileCompletedOauthLogin,
@@ -28,6 +25,19 @@ import {
 } from "./codexMcpServerStatus.ts";
 
 const OAUTH_RECONCILE_INTERVAL_MS = 5_000;
+
+/**
+ * Server-internal: McpRuntimeService builds this after resolving the account, so
+ * the executable and home come from the provider instance, never from a client.
+ */
+export interface McpOauthLoginStatusRequest {
+  readonly projectId: ProjectId;
+  readonly serverName: string;
+  readonly instanceId?: ProviderInstanceId | undefined;
+  readonly binaryPath?: string | undefined;
+  readonly homePath?: string | undefined;
+}
+export type McpStartOauthLoginRequest = McpOauthLoginStatusRequest;
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -66,9 +76,10 @@ function makeFailedStatus(
 
 interface PendingOAuthMetadata {
   readonly providerOptions: ProviderStartOptions | undefined;
+  /** The saved MCP config version the sign-in ran against, published on completion. */
+  readonly configVersion: string;
+  /** The admin client's pool key, which differs from `configVersion` on the hub. */
   readonly mcpEffectiveConfigVersion: string | null | undefined;
-  readonly mcpOAuthCallbackPort: number | undefined;
-  readonly mcpOAuthCallbackUrl: string | undefined;
   readonly client: CodexControlClient;
   readonly release: Effect.Effect<void>;
   readonly cleanupListeners: () => void;
@@ -120,9 +131,7 @@ const makeCodexOAuthManager = Effect.gen(function* () {
       projectId: input.projectId,
       ...(input.instanceId ? { instanceId: input.instanceId } : {}),
       reason: "oauth-completed",
-      ...(metadata.mcpEffectiveConfigVersion
-        ? { configVersion: metadata.mcpEffectiveConfigVersion }
-        : {}),
+      ...(metadata.configVersion ? { configVersion: metadata.configVersion } : {}),
     });
 
   const runBackgroundReloadAfterLogin = (
@@ -280,15 +289,14 @@ const makeCodexOAuthManager = Effect.gen(function* () {
         ...(metadata?.mcpEffectiveConfigVersion !== undefined
           ? { mcpEffectiveConfigVersion: metadata.mcpEffectiveConfigVersion }
           : {}),
-        ...(metadata?.mcpOAuthCallbackPort
-          ? { mcpOAuthCallbackPort: metadata.mcpOAuthCallbackPort }
-          : {}),
-        ...(metadata?.mcpOAuthCallbackUrl
-          ? { mcpOAuthCallbackUrl: metadata.mcpOAuthCallbackUrl }
-          : {}),
       });
       if (hasLease) {
         return existing;
+      }
+      // The login finished (or a new one started) while reconciliation and the lease
+      // check ran; the stored outcome wins over a timeout decided from stale reads.
+      if (pendingMetadataByKey.get(key) !== metadata) {
+        return statusByKey.get(key) ?? existing;
       }
 
       const expiredStatus = makeFailedStatus(input, {
@@ -299,6 +307,7 @@ const makeCodexOAuthManager = Effect.gen(function* () {
       metadata?.cleanupListeners();
       statusByKey.set(key, expiredStatus);
       pendingMetadataByKey.delete(key);
+      yield* publishStatusUpdated(input, metadata);
       return expiredStatus;
     });
 
@@ -322,6 +331,7 @@ const makeCodexOAuthManager = Effect.gen(function* () {
               }),
           ),
         );
+        // F5's servers sign in through the hub; only Codex's own servers sign in here.
 
         const startedAt = nowIso();
         const key = statusKeyFor(input);
@@ -340,10 +350,7 @@ const makeCodexOAuthManager = Effect.gen(function* () {
             ...(input.instanceId ? { instanceId: input.instanceId } : {}),
             serverName: input.serverName,
             ...(providerOptions ? { providerOptions } : {}),
-            mcpEffectiveConfigVersion: stored.effectiveVersion,
-            mcpServers: stored.servers,
-            ...(stored.oauthCallbackPort ? { mcpOAuthCallbackPort: stored.oauthCallbackPort } : {}),
-            ...(stored.oauthCallbackUrl ? { mcpOAuthCallbackUrl: stored.oauthCallbackUrl } : {}),
+            ...CODEX_ADMIN_MCP_CONFIG,
           })
           .pipe(
             Effect.tapError((error) =>
@@ -372,9 +379,8 @@ const makeCodexOAuthManager = Effect.gen(function* () {
         let closedListener: ((error: Error) => void) | undefined;
         const pendingMetadata: PendingOAuthMetadata = {
           providerOptions,
-          mcpEffectiveConfigVersion: stored.effectiveVersion,
-          mcpOAuthCallbackPort: stored.oauthCallbackPort,
-          mcpOAuthCallbackUrl: stored.oauthCallbackUrl,
+          configVersion: stored.effectiveVersion,
+          mcpEffectiveConfigVersion: CODEX_ADMIN_MCP_CONFIG.mcpEffectiveConfigVersion,
           client: lease.client,
           release: lease.release,
           cleanupListeners: () => {
@@ -389,6 +395,17 @@ const makeCodexOAuthManager = Effect.gen(function* () {
           reconcileInFlight: false,
         };
         pendingMetadataByKey.set(statusKeyFor(input), pendingMetadata);
+        // Nothing polls a pending sign-in any more: reconcile here until it settles, so a
+        // completion Codex never announces still finishes (and publishes) on its own.
+        runBackgroundTask(
+          Effect.gen(function* () {
+            while (pendingMetadataByKey.get(statusKeyFor(input)) === pendingMetadata) {
+              yield* Effect.sleep(OAUTH_RECONCILE_INTERVAL_MS);
+              if (pendingMetadataByKey.get(statusKeyFor(input)) !== pendingMetadata) return;
+              yield* readStatus(input);
+            }
+          }),
+        );
 
         notificationListener = ({
           method,
@@ -447,24 +464,11 @@ const makeCodexOAuthManager = Effect.gen(function* () {
 
         return yield* Effect.tryPromise({
           try: async () => {
-            validateCodexOAuthCallbackConfig({
-              ...(stored.oauthCallbackPort
-                ? { mcpOAuthCallbackPort: stored.oauthCallbackPort }
-                : {}),
-              ...(stored.oauthCallbackUrl ? { mcpOAuthCallbackUrl: stored.oauthCallbackUrl } : {}),
-            });
-            if (stored.oauthCallbackPort) await assertOAuthPortAvailable(stored.oauthCallbackPort);
             const loginResult = await lease.client.startOAuthLogin({
               name: input.serverName,
               timeoutSecs: CODEX_MCP_OAUTH_LOGIN_TIMEOUT_SEC,
             });
-            await preflightCodexOAuthCallback({
-              authorizationUrl: loginResult.authorizationUrl,
-              ...(stored.oauthCallbackPort
-                ? { mcpOAuthCallbackPort: stored.oauthCallbackPort }
-                : {}),
-              ...(stored.oauthCallbackUrl ? { mcpOAuthCallbackUrl: stored.oauthCallbackUrl } : {}),
-            });
+            await preflightCodexOAuthCallback({ authorizationUrl: loginResult.authorizationUrl });
             return loginResult;
           },
           catch: (cause) =>

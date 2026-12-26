@@ -2,6 +2,8 @@ import { Schema } from "effect";
 
 import { EnvironmentId, ProjectId, ThreadId } from "./baseSchemas";
 
+export const LOCAL_ENVIRONMENT_ID = "local";
+
 export const ScopedProjectRef = Schema.Struct({
   environmentId: EnvironmentId,
   projectId: ProjectId,

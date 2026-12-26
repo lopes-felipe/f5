@@ -12,6 +12,7 @@ export function ForgeOperationPanel({
   pr,
   payload,
   label,
+  disabledReason,
   onSucceeded,
   onPendingChange,
   initialOperationId,
@@ -19,8 +20,9 @@ export function ForgeOperationPanel({
   onResolved,
 }: {
   pr: TrackedPullRequest;
-  payload: ForgeMutationPayload;
+  payload: ForgeMutationPayload | null;
   label: string;
+  disabledReason?: string | undefined;
   onSucceeded?: (() => void) | undefined;
   onPendingChange?: ((pending: boolean) => void) | undefined;
   initialOperationId?: string | undefined;
@@ -137,7 +139,8 @@ export function ForgeOperationPanel({
           {operation.status === "prepared" ? (
             <div className="flex gap-2">
               <Button
-                disabled={busy || operation.accountGeneration !== generation}
+                disabled={busy || operation.accountGeneration !== generation || !!disabledReason}
+                title={disabledReason}
                 onClick={() =>
                   void run(() =>
                     ensureNativeApi().prHub.submitOperation({
@@ -200,7 +203,11 @@ export function ForgeOperationPanel({
             size="sm"
             variant="outline"
             disabled={busy || !generation || !pr.headRefOid || query.isFetching}
+            aria-disabled={disabledReason || !payload ? true : undefined}
+            aria-description={disabledReason}
+            title={disabledReason}
             onClick={() => {
+              if (!payload || disabledReason) return;
               const id = crypto.randomUUID();
               setOperationId(id);
               void run(

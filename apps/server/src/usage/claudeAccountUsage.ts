@@ -70,7 +70,9 @@ export function normalizeClaudeAccountUsage(value: unknown): ClaudeAccountUsage 
           scoped.set(identity, {
             key: `model:${identity}`,
             label: `${name} weekly limit`,
-            utilization: asNonNegativeNumber(row?.utilization),
+            utilization:
+              asNonNegativeNumber(row?.utilization_precise) ??
+              asNonNegativeNumber(row?.utilization),
             resetsAt: asIsoDateTime(row?.resets_at),
           });
       }
@@ -96,7 +98,8 @@ export function normalizeClaudeAccountUsage(value: unknown): ClaudeAccountUsage 
       windows.push({
         key,
         label,
-        utilization: asNonNegativeNumber(row.utilization),
+        utilization:
+          asNonNegativeNumber(row.utilization_precise) ?? asNonNegativeNumber(row.utilization),
         resetsAt: asIsoDateTime(row.resets_at),
       });
     }

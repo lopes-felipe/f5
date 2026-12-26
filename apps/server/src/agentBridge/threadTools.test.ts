@@ -538,8 +538,7 @@ layer("Agent Bridge thread tools", (it) => {
       host.queues.set(threadId, {
         ...emptyQueue(threadId),
         items: [item],
-        blockedKind: "waiting",
-        reasonCode: "worktree_setup",
+        wait: { reasonCode: "worktree_setup", detail: null, retryAt: null },
       } as unknown as NextTurnQueueSnapshot);
       const preparing = yield* run("wait_for_submission", { submissionId, timeoutSeconds: 0 });
       assert.deepInclude(preparing.ok ? preparing.value : {}, { status: "preparing-worktree" });
@@ -548,9 +547,17 @@ layer("Agent Bridge thread tools", (it) => {
         ...emptyQueue(threadId),
         items: [item],
         paused: true,
-        blockedKind: "paused",
-        reasonCode: "manual_pause",
-        reasonDetail: "Paused by you.",
+        holds: [
+          {
+            kind: "user",
+            reasonCode: "manual_pause",
+            detail: "Paused by you.",
+            actor: "test",
+            since: "2026-01-01T00:00:00.000Z",
+            actions: ["resume"],
+          },
+        ],
+        wait: null,
       } as unknown as NextTurnQueueSnapshot);
       const blocked = yield* run("wait_for_submission", { submissionId, timeoutSeconds: 5 });
       assert.deepInclude(blocked.ok ? blocked.value : {}, {

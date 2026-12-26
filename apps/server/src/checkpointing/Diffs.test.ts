@@ -80,6 +80,23 @@ describe("parseTurnDiffFilesFromUnifiedDiff", () => {
     ]);
   });
 
+  it("counts changes in a hunk ending with blank context", () => {
+    const diff = [
+      "diff --git a/a.txt b/a.txt",
+      "--- a/a.txt",
+      "+++ b/a.txt",
+      "@@ -1,2 +1,3 @@",
+      "-old",
+      "+new",
+      "+added",
+      " ",
+      "",
+    ].join("\n");
+    expect(parseTurnDiffFilesFromUnifiedDiff(diff)).toEqual([
+      { path: "a.txt", additions: 2, deletions: 1 },
+    ]);
+  });
+
   it("normalizes CRLF input before parsing", () => {
     const diff = [
       "diff --git a/a.txt b/a.txt",

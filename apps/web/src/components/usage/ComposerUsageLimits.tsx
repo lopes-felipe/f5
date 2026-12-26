@@ -1,4 +1,5 @@
 import type { ThreadId } from "@t3tools/contracts";
+import { quotaPace, quotaPaceLabel, type QuotaWindow } from "@t3tools/shared/usageLimit";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useLocation } from "@tanstack/react-router";
 import { ExternalLinkIcon, RefreshCwIcon } from "lucide-react";
@@ -47,8 +48,74 @@ function LimitAction(props: {
   );
 }
 
+/** One limit: used bar with the elapsed-time pace tick, reset time and pace label. */
+export function ComposerLimitRow({
+  window,
+  now,
+}: {
+  window: QuotaWindow & { readonly observedAt: string | null };
+  now: number;
+}) {
+  const percent = window.usedPercent;
+  const resetPassed = window.resetsAt !== null && Date.parse(window.resetsAt) <= now;
+  const pace = resetPassed
+    ? null
+    : quotaPace({
+        usedPercent: percent,
+        resetsAt: window.resetsAt,
+        durationMinutes: window.durationMinutes,
+        observedAt: window.observedAt,
+      });
+  const paceLabel = pace ? quotaPaceLabel(pace) : null;
+  const usedText = percent === null ? "Unknown" : `${Math.round(percent)}% used`;
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between gap-2 text-xs">
+        <span className="min-w-0 truncate">{window.label}</span>
+        <span className="shrink-0 tabular-nums text-muted-foreground">{usedText}</span>
+      </div>
+      <div
+        role="progressbar"
+        aria-label={window.label}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={percent === null ? undefined : Math.min(100, Math.max(0, percent))}
+        aria-valuetext={paceLabel ? `${usedText}, ${paceLabel}` : usedText}
+      >
+        <UsageBar
+          percent={percent ?? 0}
+          tickPercent={pace?.elapsedPercent ?? null}
+          tone={
+            percent !== null && percent >= 100
+              ? "error"
+              : percent !== null && percent >= 90
+                ? "warning"
+                : "default"
+          }
+        />
+      </div>
+      <p className="flex flex-wrap items-baseline justify-between gap-x-2 text-2xs text-muted-foreground">
+        <span>
+          {window.resetsAt === null
+            ? "Reset time unavailable"
+            : resetPassed
+              ? "Reset passed · Awaiting updated usage"
+              : `Resets ${formatTimeUntil(window.resetsAt, now) ?? ""} · ${formatUsageResumeTime(window.resetsAt)}`}
+        </span>
+        {paceLabel ? <span className="ml-auto shrink-0 tabular-nums">{paceLabel}</span> : null}
+      </p>
+    </div>
+  );
+}
+
 /** Reads cached snapshots for the weekly meter, without starting provider probes. */
-export function ComposerUsageLimits({ threadId }: { threadId: ThreadId }) {
+export function ComposerUsageLimits({
+  threadId,
+  persistent = false,
+}: {
+  threadId: ThreadId;
+  persistent?: boolean;
+}) {
   const selection = useActiveComposerSelection(
     (state) =>
       [...state.registrations.values()].findLast((entry) => entry.threadId === threadId) ?? null,
@@ -61,7 +128,10 @@ export function ComposerUsageLimits({ threadId }: { threadId: ThreadId }) {
   const account = selection?.instanceId
     ? accountsQuery.data?.find((candidate) => candidate.providerInstanceId === selection.instanceId)
     : undefined;
-  const windows = account ? sidebarUsageWindows(account) : [];
+  const windows = account ? sidebarUsageWindows(account, persistent) : [];
+  const stale = account?.sections.some(
+    (section) => section.snapshot !== null && section.outcome === "unavailable",
+  );
   const weekly = sidebarWeeklyUsageWindow(windows);
   const refresh = useMutation({
     mutationKey: ["usage", "sidebar-refresh", selection?.instanceId],
@@ -81,12 +151,12 @@ export function ComposerUsageLimits({ threadId }: { threadId: ThreadId }) {
   }, [selection?.instanceId, resetRefresh]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open && !persistent) return;
     // The clock is idle while the panel is closed; catch up before showing reset times.
     setNow(Date.now());
     const timer = window.setInterval(() => setNow(Date.now()), 30_000);
     return () => window.clearInterval(timer);
-  }, [open]);
+  }, [open, persistent]);
 
   const panel = (
     <section aria-label="Conversation usage limits" className="min-w-0 w-full space-y-3">
@@ -145,46 +215,9 @@ export function ComposerUsageLimits({ threadId }: { threadId: ThreadId }) {
               : "No reported limits available. Refresh or open Usage for details."}
           </p>
         ) : (
-          windows.map((window) => {
-            const percent = window.usedPercent;
-            const resetPassed = window.resetsAt !== null && Date.parse(window.resetsAt) <= now;
-            return (
-              <div key={window.windowKey} className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="min-w-0 truncate">{window.label}</span>
-                  <span className="shrink-0 tabular-nums text-muted-foreground">
-                    {percent === null ? "Unknown" : `${Math.round(percent)}% used`}
-                  </span>
-                </div>
-                <div
-                  role="progressbar"
-                  aria-label={window.label}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-valuenow={percent === null ? undefined : Math.min(100, Math.max(0, percent))}
-                  aria-valuetext={percent === null ? "Unknown" : `${Math.round(percent)}% used`}
-                >
-                  <UsageBar
-                    percent={percent ?? 0}
-                    tone={
-                      percent !== null && percent >= 100
-                        ? "error"
-                        : percent !== null && percent >= 90
-                          ? "warning"
-                          : "default"
-                    }
-                  />
-                </div>
-                <p className="text-2xs text-muted-foreground">
-                  {window.resetsAt === null
-                    ? "Reset time unavailable"
-                    : resetPassed
-                      ? "Reset passed · Awaiting updated usage"
-                      : `Resets ${formatTimeUntil(window.resetsAt, now) ?? ""} · ${formatUsageResumeTime(window.resetsAt)}`}
-                </p>
-              </div>
-            );
-          })
+          windows.map((window) => (
+            <ComposerLimitRow key={window.windowKey} window={window} now={now} />
+          ))
         )}
       </div>
       {accountsQuery.isError || refresh.isError ? (
@@ -200,6 +233,10 @@ export function ComposerUsageLimits({ threadId }: { threadId: ThreadId }) {
     </section>
   );
 
+  if (persistent)
+    return (
+      <PersistentUsageLimits windows={windows} now={now} label={label} stale={Boolean(stale)} />
+    );
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
@@ -208,8 +245,8 @@ export function ComposerUsageLimits({ threadId }: { threadId: ThreadId }) {
             type="button"
             variant="ghost"
             size="icon-sm"
-            aria-label={`${label} usage limits, ${weeklyDescription}`}
-            title={`${label} usage limits · ${weeklyDescription}`}
+            aria-label={label + " usage limits, " + weeklyDescription}
+            title={label + " usage limits · " + weeklyDescription}
             className="shrink-0 text-muted-foreground"
           />
         }
@@ -225,5 +262,52 @@ export function ComposerUsageLimits({ threadId }: { threadId: ThreadId }) {
         {panel}
       </PopoverPopup>
     </Popover>
+  );
+}
+
+export function PersistentUsageLimits({
+  windows,
+  now,
+  label,
+  stale,
+}: {
+  windows: ReturnType<typeof sidebarUsageWindows>;
+  now: number;
+  label: string;
+  stale: boolean;
+}) {
+  return (
+    <div aria-label="Persistent usage limits" className="grid gap-3 sm:grid-cols-2">
+      <p role="status" aria-live="polite" className="sr-only">
+        {label} limits:{" "}
+        {windows
+          .map(
+            (window) =>
+              window.label +
+              ": " +
+              (window.usedPercent === null
+                ? "unknown"
+                : Math.round(window.usedPercent) + "% used") +
+              (window.resetsAt
+                ? Date.parse(window.resetsAt) <= now
+                  ? ", reset passed; awaiting updated usage"
+                  : ", reset " + formatUsageResumeTime(window.resetsAt)
+                : ""),
+          )
+          .join("; ")}
+        {stale ? ". Collected limits may be stale." : ""}
+      </p>
+      {stale ? (
+        <p className="text-2xs text-muted-foreground sm:col-span-2">
+          Collected limits may be stale.
+        </p>
+      ) : null}
+      {windows.map((window) => (
+        <ComposerLimitRow key={window.windowKey} window={window} now={now} />
+      ))}
+      {windows.length === 0 ? (
+        <span className="text-xs text-muted-foreground">No reported limits available.</span>
+      ) : null}
+    </div>
   );
 }

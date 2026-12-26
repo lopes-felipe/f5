@@ -272,6 +272,9 @@ describe("NativeRuntimeTray", () => {
         expect(mocks.execute).toHaveBeenCalledWith(
           expect.objectContaining({ command: { kind: "stopTask", taskId: "b1" } }),
         );
+        await expect
+          .element(page.getByRole("button", { name: "Stopping Run full browser suite" }))
+          .toBeDisabled();
       } finally {
         await screen.unmount();
       }
@@ -337,7 +340,8 @@ describe("NativeRuntimeTray", () => {
         const stopAll = page.getByRole("button", { name: "Stop all" });
         await stopAll.click();
         await expect.poll(() => mocks.execute.mock.calls.length).toBe(1);
-        await expect.element(stopAll).toBeDisabled();
+        const stopping = page.getByRole("button", { name: "Stopping…", exact: true });
+        await expect.element(stopping).toBeDisabled();
         await new Promise((resolve) => setTimeout(resolve, 600));
         expect(mocks.execute).toHaveBeenCalledTimes(1);
 
@@ -351,6 +355,11 @@ describe("NativeRuntimeTray", () => {
           { kind: "stopTask", taskId: "b3" },
         ]);
         settleAll();
+        await expect.element(stopping).toBeDisabled();
+        mocks.snapshot.mockResolvedValue({
+          entries: [shellTask("b4", "New task", 0), shellTask("b5", "Another task", 0)],
+        });
+        vi.advanceTimersByTime(5000);
         await expect.element(stopAll).toBeEnabled();
       } finally {
         await screen.unmount();

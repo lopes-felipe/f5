@@ -10,6 +10,7 @@ import { openInPreferredEditor } from "../editorPreferences";
 import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
 import { resolvePathLinkTarget } from "../terminal-links";
 import { toastManager } from "./ui/toast";
+import { environmentAllows, environmentForThreadId } from "../environmentCapabilities";
 
 type FileEntryAction =
   | "add-to-chat"
@@ -42,9 +43,16 @@ export async function showFileEntryContextMenu(input: {
   onAddToChat: (relativePath: string) => boolean;
 }): Promise<void> {
   const absolutePath = resolvePathLinkTarget(input.entry.path, input.cwd);
-  const action = await input.api.contextMenu.show(itemsForEntry(input.entry.kind), input.position, {
-    editorTarget: absolutePath,
-  });
+  const local = environmentAllows(environmentForThreadId(input.threadId), "localPath");
+  const items = itemsForEntry(input.entry.kind);
+  const action = local
+    ? await input.api.contextMenu.show(items, input.position, { editorTarget: absolutePath })
+    : await input.api.contextMenu.show(
+        items.filter(
+          (item) => item.id !== "open-in-editor" && item.id !== "reveal-in-file-manager",
+        ),
+        input.position,
+      );
   if (action === null) return;
 
   try {

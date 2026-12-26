@@ -5,6 +5,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { stringifyWithinBytes } from "@t3tools/shared/boundedJson";
+import { EnvironmentThemeSetInput, THEME_CSS_MAX_LENGTH } from "@t3tools/contracts/settings";
 import {
   Cause,
   Data,
@@ -17,12 +18,18 @@ import {
   ServiceMap,
 } from "effect";
 import { z } from "zod";
+import { advertisedJsonSchema } from "./advertisedJsonSchema";
 import { HTML_RENDER_COLUMN_WIDTH } from "@t3tools/shared/htmlRender";
 import {
   HTML_PREVIEW_DESCRIPTION,
   HTML_RENDER_DESCRIPTION,
 } from "../htmlRender/htmlRenderGuide.ts";
 import { previewToolResult, type McpToolResult } from "./previewMcpTools.ts";
+import {
+  decodePullRequestMcpRequest,
+  PULL_REQUEST_MCP_TOOLS,
+  type PullRequestMcpRequest,
+} from "./pullRequestMcpTools";
 
 /**
  * The failure an agent reads word for word. Messages hold only authored text
@@ -42,6 +49,11 @@ export const keepThreadToolError =
 const GuideTarget = Schema.Struct({
   pr: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048))),
 });
+const BuildInfoInput = Schema.Struct({
+  pr: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048))),
+  commit: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+});
+export type BuildInfoInput = typeof BuildInfoInput.Type;
 const THREAD_READ_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const ThreadReadInput = Schema.Struct({
   threadId: Schema.String.check(Schema.isPattern(THREAD_READ_ID_PATTERN)),
@@ -70,14 +82,27 @@ const ThreadReadInput = Schema.Struct({
 export type ThreadReadInput = typeof ThreadReadInput.Type;
 /** The largest `thread_read` result, in bytes of serialized JSON. */
 export const THREAD_READ_RESULT_MAX_BYTES = 24_000;
+const SEND_TO_USER_MAX_LENGTH = 4_000;
+const SendToUserInput = z.object({
+  message: z
+    .string()
+    .min(1)
+    .max(SEND_TO_USER_MAX_LENGTH, "Markdown must be at most 4,000 characters.")
+    .refine((value) => value.trim().length > 0),
+});
 
 export type ThreadToolRequest =
+  | { readonly name: "theme_read" }
+  | { readonly name: "theme_set"; readonly input: EnvironmentThemeSetInput }
+  | { readonly name: "forge_pull_request"; readonly request: PullRequestMcpRequest }
   | { readonly name: "image_publish"; readonly path: string }
   | { readonly name: "thread_status" }
+  | { readonly name: "send_to_user"; readonly message: string }
   | { readonly name: "thread_read"; readonly input: ThreadReadInput }
   | { readonly name: "thread_settle" }
   | { readonly name: "html_render"; readonly input: HtmlRenderInput }
   | { readonly name: "html_preview"; readonly input: HtmlPreviewInput }
+  | { readonly name: "build_info"; readonly input: BuildInfoInput }
   | {
       readonly name:
         | "pull_request_review_guide_read"
@@ -157,7 +182,58 @@ const annotations = (readOnlyHint: boolean) => ({
   idempotentHint: readOnlyHint,
   openWorldHint: !readOnlyHint,
 });
+const themeOverrides = z.record(z.string(), z.string().max(128));
 export const THREAD_TOOL_DEFINITIONS = [
+  ...PULL_REQUEST_MCP_TOOLS,
+  {
+    name: "send_to_user",
+    title: "Send a message to the user",
+    description:
+      "Show Markdown verbatim in this thread before the turn ends. Use this for material the user must read in full mid-turn, such as a draft or code block they need before answering a question. Put ordinary progress updates and final replies in your normal response.",
+    shape: SendToUserInput.shape,
+    annotations: { ...annotations(false), openWorldHint: false },
+    alwaysLoad: true,
+  },
+  {
+    name: "theme_read",
+    title: "List environment themes",
+    description:
+      "List the themes published to this F5 environment and the directory for theme files and wallpaper.",
+    shape: {},
+    annotations: annotations(true),
+    alwaysLoad: false,
+  },
+  {
+    name: "theme_set",
+    title: "Set the environment theme",
+    description:
+      "Restyle F5 only when the user asks. Publish and select a theme with light and dark color overrides and optional CSS, select a known theme by id, or set the appearance mode. CSS cannot load external files. Use theme_read first.",
+    shape: {
+      remove: z
+        .boolean()
+        .optional()
+        .describe("Remove a published theme by themeId. Omit theme and appearance."),
+      themeId: z
+        .string()
+        .regex(/^[a-z0-9][a-z0-9-]{0,63}$/)
+        .optional(),
+      appearance: z.enum(["light", "dark", "system"]).optional(),
+      theme: z
+        .object({
+          version: z.literal(1),
+          id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/),
+          name: z.string().min(1).max(80),
+          parameters: z.object({ baseHue: z.number(), chroma: z.number(), contrast: z.number() }),
+          overrides: z
+            .object({ light: themeOverrides.optional(), dark: themeOverrides.optional() })
+            .optional(),
+          css: z.string().max(THEME_CSS_MAX_LENGTH).optional(),
+        })
+        .optional(),
+    },
+    annotations: annotations(false),
+    alwaysLoad: false,
+  },
   {
     name: "image_publish",
     title: "Publish image to conversation",
@@ -223,6 +299,28 @@ export const THREAD_TOOL_DEFINITIONS = [
     alwaysLoad: true,
   },
   {
+    name: "build_info",
+    title: "Read F5 build info",
+    description:
+      "Read the version and commit of the F5 instance running this thread. Pass `pr` (number or URL) or `commit` to check whether that change is in the running build, using this thread's repository; fetch first if it reports missing objects.",
+    shape: {
+      pr: z
+        .string()
+        .min(1)
+        .max(2048)
+        .optional()
+        .describe("Pull request number or URL to look for in the running build."),
+      commit: z
+        .string()
+        .min(1)
+        .max(200)
+        .optional()
+        .describe("Commit SHA or ref name to look for in the running build."),
+    },
+    annotations: { ...annotations(true), openWorldHint: false },
+    alwaysLoad: false,
+  },
+  {
     name: "pull_request_review_guide_read",
     title: "Read PR review guide",
     description:
@@ -265,7 +363,16 @@ export const THREAD_TOOL_DEFINITIONS = [
       html: z
         .string()
         .min(1)
-        .max(512 * 1024),
+        .max(512 * 1024)
+        .optional(),
+      path: z
+        .string()
+        .min(1)
+        .max(4096)
+        .optional()
+        .describe(
+          "Absolute .html file path. Pass exactly one of html or path; paths require full access.",
+        ),
       title: z.string().min(1).max(80),
       height: z
         .number()
@@ -274,6 +381,14 @@ export const THREAD_TOOL_DEFINITIONS = [
         .max(100_000)
         .describe(
           "Pass contentHeight from html_preview; F5 clamps it to 120-2000 for the frame shown while loading.",
+        ),
+      replaces: z
+        .string()
+        .min(1)
+        .max(256)
+        .optional()
+        .describe(
+          "attachmentId of a page you showed earlier in this thread; the new page supersedes it and the old one collapses.",
         ),
     },
     annotations: annotations(false),
@@ -287,7 +402,16 @@ export const THREAD_TOOL_DEFINITIONS = [
       html: z
         .string()
         .min(1)
-        .max(512 * 1024),
+        .max(512 * 1024)
+        .optional(),
+      path: z
+        .string()
+        .min(1)
+        .max(4096)
+        .optional()
+        .describe(
+          "Absolute .html file path. Pass exactly one of html or path; paths require full access.",
+        ),
       width: z
         .number()
         .int()
@@ -306,27 +430,42 @@ export const THREAD_TOOL_DEFINITIONS = [
 ] as const;
 export const THREAD_TOOL_TIMEOUT_MS = 35_000;
 
-/** Workflow turns that must not change anything get only the tools that read. */
+/**
+ * Workflow turns that must not change anything get only the tools that read. Their shell has no
+ * network, so the forge reads here are how they see PRs, checks and remote files.
+ */
 export type ThreadToolAccess = "full" | "read-only";
-export const READ_ONLY_THREAD_TOOL_NAMES: ReadonlySet<string> = new Set(["thread_read"]);
+export const READ_ONLY_THREAD_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "thread_read",
+  "pull_request_read",
+  "pull_request_list",
+  "ci_logs",
+  "repository_file_read",
+  "pull_request_review_guide_read",
+  "build_info",
+]);
 export type ThreadToolDefinition = (typeof THREAD_TOOL_DEFINITIONS)[number];
 export function threadToolDefinitions(
   access: ThreadToolAccess,
+  claudeSdk = false,
 ): ReadonlyArray<ThreadToolDefinition> {
-  return access === "full"
-    ? THREAD_TOOL_DEFINITIONS
-    : THREAD_TOOL_DEFINITIONS.filter((tool) => READ_ONLY_THREAD_TOOL_NAMES.has(tool.name));
+  return THREAD_TOOL_DEFINITIONS.filter((tool) =>
+    access === "read-only"
+      ? READ_ONLY_THREAD_TOOL_NAMES.has(tool.name)
+      : tool.name !== "send_to_user" || claudeSdk,
+  );
 }
 export function threadToolInputJsonSchema(tool: {
   readonly shape: z.ZodRawShape;
 }): Record<string, unknown> {
-  return z.toJSONSchema(z.object(tool.shape)) as Record<string, unknown>;
+  return advertisedJsonSchema(z.toJSONSchema(z.object(tool.shape)) as Record<string, unknown>);
 }
 export async function callThreadTool(
   context: {
     readonly broker: Pick<ThreadMcpBroker["Service"], "call">;
     readonly threadId: ThreadId;
     readonly access?: ThreadToolAccess;
+    readonly claudeSdk?: boolean;
   },
   name: string,
   arguments_: unknown,
@@ -335,11 +474,21 @@ export async function callThreadTool(
     try: (): ThreadToolRequest => {
       if ((context.access ?? "full") === "read-only" && !READ_ONLY_THREAD_TOOL_NAMES.has(name))
         throw new Error("Unknown tool");
+      const pullRequest = decodePullRequestMcpRequest(name, arguments_ ?? {});
+      if (pullRequest) return { name: "forge_pull_request", request: pullRequest };
       if (name === "thread_read") {
         const input = Schema.decodeUnknownSync(ThreadReadInput)(arguments_ ?? {});
         if (input.item && (input.before !== undefined || input.limit !== undefined))
           throw new Error("item excludes before and limit");
         return { name, input };
+      }
+      if (name === "send_to_user" && context.claudeSdk) {
+        const parsed = SendToUserInput.safeParse(arguments_);
+        if (!parsed.success)
+          throw new ThreadToolError({
+            message: "Provide nonblank Markdown of at most 4,000 characters.",
+          });
+        return { name, ...parsed.data };
       }
       if (name === "image_publish")
         return {
@@ -354,7 +503,18 @@ export async function callThreadTool(
         return { name, input: Schema.decodeUnknownSync(HtmlRenderInput)(arguments_ ?? {}) };
       if (name === "html_preview")
         return { name, input: Schema.decodeUnknownSync(HtmlPreviewInput)(arguments_ ?? {}) };
-      if (name === "thread_status" || name === "thread_settle") {
+      if (name === "theme_set")
+        return {
+          name,
+          input: Schema.decodeUnknownSync(EnvironmentThemeSetInput)(arguments_ ?? {}),
+        };
+      if (name === "build_info") {
+        const input = Schema.decodeUnknownSync(BuildInfoInput)(arguments_ ?? {});
+        if (input.pr !== undefined && input.commit !== undefined)
+          throw new ThreadToolError({ message: "Pass either pr or commit, not both." });
+        return { name, input };
+      }
+      if (name === "thread_status" || name === "thread_settle" || name === "theme_read") {
         Schema.decodeUnknownSync(Schema.Struct({}))(arguments_ ?? {});
         return { name };
       }
@@ -367,7 +527,7 @@ export async function callThreadTool(
         return { name, ...Schema.decodeUnknownSync(GuideTarget)(arguments_ ?? {}) };
       throw new Error("Unknown tool");
     },
-    catch: () => new ThreadToolError({ message: "Unknown thread tool or invalid input." }),
+    catch: keepThreadToolError("Unknown thread tool or invalid input."),
   });
   const result = await Effect.runPromiseExit(
     decoded.pipe(Effect.flatMap((request) => context.broker.call(context.threadId, request))),

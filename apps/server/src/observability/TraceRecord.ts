@@ -1,6 +1,6 @@
 import { Cause, Exit, Tracer } from "effect";
 
-import { compactTraceAttributes, truncateTraceAttributes } from "./Attributes.ts";
+import { compactTraceAttributes, redactTraceText, truncateTraceAttributes } from "./Attributes.ts";
 
 interface TraceRecordEvent {
   readonly name: string;
@@ -69,12 +69,12 @@ function formatTraceExit(exit: Exit.Exit<unknown, unknown>): EffectTraceRecord["
   if (Cause.hasInterruptsOnly(exit.cause)) {
     return {
       _tag: "Interrupted",
-      cause: Cause.pretty(exit.cause),
+      cause: redactTraceText(Cause.pretty(exit.cause)),
     };
   }
   return {
     _tag: "Failure",
-    cause: Cause.pretty(exit.cause),
+    cause: redactTraceText(Cause.pretty(exit.cause)),
   };
 }
 
@@ -97,7 +97,7 @@ export function spanToTraceRecord(span: SerializableSpan): EffectTraceRecord {
       compactTraceAttributes(Object.fromEntries(span.attributes)),
     ),
     events: span.events.map(([name, startTime, attributes]) => ({
-      name,
+      name: redactTraceText(name),
       timeUnixNano: String(startTime),
       attributes: truncateTraceAttributes(compactTraceAttributes(attributes)),
     })),

@@ -2,6 +2,7 @@ import { useAppSettings } from "../../appSettings";
 import { isBotReviewComment, visibleReviewThreads } from "./prCommentFilters";
 import { Menu, MenuCheckboxItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { PrSendToAgent } from "./PrSendToAgent";
+import { PrAddCommentToChat } from "./PrAddCommentToChat";
 import { ForgeComposer } from "./ForgeControls";
 import { ForgeOperationPanel } from "./ForgeOperationPanel";
 import { PrAuthorLink } from "./PrAuthorLink";
@@ -152,9 +153,13 @@ function Thread({
   return (
     <section className="space-y-2 rounded border border-border p-3">
       <p className="text-sm font-medium">
-        <code>
-          {thread.path}:{thread.line ?? thread.originalLine ?? "file"}
-        </code>{" "}
+        {thread.path ? (
+          <code>
+            {thread.path}:{thread.line ?? thread.originalLine ?? "file"}
+          </code>
+        ) : (
+          "Overview discussion"
+        )}{" "}
         · {thread.isResolved ? "Resolved" : "Unresolved"}
         {thread.isOutdated ? " · Outdated" : ""}
       </p>
@@ -166,6 +171,12 @@ function Thread({
               @<PrAuthorLink prUrl={pr.url} login={comment.author} />
             </span>
             <p className="whitespace-pre-wrap text-sm">{comment.bodyText}</p>
+            <PrAddCommentToChat
+              pr={pr}
+              body={"@" + comment.author + ": " + comment.bodyText}
+              path={thread.path}
+              line={thread.line ?? thread.originalLine}
+            />
             <PrSendToAgent
               pr={pr}
               body={comment.bodyText}

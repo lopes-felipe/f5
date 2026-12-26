@@ -1,6 +1,8 @@
 import { PR_WATCH_CHANGED_CHANNEL, PullRequestWatchChanged } from "./pullRequestWatch";
+import { MobileAccessStatus } from "./mobile/v1";
 import { HTML_RENDER_REQUEST_CHANNEL, HtmlPreviewHostRequest } from "./threadTools";
 import { Schema } from "effect";
+import { RemoteEnvironmentView } from "./remoteEnvironments";
 import {
   FilesystemPath,
   IsoDateTime,
@@ -31,10 +33,19 @@ import { ServerBootstrap } from "./protocol";
 
 import { AGENT_BRIDGE_WS_CHANNELS, AgentBridgeStateChanged } from "./agentBridge";
 import { AGENTS_WS_CHANNELS, AgentsSnapshot } from "./backgroundWork";
-import { GitActionProgressEvent, GitCheckoutConflict, GitStatusInvalidatedPayload } from "./git";
+import {
+  GitActionProgressEvent,
+  GitCheckoutConflict,
+  GitStatusInvalidatedPayload,
+  GitStatusProgressPayload,
+} from "./git";
 import { McpStatusUpdatedPayload } from "./mcp";
 import { ScheduledTasksChanged } from "./scheduledTasks";
-import { NextTurnQueueSnapshot, NextTurnQueueSummary } from "./nextTurnQueue";
+import {
+  NextTurnQueueHoldPlacement,
+  NextTurnQueueSnapshot,
+  NextTurnQueueSummary,
+} from "./nextTurnQueue";
 import { ORCHESTRATION_WS_CHANNELS, OrchestrationEvent } from "./orchestration";
 import { DiscoveredLocalServerList, PreviewEvent } from "./preview";
 import {
@@ -57,10 +68,12 @@ export { WS_METHODS } from "./wsMethods";
 export { WebSocketRequest } from "./wsRequests";
 
 export const WS_CHANNELS = {
+  environmentsUpdated: "environments.updated",
   scheduledTasksChanged: "scheduledTasks.changed",
   profilesUpdated: "profiles.updated",
   providerAccountEvent: "providerAccount.event",
   gitActionProgress: "git.actionProgress",
+  gitStatusProgress: "git.statusProgress",
   gitStatusInvalidated: "git.status.invalidate",
   projectsWatchedPathsChanged: "projects.watchedPathsChanged",
   terminalEvent: "terminal.event",
@@ -79,6 +92,7 @@ export const WS_CHANNELS = {
   computerActivity: "computer.activity",
   computerObservationsInvalidated: "computer.observations.invalidated",
   serverWelcome: "server.welcome",
+  mobileAccessStatusUpdated: "mobileAccess.statusUpdated",
   serverRuntimeReadiness: "server.runtimeReadiness",
   serverConfigUpdated: "server.configUpdated",
   serverDatabaseDamaged: "server.databaseDamaged",
@@ -89,6 +103,7 @@ export const WS_CHANNELS = {
   storageDiskSpaceUpdated: "storage.diskSpaceUpdated",
   nextTurnQueueUpdated: "nextTurnQueue.updated",
   nextTurnQueueSummaryUpdated: "nextTurnQueue.summaryUpdated",
+  nextTurnQueueHoldPlaced: "nextTurnQueue.holdPlaced",
   worktreeSetupUpdated: "worktreeSetup.updated",
 } as const;
 
@@ -172,6 +187,8 @@ export const WsWelcomePayload = Schema.Struct({
 export type WsWelcomePayload = typeof WsWelcomePayload.Type;
 
 export interface WsPushPayloadByChannel {
+  readonly [WS_CHANNELS.environmentsUpdated]: readonly (typeof RemoteEnvironmentView.Type)[];
+  readonly [WS_CHANNELS.mobileAccessStatusUpdated]: MobileAccessStatus;
   readonly [PR_WATCH_CHANGED_CHANNEL]: typeof PullRequestWatchChanged.Type;
   readonly [WS_CHANNELS.profilesUpdated]: typeof ProfileListResult.Type;
   readonly [WS_CHANNELS.providerAccountEvent]: typeof ProviderAccountEvent.Type;
@@ -183,6 +200,7 @@ export interface WsPushPayloadByChannel {
   readonly [WS_CHANNELS.serverDatabaseDamaged]: DatabaseDamage;
   readonly [WS_CHANNELS.providerAdvisoriesUpdated]: typeof ServerProviderAdvisoriesUpdatedPayload.Type;
   readonly [WS_CHANNELS.gitActionProgress]: typeof GitActionProgressEvent.Type;
+  readonly [WS_CHANNELS.gitStatusProgress]: typeof GitStatusProgressPayload.Type;
   readonly [WS_CHANNELS.gitStatusInvalidated]: typeof GitStatusInvalidatedPayload.Type;
   readonly [WS_CHANNELS.projectsWatchedPathsChanged]: ProjectWatchedPathsChangedPayload;
   readonly [WS_CHANNELS.terminalEvent]: typeof TerminalEvent.Type;
@@ -206,6 +224,7 @@ export interface WsPushPayloadByChannel {
   readonly [WS_CHANNELS.scheduledTasksChanged]: typeof ScheduledTasksChanged.Type;
   readonly [WS_CHANNELS.nextTurnQueueUpdated]: typeof NextTurnQueueSnapshot.Type;
   readonly [WS_CHANNELS.nextTurnQueueSummaryUpdated]: typeof NextTurnQueueSummary.Type;
+  readonly [WS_CHANNELS.nextTurnQueueHoldPlaced]: typeof NextTurnQueueHoldPlacement.Type;
   readonly [WS_CHANNELS.worktreeSetupUpdated]: WorktreeSetupUpdatedPayload;
   readonly [ORCHESTRATION_WS_CHANNELS.domainEvent]: OrchestrationEvent;
   readonly [PR_HUB_WS_CHANNELS.changed]: typeof PrHubChanged.Type;
@@ -230,6 +249,10 @@ const makeWsPushSchema = <const Channel extends string, Payload extends Schema.S
 export const WsPushProfilesUpdated = makeWsPushSchema(
   WS_CHANNELS.profilesUpdated,
   ProfileListResult,
+);
+export const WsPushEnvironmentsUpdated = makeWsPushSchema(
+  WS_CHANNELS.environmentsUpdated,
+  Schema.Array(RemoteEnvironmentView),
 );
 export const WsPushProviderAccountEvent = makeWsPushSchema(
   WS_CHANNELS.providerAccountEvent,
@@ -263,6 +286,10 @@ export const WsPushProviderAdvisoriesUpdated = makeWsPushSchema(
 export const WsPushGitActionProgress = makeWsPushSchema(
   WS_CHANNELS.gitActionProgress,
   GitActionProgressEvent,
+);
+export const WsPushGitStatusProgress = makeWsPushSchema(
+  WS_CHANNELS.gitStatusProgress,
+  GitStatusProgressPayload,
 );
 export const WsPushGitStatusInvalidated = makeWsPushSchema(
   WS_CHANNELS.gitStatusInvalidated,
@@ -428,11 +455,14 @@ export const WsPushUpstreamPortsChanged = makeWsPushSchema(
 );
 
 export const WsPushChannelSchema = Schema.Literals([
+  WS_CHANNELS.mobileAccessStatusUpdated,
   WS_CHANNELS.profilesUpdated,
+  WS_CHANNELS.environmentsUpdated,
   WS_CHANNELS.providerAccountEvent,
   AGENTS_WS_CHANNELS.snapshotUpdated,
   AGENT_BRIDGE_WS_CHANNELS.stateChanged,
   WS_CHANNELS.gitActionProgress,
+  WS_CHANNELS.gitStatusProgress,
   WS_CHANNELS.gitStatusInvalidated,
   WS_CHANNELS.projectsWatchedPathsChanged,
   WS_CHANNELS.serverWelcome,
@@ -461,6 +491,7 @@ export const WsPushChannelSchema = Schema.Literals([
   WS_CHANNELS.scheduledTasksChanged,
   WS_CHANNELS.nextTurnQueueUpdated,
   WS_CHANNELS.nextTurnQueueSummaryUpdated,
+  WS_CHANNELS.nextTurnQueueHoldPlaced,
   WS_CHANNELS.worktreeSetupUpdated,
   WS_CHANNELS.serverRuntimeReadiness,
   ORCHESTRATION_WS_CHANNELS.domainEvent,
@@ -471,7 +502,9 @@ export const WsPushChannelSchema = Schema.Literals([
 export type WsPushChannelSchema = typeof WsPushChannelSchema.Type;
 
 export const WsPush = Schema.Union([
+  makeWsPushSchema(WS_CHANNELS.mobileAccessStatusUpdated, MobileAccessStatus),
   WsPushProfilesUpdated,
+  WsPushEnvironmentsUpdated,
   WsPushProviderAccountEvent,
   WsPushAgentsSnapshotUpdated,
   WsPushAgentBridgeStateChanged,
@@ -481,6 +514,7 @@ export const WsPush = Schema.Union([
   WsPushServerConfigUpdated,
   WsPushProviderAdvisoriesUpdated,
   WsPushGitActionProgress,
+  WsPushGitStatusProgress,
   WsPushGitStatusInvalidated,
   WsPushProjectsWatchedPathsChanged,
   WsPushTerminalEvent,
@@ -505,6 +539,7 @@ export const WsPush = Schema.Union([
   WsPushScheduledTasksChanged,
   WsPushNextTurnQueueUpdated,
   WsPushNextTurnQueueSummaryUpdated,
+  makeWsPushSchema(WS_CHANNELS.nextTurnQueueHoldPlaced, NextTurnQueueHoldPlacement),
   WsPushWorktreeSetupUpdated,
   WsPushOrchestrationDomainEvent,
   WsPushPrHubChanged,

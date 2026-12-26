@@ -300,7 +300,6 @@ export function ArchiveSettings() {
 
   const deleteItems = useCallback(
     async (items: ReadonlyArray<ArchiveItem>, confirm: boolean) => {
-      const keys = items.map((item) => item.key);
       if (confirm) {
         const api = readNativeApi();
         if (!api) {
@@ -488,7 +487,7 @@ export function ArchiveSettings() {
       </div>
 
       <div className="mb-4 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-        <label className="relative min-w-0 flex-1">
+        <label className="relative min-w-0 flex-1" data-settings-search-target="archive.search">
           <span className="sr-only">Search archive</span>
           <SearchIcon className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input

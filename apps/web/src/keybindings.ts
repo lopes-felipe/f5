@@ -1,4 +1,5 @@
 import { isElectron } from "./env";
+import { isDiffSearchEditingKey } from "./lib/keyboardFocus";
 import {
   type KeybindingCommand,
   MODEL_FAVORITE_JUMP_KEYBINDING_COMMANDS,
@@ -11,7 +12,7 @@ import {
 } from "@t3tools/contracts";
 import { evaluateWhenNode, formatShortcutLabel } from "@t3tools/shared/keybindings";
 import { useQuery } from "@tanstack/react-query";
-import { serverConfigQueryOptions } from "./lib/serverReactQuery";
+import { serverConfigQueryOptions, selectServerKeybindings } from "./lib/serverReactQuery";
 import { isMacPlatform } from "./lib/utils";
 import { WORKING_RIBBON_STAGE_SELECTOR } from "./lib/workingRibbon";
 
@@ -108,8 +109,11 @@ function resolveContext(options: ShortcutMatchOptions | undefined): ShortcutMatc
 }
 
 export function useServerKeybindings(): ResolvedKeybindingsConfig {
-  const serverConfigQuery = useQuery(serverConfigQueryOptions());
-  return serverConfigQuery.data?.keybindings ?? EMPTY_KEYBINDINGS;
+  const { data: keybindings } = useQuery({
+    ...serverConfigQueryOptions(),
+    select: selectServerKeybindings,
+  });
+  return keybindings ?? EMPTY_KEYBINDINGS;
 }
 
 function matchesWhenClause(
@@ -164,7 +168,8 @@ export function resolveShortcutBinding(
   keybindings: ResolvedKeybindingsConfig,
   options?: ShortcutMatchOptions,
 ): ResolvedKeybindingRule | null {
-  if (isWorkingRibbonKey(event) || isExpandedComposerEscape(event)) return null;
+  if (isWorkingRibbonKey(event) || isExpandedComposerEscape(event) || isDiffSearchEditingKey(event))
+    return null;
   const platform = resolvePlatform(options);
   const context = resolveContext(options);
 
@@ -442,10 +447,6 @@ export function terminalNavigationShortcutData(
       return moveLine;
     }
     return null;
-  }
-
-  if (event.ctrlKey && !event.metaKey && !event.altKey) {
-    return moveWord;
   }
 
   if (event.altKey && !event.metaKey && !event.ctrlKey) {

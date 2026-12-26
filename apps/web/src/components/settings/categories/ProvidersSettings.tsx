@@ -14,7 +14,12 @@ import { useState } from "react";
 import { useStableCallback } from "../../../hooks/useStableCallback";
 
 import { useSettingsRouteContext } from "../SettingsRouteContext";
-import { useSettings as useUnifiedSettings, useUpdateSettings } from "../../../hooks/useSettings";
+import {
+  type UnifiedWebSettings,
+  useSettings as useUnifiedSettings,
+  useUpdateSettings,
+} from "../../../hooks/useSettings";
+import { DEFAULT_UNIFIED_WEB_SETTINGS, pickSettings } from "../../../hooks/settingsSelection";
 import { serverConfigQueryOptions, serverQueryKeys } from "../../../lib/serverReactQuery";
 import { ensureNativeApi } from "../../../nativeApi";
 import { Button } from "../../ui/button";
@@ -22,11 +27,17 @@ import { Switch } from "../../ui/switch";
 import { toastManager } from "../../ui/toast";
 
 export { PROVIDERS_SETTINGS_DESCRIPTORS } from "./ProvidersSettings.descriptors";
+import { TextGeneratorsSettings } from "../TextGeneratorsSettings";
 import { withInstanceFavoriteModels } from "../../../favoritePresets";
 import { AddProviderInstanceDialog } from "../AddProviderInstanceDialog";
 import { ProviderInstanceCard } from "../ProviderInstanceCard";
 import { getDriverOption } from "../providerDriverMeta";
-import { SettingsCard, SettingsRow } from "../SettingsCard";
+import {
+  SettingsAdvancedGate,
+  SettingsCard,
+  SettingsRow,
+  useSettingAdornments,
+} from "../SettingsCard";
 import {
   buildProviderInstanceUpdatePatch,
   mergeLegacyProviderOverrides,
@@ -41,6 +52,7 @@ const BUILT_IN_PROVIDER_DRIVERS = [
   ProviderDriverKind.make("cursor"),
   ProviderDriverKind.make("opencode"),
   ProviderDriverKind.make("grok"),
+  ProviderDriverKind.make("antigravity"),
   ProviderDriverKind.make("muse"),
 ] as const;
 
@@ -68,15 +80,42 @@ interface ProviderInstanceRow {
   readonly isDirty?: boolean;
 }
 
+const EMPTY_LIVE_PROVIDERS: ReadonlyArray<ServerProvider> = [];
+const selectLiveProviders = (config: { readonly providers: ReadonlyArray<ServerProvider> }) =>
+  config.providers;
+
+const selectProvidersPageSettings = pickSettings([
+  "dismissedProviderUpdateAdvisories",
+  "enableProviderUpdateChecks",
+  "enableRemoteModelManifest",
+  "favorites",
+  "providerInstances",
+  "providerModelPreferences",
+  "providers",
+  "textGenerationModelSelection",
+]);
+
 export function ProvidersSettings() {
-  const unifiedSettings = useUnifiedSettings();
+  const updateChecksAdornments = useSettingAdornments("providers.updates");
+  const unifiedSettings = useUnifiedSettings(selectProvidersPageSettings);
   const readLatestSettings = useStableCallback(() => unifiedSettings);
   const { updateSettings: updateUnifiedSettings } = useUpdateSettings();
   const queryClient = useQueryClient();
-  const serverConfigQuery = useQuery(serverConfigQueryOptions());
-  const liveProviders = serverConfigQuery.data?.providers ?? [];
+  const serverConfigQuery = useQuery({
+    ...serverConfigQueryOptions(),
+    select: selectLiveProviders,
+  });
+  const liveProviders = serverConfigQuery.data ?? EMPTY_LIVE_PROVIDERS;
   const [isAddInstanceDialogOpen, setIsAddInstanceDialogOpen] = useState(false);
+  const { focusedProviderInstanceId, focusedProviderInstanceProjectId } = useSettingsRouteContext();
   const [openInstanceDetails, setOpenInstanceDetails] = useState<Record<string, boolean>>({});
+  const [instanceResetCounts, setInstanceResetCounts] = useState<Record<string, number>>({});
+  // A link to one instance's hooks (e.g. "Review hooks" in the work log) opens its card.
+  const [expandedFocus, setExpandedFocus] = useState<string | null>(null);
+  if (focusedProviderInstanceId && expandedFocus !== focusedProviderInstanceId) {
+    setExpandedFocus(focusedProviderInstanceId);
+    setOpenInstanceDetails((existing) => ({ ...existing, [focusedProviderInstanceId]: true }));
+  }
   const [isRefreshingProviders, setIsRefreshingProviders] = useState(false);
   const [isCheckingUpdates, setIsCheckingUpdates] = useState(false);
   const [updateCheckError, setUpdateCheckError] = useState<string | null>(null);
@@ -173,6 +212,8 @@ export function ProvidersSettings() {
     next: ProviderInstanceConfig,
     options?: {
       readonly textGenerationModelSelection?: ServerSettings["textGenerationModelSelection"];
+      /** False when the caller reports a failed save itself. */
+      readonly reportErrors?: boolean;
     },
   ) =>
     updateUnifiedSettings(
@@ -184,6 +225,7 @@ export function ProvidersSettings() {
         isDefault: row.isDefault,
         textGenerationModelSelection: options?.textGenerationModelSelection,
       }),
+      { reportErrors: options?.reportErrors ?? true },
     );
 
   const confirmRemoval = async (question: string, turnsOff = false) => {
@@ -299,12 +341,17 @@ export function ProvidersSettings() {
         defaultInstanceId,
       ),
     });
+    setInstanceResetCounts((counts) => ({
+      ...counts,
+      [defaultInstanceId]: (counts[defaultInstanceId] ?? 0) + 1,
+    }));
   };
   const refreshProviders = () => {
     if (isRefreshingProviders) return;
     setIsRefreshingProviders(true);
+    // The explicit refresh here is what runs Antigravity's model discovery.
     void ensureNativeApi()
-      .server.refreshProviders()
+      .server.refreshProviders({ discoverModels: true })
       .then(({ providers }) => {
         queryClient.setQueryData(serverQueryKeys.config(), (existing) =>
           existing ? { ...existing, providers } : existing,
@@ -354,27 +401,52 @@ export function ProvidersSettings() {
           </div>
         </div>
 
+        <SettingsAdvancedGate settingId="providers.updates">
+          <div
+            className="group/setting-row flex items-center justify-between gap-4 border-b border-border px-5 py-3"
+            data-settings-search-target="providers.updates"
+          >
+            <div>
+              <p className="text-sm font-medium text-foreground">
+                Automatically check for provider updates
+                {updateChecksAdornments.dot}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                Periodically check installed provider CLIs for newer versions.
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              {updateChecksAdornments.reset}
+              <Button size="xs" variant="outline" onClick={checkNow} disabled={isCheckingUpdates}>
+                {isCheckingUpdates ? "Checking…" : "Check now"}
+              </Button>
+              <Switch
+                checked={unifiedSettings.enableProviderUpdateChecks}
+                onCheckedChange={(checked) =>
+                  updateUnifiedSettings({ enableProviderUpdateChecks: Boolean(checked) })
+                }
+                aria-label="Automatically check for provider updates"
+              />
+            </div>
+          </div>
+        </SettingsAdvancedGate>
         <div className="flex items-center justify-between gap-4 border-b border-border px-5 py-3">
           <div>
             <p className="text-sm font-medium text-foreground">
-              Automatically check for provider updates
+              Refresh model classification online
             </p>
             <p className="text-xs text-muted-foreground">
-              Periodically check installed provider CLIs for newer versions.
+              Fetch the current and legacy model lists from the hosted manifest. Cached lists work
+              offline. Turn this off to use the bundled lists.
             </p>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <Button size="xs" variant="outline" onClick={checkNow} disabled={isCheckingUpdates}>
-              {isCheckingUpdates ? "Checking…" : "Check now"}
-            </Button>
-            <Switch
-              checked={unifiedSettings.enableProviderUpdateChecks}
-              onCheckedChange={(checked) =>
-                updateUnifiedSettings({ enableProviderUpdateChecks: Boolean(checked) })
-              }
-              aria-label="Automatically check for provider updates"
-            />
-          </div>
+          <Switch
+            checked={unifiedSettings.enableRemoteModelManifest}
+            onCheckedChange={(checked) =>
+              updateUnifiedSettings({ enableRemoteModelManifest: Boolean(checked) })
+            }
+            aria-label="Refresh model classification online"
+          />
         </div>
         {updateCheckError ? (
           <p role="alert" className="px-5 py-2 text-xs text-destructive">
@@ -403,7 +475,7 @@ export function ProvidersSettings() {
             const resetLabel = driverOption?.label ?? String(row.driver);
             return (
               <ProviderInstanceCard
-                key={row.instanceId}
+                key={`${row.instanceId}:${instanceResetCounts[row.instanceId] ?? 0}`}
                 instanceId={row.instanceId}
                 instance={row.instance}
                 driverOption={driverOption}
@@ -420,6 +492,12 @@ export function ProvidersSettings() {
                   applyProviders(result.providers);
                   return result;
                 }}
+                focusHooks={focusedProviderInstanceId === row.instanceId}
+                focusHooksProjectId={
+                  focusedProviderInstanceId === row.instanceId
+                    ? (focusedProviderInstanceProjectId ?? undefined)
+                    : undefined
+                }
                 isExpanded={openInstanceDetails[row.instanceId] ?? false}
                 onExpandedChange={(open) =>
                   setOpenInstanceDetails((existing) => ({
@@ -493,7 +571,12 @@ export function ProvidersSettings() {
         </div>
       </section>
 
-      <LegacyProviderOverridesCard rows={providerInstanceRows} onMove={updateProviderInstance} />
+      <TextGeneratorsSettings />
+
+      <LegacyProviderOverridesCard
+        rows={providerInstanceRows}
+        onMove={(row, next) => updateProviderInstance(row, next, { reportErrors: false })}
+      />
 
       <AddProviderInstanceDialog
         open={isAddInstanceDialogOpen}
@@ -503,9 +586,17 @@ export function ProvidersSettings() {
   );
 }
 
-type ClientSettingsPatch = Parameters<
-  ReturnType<typeof useSettingsRouteContext>["updateSettings"]
->[0];
+type ClientSettingsPatch = Partial<UnifiedWebSettings>;
+
+const selectLegacyProviderSettings = pickSettings([
+  "claudeBinaryPath",
+  "claudeLaunchArgs",
+  "codexBinaryPath",
+  "codexHomePath",
+  "customClaudeModels",
+  "customCodexModels",
+  "customGrokModels",
+]);
 
 interface LegacyProviderEntry {
   readonly driver: ProviderDriverKind;
@@ -552,7 +643,9 @@ function LegacyProviderOverridesCard({
   readonly rows: ReadonlyArray<ProviderInstanceRow>;
   readonly onMove: (row: ProviderInstanceRow, next: ProviderInstanceConfig) => Promise<void>;
 }) {
-  const { settings, defaults, updateSettings } = useSettingsRouteContext();
+  const settings = useUnifiedSettings(selectLegacyProviderSettings);
+  const { updateSettings } = useUpdateSettings();
+  const defaults = DEFAULT_UNIFIED_WEB_SETTINGS;
   const [movingDriver, setMovingDriver] = useState<ProviderDriverKind | null>(null);
   const entries: LegacyProviderEntry[] = [
     {

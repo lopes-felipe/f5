@@ -56,7 +56,10 @@ describe("searchWorkspaceEntries git-ignore chunking", () => {
 
       if (args[0] === "check-ignore") {
         checkIgnoreCalls += 1;
-        const chunkPaths = (options?.stdin ?? "").split("\0").filter((value) => value.length > 0);
+        const stdin = options?.stdin;
+        const chunkPaths = (typeof stdin === "string" ? stdin : Buffer.from(stdin ?? []).toString())
+          .split("\0")
+          .filter((value) => value.length > 0);
         const chunkIgnored = chunkPaths.filter((value) => value.startsWith("ignored/"));
         return processResult({
           code: chunkIgnored.length > 0 ? 0 : 1,
@@ -69,7 +72,7 @@ describe("searchWorkspaceEntries git-ignore chunking", () => {
 
     const { searchWorkspaceEntries } = await import("./workspaceEntries");
     const result = await searchWorkspaceEntries({
-      cwd: "/virtual/workspace",
+      cwd: import.meta.dirname,
       query: "",
       limit: 100,
     });

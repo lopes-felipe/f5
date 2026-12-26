@@ -1,4 +1,10 @@
 import { createHash } from "node:crypto";
+import {
+  CheckpointDiffQuery,
+  type CheckpointDiffQueryShape,
+} from "../../checkpointing/Services/CheckpointDiffQuery.ts";
+import { CheckpointInvariantError } from "../../checkpointing/Errors.ts";
+import { truncatePatchAtFileBoundary } from "../../git/patchTruncation.ts";
 
 import { applyArchiveTestCommand } from "../workflowArchive.testUtils.ts";
 import {
@@ -20,10 +26,30 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Effect, Exit, Layer, ManagedRuntime, Queue, Scope, Stream } from "effect";
+import {
+  Deferred,
+  Effect,
+  Exit,
+  Layer,
+  ManagedRuntime,
+  Option,
+  Queue,
+  Scope,
+  Stream,
+} from "effect";
+import {
+  ProjectionTurnRepository,
+  type ProjectionTurnRepositoryShape,
+} from "../../persistence/Services/ProjectionTurns.ts";
+import { summarizePlanningWorkflow } from "@t3tools/shared/workflowSummary";
+import { buildPlaceholderBranchName } from "@t3tools/shared/branchNaming";
+import {
+  OrchestrationCommandReceiptRepository,
+  type OrchestrationCommandReceiptRepositoryShape,
+} from "../../persistence/Services/OrchestrationCommandReceipts.ts";
 
 import { ServerConfig, type ServerConfigShape } from "../../config.ts";
-import { TextGenerationError } from "../../git/Errors.ts";
+import { GitCommandError, TextGenerationError } from "../../git/Errors.ts";
 import { GitCore, type GitCoreShape } from "../../git/Services/GitCore.ts";
 import { TextGeneration, type TextGenerationShape } from "../../git/Services/TextGeneration.ts";
 import {
@@ -35,12 +61,22 @@ import {
   type OrchestrationEngineShape,
 } from "../Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../Services/ProjectionSnapshotQuery.ts";
-import type { ProviderTurnDelivery } from "../Services/ProviderTurnDeliveryRepository.ts";
+import {
+  ProviderTurnDeliveryRepository,
+  type ProviderTurnDelivery,
+  type ProviderTurnDeliveryRepositoryShape,
+} from "../Services/ProviderTurnDeliveryRepository.ts";
 import {
   ProviderTurnDeliveryWorker,
+  type ProviderTurnDeliveryOutcome,
   type ProviderTurnDeliveryWorkerShape,
 } from "../Services/ProviderTurnDeliveryWorker.ts";
 import { WorkflowService } from "../Services/WorkflowService.ts";
+import {
+  CompactionService,
+  type CompactionServiceShape,
+  type WorkflowCompactionOutcome,
+} from "../Services/CompactionService.ts";
 import {
   markDocumentMergeDrafted,
   markReaderRunning,
@@ -48,8 +84,24 @@ import {
   markPolishRequested,
   markReaderPassError,
 } from "../documentReaderPass.ts";
-import { reviewFeedbackForPinnedTurn } from "../workflowSharedUtils.ts";
-import { WorkflowServiceLive } from "./WorkflowService.ts";
+import {
+  reviewFeedbackForPinnedTurn,
+  WORKFLOW_RENDERED_MESSAGE_CHAR_LIMIT,
+} from "../workflowSharedUtils.ts";
+import {
+  prepareCondenseTurn,
+  prepareRevisionTurn,
+  WorkflowServiceLive,
+  workflowPlanMergeChars,
+  workflowPlanMergeFit,
+} from "./WorkflowService.ts";
+import {
+  markBranchCondensing,
+  markMergeStarted,
+  workflowPlanEvenShare,
+  workflowPlanMergeRoom,
+  workflowPlanSoftTarget,
+} from "../workflowEngine/PlanningWorkflowTransitions.ts";
 
 const NOW = "2026-03-26T12:00:00.000Z";
 
@@ -556,7 +608,18 @@ async function createHarness(
     readonly getProviders?: () => ReadonlyArray<ServerProvider>;
     readonly recheckDelivery?: ProviderTurnDeliveryWorkerShape["recheck"];
     readonly retryDelivery?: ProviderTurnDeliveryWorkerShape["retry"];
+    readonly getRevisionDelivery?: ProviderTurnDeliveryRepositoryShape["getByCommandId"];
+    readonly getProjectedTurn?: ProjectionTurnRepositoryShape["getByTurnId"];
+    readonly latestDelivery?: ProviderTurnDelivery;
+    readonly getLatestDelivery?: ProviderTurnDeliveryRepositoryShape["getLatestByThread"];
+    readonly reviewPatch?: CheckpointDiffQueryShape["getImplementationReviewPatch"];
+    readonly getCommandReceipt?: OrchestrationCommandReceiptRepositoryShape["getByCommandId"];
+    readonly requestSummary?: CompactionServiceShape["requestSummary"];
+    readonly readEvents?: OrchestrationEngineShape["readEvents"];
     readonly dispatchDefect?: (command: OrchestrationCommand) => Error | null;
+    readonly checkoutBranch?: string | null;
+    readonly checkoutError?: string;
+    readonly verifyCheckoutRename?: NonNullable<GitCoreShape["wasWorktreeBranchRenamed"]>;
   },
 ) {
   let snapshot = initialSnapshot;
@@ -565,6 +628,7 @@ async function createHarness(
   const dispatched: OrchestrationCommand[] = [];
   const acceptedCommandIds = new Set<string>();
   const queue = await Effect.runPromise(Queue.unbounded<OrchestrationEvent>());
+  const outcomes = await Effect.runPromise(Queue.unbounded<ProviderTurnDeliveryOutcome>());
   const generateThreadTitle = vi.fn<TextGenerationShape["generateThreadTitle"]>(() =>
     Effect.fail(
       new TextGenerationError({
@@ -598,7 +662,6 @@ async function createHarness(
     providerLogsDir: "/tmp/f5-workflow/userdata/logs/provider",
     providerEventLogPath: "/tmp/f5-workflow/userdata/logs/provider/events.log",
     terminalLogsDir: "/tmp/f5-workflow/userdata/logs/terminals",
-    anonymousIdPath: "/tmp/f5-workflow/userdata/anonymous-id",
     staticDir: undefined,
     devUrl: undefined,
     noBrowser: true,
@@ -612,7 +675,7 @@ async function createHarness(
   const getReadModel = vi.fn(() => Effect.succeed(snapshot));
   const engine: OrchestrationEngineShape = {
     getReadModel,
-    readEvents: () => Stream.empty,
+    readEvents: options?.readEvents ?? (() => Stream.empty),
     dispatch: (command) =>
       Effect.sync(() => {
         if (acceptedCommandIds.has(command.commandId)) {
@@ -633,6 +696,39 @@ async function createHarness(
 
   const runtime = ManagedRuntime.make(
     WorkflowServiceLive.pipe(
+      Layer.provideMerge(
+        options?.reviewPatch
+          ? Layer.succeed(CheckpointDiffQuery, {
+              getImplementationReviewPatch: options.reviewPatch,
+              getTurnDiff: () => Effect.die("unexpected turn diff"),
+              getFullThreadDiff: () => Effect.die("unexpected buffered capture"),
+            })
+          : Layer.empty,
+      ),
+      Layer.provideMerge(
+        options?.getCommandReceipt
+          ? Layer.succeed(OrchestrationCommandReceiptRepository, {
+              getByCommandId: options.getCommandReceipt,
+              upsert: () => Effect.die("unexpected receipt write"),
+            })
+          : Layer.empty,
+      ),
+      Layer.provideMerge(
+        options?.getProjectedTurn
+          ? Layer.succeed(ProjectionTurnRepository, {
+              getByTurnId: options.getProjectedTurn,
+            } as unknown as ProjectionTurnRepositoryShape)
+          : Layer.empty,
+      ),
+      Layer.provideMerge(
+        options?.requestSummary
+          ? Layer.succeed(CompactionService, {
+              requestSummary: options.requestSummary,
+              start: Effect.void,
+              drain: Effect.void,
+            })
+          : Layer.empty,
+      ),
       Layer.provideMerge(Layer.succeed(OrchestrationEngineService, engine)),
       Layer.provideMerge(
         Layer.succeed(ProjectionSnapshotQuery, {
@@ -717,7 +813,27 @@ async function createHarness(
         Layer.succeed(GitCore, {
           allocateWorktreePath: ({ cwd, branch }: { cwd: string; branch: string }) =>
             Effect.succeed(`${cwd}/worktrees/${branch.replaceAll("/", "-")}`),
+          branchExists: () => Effect.succeed(false),
+          resolveAvailableBranchName: (_cwd: string, branch: string) => Effect.succeed(branch),
           createWorktree,
+          wasWorktreeBranchRenamed: options?.verifyCheckoutRename,
+          inspectCheckoutIdentity: (path: string) =>
+            options?.checkoutBranch === undefined || options.checkoutError
+              ? Effect.fail(
+                  new GitCommandError({
+                    cwd: path,
+                    operation: "GitCore.inspectCheckoutIdentity",
+                    command: "git rev-parse",
+                    detail:
+                      options?.checkoutError ??
+                      "fatal: not a git repository (or any of the parent directories): .git",
+                  }),
+                )
+              : Effect.succeed({
+                  canonicalRoot: path,
+                  commonDir: `${path}/.git`,
+                  branch: options?.checkoutBranch ?? null,
+                }),
         } as unknown as GitCoreShape),
       ),
       Layer.provideMerge(Layer.succeed(ServerConfig, serverConfig)),
@@ -730,10 +846,18 @@ async function createHarness(
         } satisfies ProviderRegistryShape),
       ),
       Layer.provideMerge(
+        Layer.succeed(ProviderTurnDeliveryRepository, {
+          getByCommandId: options?.getRevisionDelivery ?? (() => Effect.succeed(null)),
+          getLatestByThread:
+            options?.getLatestDelivery ?? (() => Effect.succeed(options?.latestDelivery ?? null)),
+          getUnresolvedByThread: () => Effect.succeed(null),
+        } as unknown as ProviderTurnDeliveryRepositoryShape),
+      ),
+      Layer.provideMerge(
         Layer.succeed(ProviderTurnDeliveryWorker, {
           start: Effect.void,
           drain: Effect.void,
-          outcomes: Stream.empty,
+          outcomes: Stream.fromQueue(outcomes),
           acknowledgeOutcome: () => Effect.void,
           recheck: options?.recheckDelivery ?? (() => Effect.succeed(null)),
           recheckWithReason: () => Effect.die(new Error("Unexpected recheck with reason in test.")),
@@ -775,6 +899,9 @@ async function createHarness(
     async emit(event: OrchestrationEvent) {
       snapshot = applyWorkflowEventToSnapshot(snapshot, event);
       await Effect.runPromise(Queue.offer(queue, event));
+    },
+    async emitOutcome(outcome: ProviderTurnDeliveryOutcome) {
+      await Effect.runPromise(Queue.offer(outcomes, outcome));
     },
     async drain() {
       await runtime.runPromise(service.drain);
@@ -2525,6 +2652,7 @@ describe("WorkflowService", () => {
   ) {
     const base = makeWorkflow();
     const implementation = makeImplementation({
+      worktreePath: "/tmp/android-implementation",
       status: options.retry ? "error" : "implemented",
       errorStage: options.retry ? "review-setup" : null,
       error: options.retry
@@ -2610,12 +2738,18 @@ describe("WorkflowService", () => {
           harness.dispatched,
           ThreadId.makeUnsafe(`code-review-${branch}`),
         );
+        expect(
+          harness.getSnapshot().threads.find((thread) => thread.id === starts[0]?.threadId),
+        ).toMatchObject({ worktreePath: "/tmp/android-implementation", branch: null });
         expect(starts).toHaveLength(1);
         expect(starts[0]!.message.text.length).toBeLessThanOrEqual(116_000);
         expect(starts[0]!.message.text).toContain(
           snapshot.threads[0]!.proposedPlans[0]!.planMarkdown,
         );
         expect(starts[0]!.message.text).toContain("Original capture limit.");
+        expect(starts[0]!.message.text).toContain(
+          "## Implementation Worktree\n\n/tmp/android-implementation",
+        );
       }
       expect(
         turnStartsForThread(harness.dispatched, ThreadId.makeUnsafe("implementation-thread")),
@@ -2624,6 +2758,116 @@ describe("WorkflowService", () => {
         snapshot.planningWorkflows[0]!.implementation!.reviewArtifact,
       );
       expect(harness.getSnapshot().planningWorkflows[0]!.implementation!.error).toBeNull();
+    },
+  );
+
+  it.each(["startup", "retry", "capture failure"])(
+    "captures a completed checkpoint on %s before dispatch",
+    async (mode) => {
+      const base = oversizedReviewSnapshot({ retry: mode === "retry", planSize: 42 });
+      const workflow = base.planningWorkflows[0]!;
+      const implementation = workflow.implementation!;
+      const id = implementation.threadId!;
+      const snapshot = {
+        ...base,
+        planningWorkflows: [
+          { ...workflow, implementation: { ...implementation, reviewArtifact: null } },
+        ],
+        threads: base.threads.map((thread) =>
+          thread.id !== id
+            ? thread
+            : {
+                ...thread,
+                checkpoints: [
+                  {
+                    turnId: TurnId.makeUnsafe(implementation.implementationTurnId!),
+                    checkpointTurnCount: 1,
+                    checkpointRef: CheckpointRef.makeUnsafe("refs/checkpoints/completed"),
+                    status: "ready" as const,
+                    files: [],
+                    assistantMessageId: null,
+                    completedAt: NOW,
+                  },
+                ],
+              },
+        ),
+      };
+      const patch =
+        "diff --git a/diagrams.generated.json b/diagrams.generated.json\n+" +
+        "g".repeat(921_000) +
+        "\n" +
+        ["menu", "theme", "router"]
+          .map(
+            (name) =>
+              "diff --git a/" +
+              name +
+              " b/" +
+              name +
+              "\n+" +
+              name +
+              "-marker" +
+              "x".repeat(31_500) +
+              "\n",
+          )
+          .join("");
+      const bounded = truncatePatchAtFileBoundary(patch, false);
+      const artifact = {
+        patchText: bounded.patch,
+        fullPatchHash: createHash("sha256").update(patch).digest("hex"),
+        truncated: bounded.truncated,
+        truncationReason: bounded.reason,
+      };
+      const reviewPatch = vi.fn<CheckpointDiffQueryShape["getImplementationReviewPatch"]>(() =>
+        mode === "capture failure"
+          ? Effect.fail(
+              new CheckpointInvariantError({ operation: "test", detail: "capture failed" }),
+            )
+          : Effect.succeed(artifact),
+      );
+      harness = await createHarness(snapshot, { reviewPatch });
+      if (mode === "retry")
+        await Effect.runPromise(harness.service.retryWorkflow({ workflowId: workflow.id }));
+      else await harness.start();
+      await waitFor(() =>
+        mode === "capture failure"
+          ? harness!.getSnapshot().planningWorkflows[0]!.implementation!.status === "error"
+          : turnStartsForThread(harness!.dispatched, ThreadId.makeUnsafe("code-review-b"))
+              .length === 1,
+      );
+      expect(reviewPatch.mock.calls).toEqual([[{ threadId: id, toTurnCount: 1 }]]);
+      expect(turnStartsForThread(harness.dispatched, id)).toHaveLength(0);
+      if (mode === "capture failure") {
+        expect(harness.getSnapshot().planningWorkflows[0]!.implementation).toMatchObject({
+          errorStage: "review-setup",
+          reviewArtifact: null,
+        });
+        expect(harness.dispatched.filter((c) => c.type === "thread.turn.start")).toHaveLength(0);
+        return;
+      }
+      const persisted = harness.dispatched.findIndex(
+        (c) =>
+          c.type === "project.workflow.upsert" &&
+          c.workflow.implementation?.reviewArtifact?.fullPatchHash === artifact.fullPatchHash,
+      );
+      expect(persisted).toBeGreaterThanOrEqual(0);
+      expect(persisted).toBeLessThan(
+        harness.dispatched.findIndex((c) => c.type === "thread.turn.start"),
+      );
+      for (const branch of ["a", "b"]) {
+        const starts = turnStartsForThread(
+          harness.dispatched,
+          ThreadId.makeUnsafe("code-review-" + branch),
+        );
+        expect(starts).toHaveLength(1);
+        for (const value of [
+          "menu-marker",
+          "theme-marker",
+          "router-marker",
+          "diagrams.generated.json",
+          artifact.fullPatchHash,
+        ])
+          expect(starts[0]!.message.text).toContain(value);
+      }
     },
   );
 
@@ -3419,6 +3663,7 @@ describe("WorkflowService", () => {
           }),
         ],
       }),
+      { checkoutBranch: "main" },
     );
 
     await Effect.runPromise(
@@ -3441,6 +3686,14 @@ describe("WorkflowService", () => {
     const workflowUpsert = lastWorkflowUpsert(harness.dispatched);
 
     expect(threadCreate).toBeDefined();
+    expect(threadCreate?.branch).toBe("main");
+    expect(turnStart?.expectedLocalCheckout).toEqual({ cwd: "/tmp/project", branch: "main" });
+    expect(workflowUpsert?.workflow.implementation?.branch).toBe("main");
+    expect(workflowUpsert?.workflow.implementation?.localWorkspaceRoot).toBe("/tmp/project");
+    expect(workflowUpsert?.workflow.implementation?.implementationDispatchCommandId).toBe(
+      turnStart?.commandId,
+    );
+    expect(turnStart?.message.text).toContain("checkout assigned to this thread");
     if (!threadCreate) {
       throw new Error("Expected implementation thread.create command.");
     }
@@ -3529,47 +3782,63 @@ describe("WorkflowService", () => {
     expect(workflowUpsert?.workflow.implementation?.status).toBe("implementing");
   });
 
-  it("starts implementation with envMode=local and does not invoke createWorktree", async () => {
-    const workflow = makeWorkflow();
-    harness = await createHarness(
-      makeReadModel({
-        workflow,
-        threads: [
-          makeThread({
-            id: ThreadId.makeUnsafe("merge-thread"),
-            proposedPlans: [
-              {
-                id: "approved-plan",
-                turnId: TurnId.makeUnsafe("merge-turn"),
-                planMarkdown: "# Approved plan",
-                implementedAt: null,
-                implementationThreadId: null,
-                createdAt: NOW,
-                updatedAt: NOW,
-              },
-            ],
-          }),
-        ],
-      }),
-    );
+  it.each(["outside Git", "unreadable", "detached", "placeholder"])(
+    "checks the Local implementation checkout at setup: %s",
+    async (scenario) => {
+      const workflow = makeWorkflow();
+      harness = await createHarness(
+        makeReadModel({
+          workflow,
+          threads: [
+            makeThread({
+              id: ThreadId.makeUnsafe("merge-thread"),
+              proposedPlans: [
+                {
+                  id: "approved-plan",
+                  turnId: TurnId.makeUnsafe("merge-turn"),
+                  planMarkdown: "# Approved plan",
+                  implementedAt: null,
+                  implementationThreadId: null,
+                  createdAt: NOW,
+                  updatedAt: NOW,
+                },
+              ],
+            }),
+          ],
+        }),
+        scenario === "detached"
+          ? { checkoutBranch: null }
+          : scenario === "placeholder"
+            ? { checkoutBranch: buildPlaceholderBranchName({ sourceText: "draft" }) }
+            : scenario === "unreadable"
+              ? { checkoutError: "timed out" }
+              : {},
+      );
 
-    await Effect.runPromise(
-      harness.service.startImplementation({
+      const start = harness.service.startImplementation({
         workflowId: workflow.id,
         provider: "codex",
         model: "gpt-5-codex",
         envMode: "local",
-      }),
-    );
+      });
+      if (scenario !== "outside Git") {
+        await expect(Effect.runPromise(start)).rejects.toThrow(
+          scenario === "unreadable" ? "Could not read" : "non-placeholder branch",
+        );
+        expect(harness.dispatched.some((command) => command.type === "thread.create")).toBe(false);
+        return;
+      }
+      await Effect.runPromise(start);
 
-    const threadCreate = harness.dispatched.find(
-      (command): command is Extract<OrchestrationCommand, { type: "thread.create" }> =>
-        command.type === "thread.create",
-    );
-    expect(threadCreate?.branch).toBeNull();
-    expect(threadCreate?.worktreePath).toBeNull();
-    expect(harness.createWorktree).not.toHaveBeenCalled();
-  });
+      const threadCreate = harness.dispatched.find(
+        (command): command is Extract<OrchestrationCommand, { type: "thread.create" }> =>
+          command.type === "thread.create",
+      );
+      expect(threadCreate?.branch).toBeNull();
+      expect(threadCreate?.worktreePath).toBeNull();
+      expect(harness.createWorktree).not.toHaveBeenCalled();
+    },
+  );
 
   it("creates a worktree and links branch/path on thread.create when envMode=worktree", async () => {
     const workflow = makeWorkflow();
@@ -3609,7 +3878,7 @@ describe("WorkflowService", () => {
     const createWorktreeArgs = harness.createWorktree.mock.calls[0]?.[0];
     expect(createWorktreeArgs?.cwd).toBe("/tmp/project");
     expect(createWorktreeArgs?.branch).toBe("main");
-    expect(typeof createWorktreeArgs?.newBranch).toBe("string");
+    expect(createWorktreeArgs?.newBranch).toMatch(/^f5\/wip\/[a-z0-9][a-z0-9-]*$/);
     expect(createWorktreeArgs?.path).toBe(
       `/tmp/project/worktrees/${createWorktreeArgs!.newBranch!.replaceAll("/", "-")}`,
     );
@@ -4471,6 +4740,7 @@ describe("WorkflowService", () => {
       makeReadModel({
         workflow,
         threads: [
+          makeThread({ id: ThreadId.makeUnsafe("implementation-thread") }),
           makeThread({
             id: ThreadId.makeUnsafe("code-review-a"),
             latestTurn: {
@@ -4523,6 +4793,7 @@ describe("WorkflowService", () => {
       makeReadModel({
         workflow,
         threads: [
+          makeThread({ id: ThreadId.makeUnsafe("implementation-thread") }),
           makeThread({
             id: ThreadId.makeUnsafe("code-review-a"),
             latestTurn: {
@@ -4657,6 +4928,7 @@ describe("WorkflowService", () => {
       makeReadModel({
         workflow,
         threads: [
+          makeThread({ id: ThreadId.makeUnsafe("implementation-thread") }),
           makeThread({
             id: ThreadId.makeUnsafe("code-review-a"),
             latestTurn: {
@@ -4709,6 +4981,7 @@ describe("WorkflowService", () => {
       makeReadModel({
         workflow,
         threads: [
+          makeThread({ id: ThreadId.makeUnsafe("implementation-thread") }),
           makeThread({
             id: ThreadId.makeUnsafe("code-review-a"),
             latestTurn: {
@@ -4882,6 +5155,797 @@ describe("WorkflowService", () => {
     expect(lastWorkflowUpsert(harness.dispatched)?.workflow.implementation?.status).toBe(
       "applying_reviews",
     );
+  });
+
+  it.each(["acceptance", "completion", "completion with a newer latest turn"] as const)(
+    "waits for the exact Apply Reviews turn when %s arrives first",
+    async (first) => {
+      const threadId = ThreadId.makeUnsafe("implementation-thread");
+      const originalTurnId = TurnId.makeUnsafe("original-implementation");
+      const revisionTurnId = TurnId.makeUnsafe("apply-reviews-turn");
+      const commandId = CommandId.makeUnsafe("apply-reviews-dispatch");
+      const deliveryId = CommandId.makeUnsafe("exact-delivery-id");
+      let delivery: ProviderTurnDelivery = {
+        ...makeProviderTurnDelivery(threadId, "pending"),
+        commandId,
+        deliveryId,
+      };
+      const workflow = makeWorkflow({
+        implementation: {
+          ...makeImplementation(),
+          threadId,
+          implementationTurnId: originalTurnId,
+          revisionAttempt: 1,
+          revisionDispatchCommandId: commandId,
+          status: "applying_reviews",
+        },
+      });
+      const session = {
+        threadId,
+        status: "ready" as const,
+        providerName: "codex" as const,
+        runtimeMode: "full-access" as const,
+        activeTurnId: null,
+        lastError: null,
+        updatedAt: NOW,
+      };
+      const completedThread = (turnId: TurnId) => {
+        const messageId = MessageId.makeUnsafe(`assistant-${turnId}`);
+        return makeThread({
+          id: threadId,
+          session,
+          latestTurn: {
+            turnId,
+            assistantMessageId: messageId,
+            state: "completed",
+            requestedAt: NOW,
+            startedAt: NOW,
+            completedAt: NOW,
+          },
+          messages: [
+            {
+              id: messageId,
+              role: "assistant",
+              turnId,
+              text: "Completed successfully.",
+              streaming: false,
+              createdAt: NOW,
+              updatedAt: NOW,
+            },
+          ],
+        });
+      };
+      const historicalTurn = first === "completion with a newer latest turn";
+      const revision = completedThread(revisionTurnId);
+      harness = await createHarness(
+        makeReadModel({
+          workflow,
+          threads: [completedThread(originalTurnId)],
+        }),
+        {
+          getRevisionDelivery: (requestedId) =>
+            Effect.sync(() => (requestedId === commandId ? delivery : null)),
+          getProjectedTurn: ({ turnId }) =>
+            Effect.succeed(
+              historicalTurn && turnId === revisionTurnId
+                ? Option.some({
+                    ...revision.latestTurn!,
+                    threadId,
+                    pendingMessageId: null,
+                    processingQuiescedAt: NOW,
+                    checkpointTurnCount: null,
+                    checkpointRef: null,
+                    checkpointStatus: null,
+                    checkpointFiles: [],
+                  })
+                : Option.none(),
+            ),
+        },
+      );
+      await harness.start();
+      await harness.emit(
+        makeEvent("thread.session-set", {
+          threadId,
+          session: { ...session, turnCostUsd: 0.01 },
+        }),
+      );
+      await waitFor(() => harness!.getSnapshot().planningWorkflows[0]?.totalCostUsd === 0.01);
+      const current = () => harness!.getSnapshot().planningWorkflows[0]?.implementation;
+      expect(current()?.status).toBe("applying_reviews");
+      expect(current()?.revisionTurnId).toBeNull();
+
+      const accept = async () => {
+        delivery = { ...delivery, state: "accepted", providerTurnId: revisionTurnId };
+        await harness!.emitOutcome({
+          commandId,
+          deliveryId,
+          threadId,
+          state: "accepted",
+          detail: null,
+        });
+      };
+      const complete = async () => {
+        harness!.setSnapshot({
+          ...harness!.getSnapshot(),
+          threads: historicalTurn
+            ? [
+                {
+                  ...revision,
+                  latestTurn: completedThread(TurnId.makeUnsafe("unrelated-later-turn")).latestTurn,
+                },
+              ]
+            : [revision],
+        });
+        await harness!.emit(
+          makeEvent("thread.turn-processing-quiesced", {
+            threadId,
+            turnId: revisionTurnId,
+            processingQuiescedAt: NOW,
+          }),
+        );
+      };
+      const [before, after] = first === "acceptance" ? [accept, complete] : [complete, accept];
+      await before();
+      await harness.emit(
+        makeEvent("thread.turn-processing-quiesced", {
+          threadId,
+          turnId: originalTurnId,
+          processingQuiescedAt: NOW,
+        }),
+      );
+      expect(current()?.revisionTurnId).toBeNull();
+      await after();
+      await waitFor(() => current()?.status === "completed");
+      expect(current()?.revisionTurnId).toBe(revisionTurnId);
+      expect(turnStartsForThread(harness.dispatched, threadId)).toHaveLength(0);
+    },
+  );
+
+  it.each([
+    "recovered",
+    "already fits",
+    "verified rename",
+    "observed rename",
+    "retry observed rename",
+    "observed branch switch",
+    "observed rename with mismatched worktree",
+    "observed rename with unreadable reflog",
+    "recorded local branch",
+    "moved local project with same branch",
+    "moved legacy local project",
+    "late local branch discovery",
+    "unobserved local branch switch",
+    "unknown local branch in Git",
+    "unreadable local branch",
+    "unreadable unknown local branch",
+    "restored local branch with stale metadata",
+    "implementation created local branch",
+    "changed local worktree",
+    "unverified checkout",
+    "intrinsically oversized",
+    "missing report",
+    "cost limit",
+    "provider failure",
+    "busy",
+    "restored context too large",
+  ] as const)("handles Apply Reviews preflight when %s", async (scenario) => {
+    const retryObservedRename = scenario === "retry observed rename";
+    const observedRename = scenario === "observed rename" || retryObservedRename;
+    const observedWorktreeChange = observedRename || scenario.startsWith("observed ");
+    const threadId = ThreadId.makeUnsafe("implementation-thread");
+    const implementationTurnId = TurnId.makeUnsafe("original-implementation");
+    const reportA =
+      scenario === "intrinsically oversized"
+        ? "A".repeat(116_001)
+        : "  First saved finding\n".padEnd(3712, "A");
+    const reportB = "Second saved finding\n".padEnd(3712, "B");
+    const reviews = [reportA, reportB].map((text, index) => {
+      const reviewerLabel = `Reviewer ${index + 1}`;
+      const threadId = ThreadId.makeUnsafe(`review-${index}`);
+      const turnId = TurnId.makeUnsafe(`review-turn-${index}`);
+      const messageId = MessageId.makeUnsafe(`review-message-${index}`);
+      return {
+        state: {
+          threadId,
+          reviewerLabel,
+          reviewerSlot: { provider: "codex" as const, model: "gpt-5-codex" },
+          status: "completed" as const,
+          error: null,
+          retryCount: 0,
+          lastRetryAt: null,
+          updatedAt: NOW,
+          pinnedTurnId: turnId,
+          pinnedAssistantMessageId: messageId,
+        },
+        thread: makeThread({
+          id: threadId,
+          messages:
+            scenario === "missing report" && index === 1
+              ? []
+              : [
+                  {
+                    id: messageId,
+                    role: "assistant",
+                    turnId,
+                    text: index === 0 ? text : "",
+                    ...(index === 1 ? { reasoningText: text } : {}),
+                    streaming: false,
+                    createdAt: NOW,
+                    updatedAt: NOW,
+                  },
+                ],
+        }),
+      };
+    });
+    const workflow = makeWorkflow({
+      templateVersion: 2,
+      totalCostUsd: scenario === "cost limit" ? 1 : 0,
+      maxCostUsd: 1,
+      implementation: makeImplementation({
+        threadId,
+        implementationTurnId,
+        status: "code_reviews_saved",
+        ...(retryObservedRename
+          ? {
+              status: "error",
+              errorStage: "apply-feedback",
+              error:
+                "The implementation checkout changed. Restore it before applying the saved reviews.",
+            }
+          : {}),
+        codeReviews: reviews.map((review) => review.state),
+        branch:
+          scenario === "verified rename" ||
+          observedWorktreeChange ||
+          scenario === "unverified checkout"
+            ? buildPlaceholderBranchName({ sourceText: "implement plan" })
+            : scenario === "late local branch discovery" ||
+                scenario === "unknown local branch in Git" ||
+                scenario === "unreadable unknown local branch"
+              ? null
+              : "implementation-branch",
+        worktreePath: scenario.includes("local") ? null : "/tmp/project/worktrees/implementation",
+        ...(scenario === "moved local project with same branch"
+          ? { localWorkspaceRoot: "/tmp/original-project" }
+          : {}),
+      }),
+    });
+    const implementationThread = makeThread({
+      id: threadId,
+      branch:
+        scenario === "restored local branch with stale metadata" ||
+        scenario === "implementation created local branch"
+          ? "other-branch"
+          : scenario === "unknown local branch in Git"
+            ? null
+            : "implementation-branch",
+      worktreePath:
+        scenario.includes("local") && scenario !== "changed local worktree"
+          ? null
+          : "/tmp/project/worktrees/implementation",
+      latestTurn: {
+        turnId: implementationTurnId,
+        state: "completed",
+        requestedAt: NOW,
+        startedAt: NOW,
+        completedAt: NOW,
+        assistantMessageId: null,
+      },
+      // Prefer the provider session even when the thread has stale lower usage.
+      estimatedContextTokens: 42,
+      session: {
+        threadId,
+        status: "ready",
+        providerName: "codex",
+        runtimeMode: "full-access",
+        activeTurnId: null,
+        lastError: null,
+        updatedAt: NOW,
+        modelContextWindowTokens: 200_000,
+        estimatedContextTokens:
+          scenario === "already fits" ||
+          scenario === "verified rename" ||
+          observedWorktreeChange ||
+          scenario.includes("local")
+            ? 11_567
+            : 195_238,
+        tokenUsageSource: "provider",
+      },
+    });
+    const result = Effect.runSync(Deferred.make<WorkflowCompactionOutcome>());
+    let request: Parameters<CompactionServiceShape["requestSummary"]>[0] | undefined;
+    const verifyCheckoutRename = vi.fn<NonNullable<GitCoreShape["wasWorktreeBranchRenamed"]>>(
+      ({ cwd }) =>
+        scenario === "observed rename with unreadable reflog"
+          ? Effect.fail(
+              new GitCommandError({
+                cwd,
+                operation: "GitCore.wasWorktreeBranchRenamed",
+                command: "git log",
+                detail: "Reflog is unreadable.",
+              }),
+            )
+          : Effect.succeed(observedRename),
+    );
+    harness = await createHarness(
+      makeReadModel({
+        workflow,
+        threads: [implementationThread, ...reviews.map((review) => review.thread)],
+      }),
+      {
+        verifyCheckoutRename,
+        checkoutBranch:
+          scenario === "unobserved local branch switch" ||
+          scenario === "implementation created local branch"
+            ? "other-branch"
+            : "implementation-branch",
+        ...(scenario.startsWith("unreadable") ? { checkoutError: "timed out" } : {}),
+        readEvents: () =>
+          scenario === "moved legacy local project"
+            ? Stream.succeed(
+                makeEvent("project.meta-updated", {
+                  projectId: workflow.projectId,
+                  workspaceRoot: "/tmp/project",
+                  updatedAt: NOW,
+                }),
+              )
+            : scenario === "verified rename" ||
+                observedWorktreeChange ||
+                scenario === "late local branch discovery"
+              ? Stream.succeed({
+                  ...makeEvent("thread.meta-updated", {
+                    threadId,
+                    branch: implementationThread.branch,
+                    ...(scenario === "verified rename"
+                      ? { worktreePath: implementationThread.worktreePath }
+                      : scenario === "observed rename with mismatched worktree"
+                        ? { worktreePath: "/tmp/other-worktree" }
+                        : {}),
+                    updatedAt: NOW,
+                  }),
+                  commandId: CommandId.makeUnsafe(
+                    scenario === "verified rename"
+                      ? "server:worktree-branch-rename:test"
+                      : "server:workspace-branch:test",
+                  ),
+                } as OrchestrationEvent)
+              : Stream.empty,
+        requestSummary: (input) =>
+          Effect.sync(() => {
+            request = input;
+          }).pipe(Effect.andThen(Deferred.await(result))),
+      },
+    );
+    await harness.start();
+    if (retryObservedRename) {
+      await Effect.runPromise(harness.service.retryWorkflow({ workflowId: workflow.id }));
+    }
+    const current = () => harness!.getSnapshot().planningWorkflows[0]?.implementation;
+    const starts = () => turnStartsForThread(harness!.dispatched, threadId);
+    if (
+      ["provider failure", "restored context too large", "busy", "recovered"].includes(scenario)
+    ) {
+      await waitFor(() => request !== undefined);
+      expect(current()?.revisionCompaction?.requestId).toBe(request?.requestId);
+      expect(request?.contextWindowTokens).toBe(200_000);
+      expect(request?.checkFit(195_238)).toContain("1856 tokens");
+      expect(starts()).toHaveLength(0);
+      await Promise.all(
+        [1, 2].map(() =>
+          Effect.runPromise(harness!.service.retryWorkflow({ workflowId: workflow.id })),
+        ),
+      );
+      expect(starts()).toHaveLength(0);
+      if (scenario === "recovered") {
+        expect(request?.checkFit(11_567)).toBeNull();
+        const beforeCommit = harness.getSnapshot();
+        const session = {
+          ...implementationThread.session!,
+          status: "stopped" as const,
+          tokenUsageSource: "estimated" as const,
+          estimatedContextTokens: 11_567,
+        };
+        const snapshot = beforeCommit;
+        harness.setSnapshot({
+          ...snapshot,
+          threads: snapshot.threads.map((thread) =>
+            thread.id === threadId
+              ? {
+                  ...thread,
+                  session,
+                  compaction: {
+                    kind: "summary",
+                    trigger: "automatic",
+                    summary: "Recovered context",
+                    freshSessionRecordId: request!.recordCommandId,
+                    estimatedTokens: 11_567,
+                    modelContextWindowTokens: 200_000,
+                    direction: null,
+                    pivotMessageId: null,
+                    fromTurnCount: 1,
+                    toTurnCount: 1,
+                    createdAt: NOW,
+                  },
+                }
+              : thread,
+          ),
+        });
+        for (const [committed, interruptedSnapshot] of [
+          [false, beforeCommit],
+          [true, harness.getSnapshot()],
+        ] as const) {
+          const restarted = await createHarness(interruptedSnapshot, {
+            getCommandReceipt: ({ commandId }) =>
+              Effect.succeed(
+                committed && commandId === request!.recordCommandId
+                  ? Option.some({
+                      commandId,
+                      aggregateKind: "thread",
+                      aggregateId: threadId,
+                      acceptedAt: NOW,
+                      resultSequence: 1,
+                      status: "accepted",
+                      error: null,
+                    })
+                  : Option.none(),
+              ),
+          });
+          try {
+            await restarted.start();
+            const restartedImplementation =
+              restarted.getSnapshot().planningWorkflows[0]?.implementation;
+            const revisionStarts = turnStartsForThread(restarted.dispatched, threadId);
+            if (committed) {
+              expect(revisionStarts).toHaveLength(1);
+              expect(revisionStarts[0]?.commandId).toBe(request?.dispatchCommandId);
+            } else {
+              expect(revisionStarts).toHaveLength(0);
+              expect(restartedImplementation?.errorStage).toBe("apply-feedback");
+              expect(restartedImplementation?.error).toContain("interrupted");
+            }
+          } finally {
+            await restarted.dispose();
+          }
+        }
+        await Effect.runPromise(Deferred.succeed(result, { kind: "committed" }));
+      } else {
+        const detail =
+          scenario === "restored context too large"
+            ? request!.checkFit(169_999)!
+            : scenario === "busy"
+              ? "Another compaction is already reserved."
+              : "Summary provider failed.";
+        await Effect.runPromise(
+          Deferred.succeed(result, {
+            kind: scenario === "busy" ? "busy" : "failed",
+            detail,
+          }),
+        );
+      }
+    } else {
+      expect(request).toBeUndefined();
+    }
+    if (
+      scenario === "recovered" ||
+      scenario === "already fits" ||
+      scenario === "verified rename" ||
+      observedRename ||
+      scenario === "recorded local branch" ||
+      scenario === "restored local branch with stale metadata"
+    ) {
+      await waitFor(() => starts().length === 1);
+      expect(starts()[0]?.message.text).toContain(reportA);
+      if (scenario === "restored local branch with stale metadata")
+        expect(harness.dispatched).toContainEqual(
+          expect.objectContaining({
+            type: "thread.meta.update",
+            threadId,
+            branch: "implementation-branch",
+          }),
+        );
+      expect(starts()[0]?.message.text).toContain(reportB);
+      expect(current()?.status).toBe("applying_reviews");
+      expect(current()?.revisionTurnId).toBeNull();
+      expect(current()?.branch).toBe("implementation-branch");
+      if (observedRename)
+        expect(verifyCheckoutRename).toHaveBeenCalledWith({
+          cwd: implementationThread.worktreePath,
+          previousBranch: workflow.implementation!.branch,
+          branch: implementationThread.branch,
+        });
+      expect(
+        harness.getSnapshot().threads.find((thread) => thread.id === threadId)?.worktreePath,
+      ).toBe(scenario.includes("local") ? null : "/tmp/project/worktrees/implementation");
+      if (scenario.includes("local"))
+        expect(starts()[0]?.expectedLocalCheckout?.branch).toBe("implementation-branch");
+      const summary = summarizePlanningWorkflow(harness.getSnapshot().planningWorkflows[0]!);
+      expect(summary.implementation).not.toHaveProperty("revisionCompaction");
+      expect(summary.implementation).not.toHaveProperty("revisionDispatchCommandId");
+      expect(summary.implementation).not.toHaveProperty("revisionAttempt");
+      expect(summary.implementation?.codeReviews[0]).not.toHaveProperty("pinnedTurnId");
+      expect(summary.implementation?.codeReviews[0]).not.toHaveProperty("pinnedAssistantMessageId");
+
+      if (scenario === "already fits") {
+        const initial = starts()[0]!;
+        const revisionTurn = TurnId.makeUnsafe("legacy-revision");
+        const responseId = MessageId.makeUnsafe("legacy-revision-response");
+        const accepted = makeProviderTurnDelivery(threadId, "accepted");
+        const legacy = {
+          ...accepted,
+          providerTurnId: revisionTurn,
+          event: {
+            ...makeEvent("thread.turn-start-requested", {
+              threadId,
+              messageId: accepted.messageId,
+              requestedAt: NOW,
+            } as never),
+            commandId: accepted.commandId,
+          } as OrchestrationEvent,
+        };
+        const projected = {
+          threadId,
+          turnId: revisionTurn,
+          state: "completed" as const,
+          assistantMessageId: responseId,
+          pendingMessageId: legacy.messageId,
+          requestedAt: NOW,
+          startedAt: NOW,
+          completedAt: NOW,
+          processingQuiescedAt: NOW,
+          checkpointTurnCount: null,
+          checkpointRef: null,
+          checkpointStatus: null,
+          checkpointFiles: [],
+        };
+        for (const status of ["code_reviews_saved", "completed"] as const) {
+          const restarted = await createHarness(
+            makeReadModel({
+              workflow: {
+                ...workflow,
+                implementation: {
+                  ...workflow.implementation!,
+                  status,
+                  revisionTurnId: status === "completed" ? implementationTurnId : null,
+                },
+              },
+              threads: [
+                {
+                  ...implementationThread,
+                  latestTurn: projected,
+                  messages: [
+                    {
+                      id: legacy.messageId,
+                      role: "user",
+                      text: initial.message.text.replace(reportA, reportA.trim()),
+                      turnId: revisionTurn,
+                      streaming: false,
+                      createdAt: NOW,
+                      updatedAt: NOW,
+                    },
+                    {
+                      id: responseId,
+                      role: "assistant",
+                      text: "Applied the reviews.",
+                      turnId: revisionTurn,
+                      streaming: false,
+                      createdAt: NOW,
+                      updatedAt: NOW,
+                    },
+                  ],
+                },
+                ...reviews.map((review) => review.thread),
+              ],
+            }),
+            {
+              latestDelivery: legacy,
+              getRevisionDelivery: () => Effect.succeed(legacy),
+              getProjectedTurn: () => Effect.succeed(Option.some(projected)),
+            },
+          );
+          try {
+            await restarted.start();
+            expect(restarted.getSnapshot().planningWorkflows[0]?.implementation).toMatchObject({
+              status: "completed",
+              revisionTurnId: revisionTurn,
+            });
+            expect(turnStartsForThread(restarted.dispatched, threadId)).toHaveLength(0);
+          } finally {
+            await restarted.dispose();
+          }
+        }
+        const ambiguousLegacy = await createHarness(
+          makeReadModel({
+            workflow: {
+              ...workflow,
+              implementation: {
+                ...workflow.implementation!,
+                status: "completed",
+                revisionTurnId: implementationTurnId,
+              },
+            },
+            threads: [implementationThread, ...reviews.map((review) => review.thread)],
+          }),
+        );
+        try {
+          await ambiguousLegacy.start();
+          expect(ambiguousLegacy.getSnapshot().planningWorkflows[0]?.implementation).toMatchObject({
+            status: "completed",
+            revisionTurnId: implementationTurnId,
+          });
+          const retry = (allowPossibleDuplicate = false) =>
+            Effect.runPromise(
+              ambiguousLegacy.service.retryWorkflow({
+                workflowId: workflow.id,
+                allowPossibleDuplicate,
+              }),
+            );
+          expect(await retry()).toEqual({ status: "confirmation_required", threadIds: [threadId] });
+          expect(turnStartsForThread(ambiguousLegacy.dispatched, threadId)).toHaveLength(0);
+          expect(await retry(true)).toEqual({ status: "started" });
+          expect(turnStartsForThread(ambiguousLegacy.dispatched, threadId)).toHaveLength(1);
+          expect(
+            ambiguousLegacy.getSnapshot().planningWorkflows[0]?.implementation?.revisionTurnId,
+          ).toBeNull();
+        } finally {
+          await ambiguousLegacy.dispose();
+        }
+        const targetDeliveryId = CommandId.makeUnsafe("revision-delivery-id");
+        for (const state of ["missing", "pending", "sending", "rejected", "ambiguous"] as const) {
+          const delivery =
+            state === "missing"
+              ? null
+              : {
+                  ...makeProviderTurnDelivery(threadId, state),
+                  commandId: initial.commandId,
+                  deliveryId: targetDeliveryId,
+                  certainty: state === "rejected" ? ("not_sent" as const) : ("unknown" as const),
+                };
+          const recheck = vi.fn<ProviderTurnDeliveryWorkerShape["recheck"]>(() =>
+            Effect.succeed(delivery),
+          );
+          const retry = vi.fn<ProviderTurnDeliveryWorkerShape["retry"]>(() =>
+            Effect.succeed({
+              ...makeProviderTurnDelivery(threadId, "pending"),
+              commandId: initial.commandId,
+              deliveryId: targetDeliveryId,
+            }),
+          );
+          const restarted = await createHarness(harness.getSnapshot(), {
+            getRevisionDelivery: () => Effect.succeed(delivery),
+            recheckDelivery: recheck,
+            retryDelivery: retry,
+          });
+          try {
+            await restarted.start();
+            const replayed = turnStartsForThread(restarted.dispatched, threadId);
+            if (state === "missing") {
+              expect(replayed).toHaveLength(1);
+              expect(replayed[0]).toMatchObject({
+                commandId: initial.commandId,
+                message: initial.message,
+              });
+            } else {
+              expect(replayed).toHaveLength(0);
+              if (state === "sending")
+                expect(recheck).toHaveBeenCalledWith(threadId, targetDeliveryId);
+              if (state === "rejected" || state === "ambiguous") {
+                const result = await Effect.runPromise(
+                  restarted.service.retryWorkflow({ workflowId: workflow.id }),
+                );
+                if (state === "ambiguous") {
+                  expect(result).toEqual({
+                    status: "confirmation_required",
+                    threadIds: [threadId],
+                  });
+                  expect(retry).not.toHaveBeenCalled();
+                  await Effect.runPromise(
+                    restarted.service.retryWorkflow({
+                      workflowId: workflow.id,
+                      allowPossibleDuplicate: true,
+                    }),
+                  );
+                }
+                expect(retry).toHaveBeenCalledWith({
+                  threadId,
+                  deliveryId: targetDeliveryId,
+                  allowPossibleDuplicate: state === "ambiguous",
+                });
+              }
+            }
+          } finally {
+            await restarted.dispose();
+          }
+        }
+      }
+    } else {
+      await waitFor(() => current()?.status === "error");
+      expect(current()?.errorStage).toBe("apply-feedback");
+      expect(starts()).toHaveLength(0);
+      expect(current()?.codeReviews.map((review) => review.pinnedAssistantMessageId)).toEqual(
+        reviews.map((review) => review.state.pinnedAssistantMessageId),
+      );
+      const details = {
+        "unverified checkout": "checkout changed",
+        "observed branch switch": "checkout changed",
+        "observed rename with mismatched worktree": "checkout changed",
+        "observed rename with unreadable reflog": "checkout changed",
+        "unreadable local branch": "Could not read",
+        "unreadable unknown local branch": "Could not read",
+        "late local branch discovery": "Apply the saved feedback manually",
+        "unobserved local branch switch": "checkout changed",
+        "moved local project with same branch": "Restore /tmp/original-project",
+        "moved legacy local project": "original implementation folder was not recorded",
+        "implementation created local branch": "Restore branch implementation-branch",
+        "unknown local branch in Git": "Apply the saved feedback manually",
+        "changed local worktree": "checkout changed",
+        "intrinsically oversized": "maximum",
+        "missing report": "Reviewer 2",
+        "cost limit": "cost limit",
+        "provider failure": "Summary provider failed",
+        busy: "Another compaction",
+        "restored context too large": "1856 tokens",
+      };
+      expect(current()?.error).toContain(details[scenario]);
+      if (
+        scenario === "observed rename with unreadable reflog" ||
+        scenario === "observed branch switch"
+      )
+        expect(verifyCheckoutRename).toHaveBeenCalledOnce();
+      if (
+        scenario === "unverified checkout" ||
+        scenario === "observed rename with mismatched worktree"
+      )
+        expect(verifyCheckoutRename).not.toHaveBeenCalled();
+      if (scenario === "provider failure") {
+        const failed = current()!;
+        const delivery = {
+          ...makeProviderTurnDelivery(threadId, "rejected"),
+          commandId: failed.revisionDispatchCommandId!,
+          certainty: "not_sent" as const,
+        };
+        const retryDelivery = vi.fn(() => Effect.succeed(delivery));
+        let recoveryId: CommandId | undefined;
+        const persisted = harness.getSnapshot();
+        const restarted = await createHarness(persisted, {
+          getRevisionDelivery: () => Effect.succeed(delivery),
+          retryDelivery,
+          requestSummary: (recovery) =>
+            Effect.sync(() => {
+              recoveryId = recovery.requestId;
+              restarted.setSnapshot({
+                ...restarted.getSnapshot(),
+                threads: persisted.threads.map((thread) =>
+                  thread.id === threadId
+                    ? {
+                        ...thread,
+                        session: {
+                          ...implementationThread.session!,
+                          estimatedContextTokens: 11_567,
+                        },
+                      }
+                    : thread,
+                ),
+              });
+              return { kind: "skipped" as const, detail: "Another operation freed capacity." };
+            }),
+        });
+        try {
+          await restarted.start();
+          await Effect.runPromise(restarted.service.retryWorkflow({ workflowId: workflow.id }));
+          await waitFor(() => retryDelivery.mock.calls.length === 1);
+          expect(recoveryId).toBeDefined();
+          expect(recoveryId).not.toBe(failed.revisionCompaction?.requestId);
+          expect(retryDelivery).toHaveBeenCalledWith({
+            threadId,
+            deliveryId: delivery.deliveryId,
+            allowPossibleDuplicate: false,
+          });
+          expect(turnStartsForThread(restarted.dispatched, threadId)).toHaveLength(0);
+        } finally {
+          await restarted.dispose();
+        }
+      }
+    }
   });
 
   it("marks implementation and code review failures on session errors", async () => {
@@ -8756,6 +9820,1170 @@ describe("WorkflowService", () => {
     expect(reviewPrompts.some((prompt) => prompt.includes("PINNED_PLAN_B"))).toBe(true);
   });
 
+  /** Three authors whose plans are all saved, before any review exists. */
+  const meshSavedPlans = (extraIds: ReadonlyArray<"c" | "d"> = ["c"]) => {
+    const savedAt = "2026-08-31T17:01:57.000Z";
+    const savedBranch = (
+      branch: PlanningWorkflow["branchA"],
+      id: "a" | "b" | "c" | "d",
+      slot: PlanningWorkflow["branchA"]["authorSlot"],
+    ) => ({
+      ...branch,
+      branchId: id,
+      authorSlot: slot,
+      authorThreadId: ThreadId.makeUnsafe(`author-${id}`),
+      status: "plan_saved" as const,
+      planTurnId: TurnId.makeUnsafe(`plan-turn-${id}`),
+      revisionTurnId: null,
+      updatedAt: savedAt,
+    });
+    const base = makeWorkflow();
+    const workflow = makeWorkflow({
+      branchA: savedBranch(base.branchA, "a", base.branchA.authorSlot),
+      branchB: savedBranch(base.branchB, "b", base.branchB.authorSlot),
+      additionalBranches: extraIds.map((id) =>
+        savedBranch(base.branchA, id, { provider: "codex", model: `gpt-5.5-${id}` }),
+      ),
+      merge: {
+        ...base.merge,
+        threadId: null,
+        outputFilePath: null,
+        turnId: null,
+        approvedPlanId: null,
+        status: "not_started",
+      },
+    });
+    const authorThread = (id: "a" | "b" | "c" | "d") =>
+      makeThread({
+        id: ThreadId.makeUnsafe(`author-${id}`),
+        latestTurn: {
+          turnId: TurnId.makeUnsafe(`plan-turn-${id}`),
+          state: "completed",
+          requestedAt: savedAt,
+          startedAt: savedAt,
+          completedAt: savedAt,
+          processingQuiescedAt: savedAt,
+          assistantMessageId: MessageId.makeUnsafe(`assistant-plan-${id}`),
+        },
+        proposedPlans: [
+          {
+            id: OrchestrationProposedPlanId.makeUnsafe(`plan-${id}`),
+            turnId: TurnId.makeUnsafe(`plan-turn-${id}`),
+            planMarkdown: `PLAN_${id.toUpperCase()}`,
+            implementedAt: null,
+            implementationThreadId: null,
+            createdAt: savedAt,
+            updatedAt: savedAt,
+          },
+        ],
+      });
+    return {
+      workflow,
+      threads: [authorThread("a"), authorThread("b"), ...extraIds.map(authorThread)],
+    };
+  };
+
+  it("reviews a newer replacement plan even when it is longer than an even merge share", async () => {
+    const fixture = meshSavedPlans();
+    const repliedAt = "2026-08-31T17:03:00.000Z";
+    const threads = fixture.threads.map((thread) =>
+      thread.id === "author-c"
+        ? {
+            ...thread,
+            latestTurn: {
+              turnId: TurnId.makeUnsafe("replacement-turn-c"),
+              state: "completed" as const,
+              requestedAt: repliedAt,
+              startedAt: repliedAt,
+              completedAt: repliedAt,
+              processingQuiescedAt: repliedAt,
+              assistantMessageId: MessageId.makeUnsafe("assistant-replacement-c"),
+            },
+            proposedPlans: [
+              ...thread.proposedPlans,
+              {
+                id: OrchestrationProposedPlanId.makeUnsafe("replacement-plan-c"),
+                turnId: TurnId.makeUnsafe("replacement-turn-c"),
+                planMarkdown: `OVERSIZED_${"x".repeat(60_000)}`,
+                implementedAt: null,
+                implementationThreadId: null,
+                createdAt: repliedAt,
+                updatedAt: repliedAt,
+              },
+            ],
+          }
+        : thread,
+    );
+    harness = await createHarness(makeReadModel({ ...fixture, threads }));
+
+    await harness.start();
+    // Length is measured only before the merge: the long replacement is Author C's plan.
+    await waitFor(
+      () =>
+        harness!.dispatched.filter((command) => command.type === "thread.turn.start").length === 4,
+    );
+
+    const current = harness.getSnapshot().planningWorkflows[0]!;
+    expect(current.additionalBranches![0]!.planTurnId).toBe("replacement-turn-c");
+    const turnStarts = () =>
+      harness!.dispatched.filter(
+        (command): command is Extract<OrchestrationCommand, { type: "thread.turn.start" }> =>
+          command.type === "thread.turn.start",
+      );
+
+    // Reviews of C wait behind the cap: finish the first four so they start.
+    const finishedAt = "2099-01-01T00:00:00.000Z";
+    for (const [index, command] of turnStarts().entries()) {
+      const turnId = TurnId.makeUnsafe(`finished-review-${index}`);
+      const messageId = MessageId.makeUnsafe(`finished-review-message-${index}`);
+      harness.setSnapshot({
+        ...harness.getSnapshot(),
+        threads: harness.getSnapshot().threads.map((thread) =>
+          thread.id === command.threadId
+            ? {
+                ...thread,
+                latestTurn: {
+                  turnId,
+                  state: "completed",
+                  requestedAt: finishedAt,
+                  startedAt: finishedAt,
+                  completedAt: finishedAt,
+                  processingQuiescedAt: finishedAt,
+                  assistantMessageId: messageId,
+                },
+                messages: [
+                  {
+                    id: messageId,
+                    role: "assistant",
+                    text: "Review findings",
+                    turnId,
+                    streaming: false,
+                    createdAt: finishedAt,
+                    updatedAt: finishedAt,
+                  },
+                ],
+              }
+            : thread,
+        ),
+      });
+      await harness.emit(
+        makeEvent(
+          "thread.turn-processing-quiesced",
+          { threadId: command.threadId, turnId, processingQuiescedAt: finishedAt },
+          finishedAt,
+        ),
+      );
+    }
+    const reviewsOfC = new Set(
+      harness
+        .getSnapshot()
+        .planningWorkflows[0]!.additionalBranches![0]!.reviews.map((review) => review.threadId),
+    );
+    await waitFor(
+      () => turnStarts().filter((command) => reviewsOfC.has(command.threadId)).length > 0,
+    );
+    const promptsForC = turnStarts()
+      .filter((command) => reviewsOfC.has(command.threadId))
+      .map((command) => command.message.text);
+    for (const prompt of promptsForC) {
+      expect(prompt).toContain("OVERSIZED_");
+    }
+  });
+
+  it.each([
+    { name: "saves a long plan that fits its reviews", length: 60_000, saved: true },
+    {
+      name: "asks again for a plan too long for any review",
+      length: WORKFLOW_RENDERED_MESSAGE_CHAR_LIMIT,
+      saved: false,
+    },
+  ])("$name, synthesized from a wrapped reply", async ({ length, saved }) => {
+    const fixture = meshSavedPlans();
+    const repliedAt = "2026-08-31T17:03:00.000Z";
+    const turnId = TurnId.makeUnsafe("authoring-turn-c");
+    const reply = `<proposed_plan>\nOVERSIZED_${"x".repeat(length)}\n</proposed_plan>`;
+    const workflow: PlanningWorkflow = {
+      ...fixture.workflow,
+      additionalBranches: [
+        {
+          ...fixture.workflow.additionalBranches![0]!,
+          status: "authoring",
+          planTurnId: null,
+          updatedAt: "2026-08-31T17:02:00.000Z",
+        },
+      ],
+    };
+    const threads = fixture.threads.map((thread) =>
+      thread.id === "author-c"
+        ? {
+            ...thread,
+            latestTurn: {
+              turnId,
+              state: "completed" as const,
+              requestedAt: repliedAt,
+              startedAt: repliedAt,
+              completedAt: repliedAt,
+              processingQuiescedAt: repliedAt,
+              assistantMessageId: MessageId.makeUnsafe("assistant-authoring-c"),
+            },
+            session: {
+              threadId: ThreadId.makeUnsafe("author-c"),
+              status: "ready" as const,
+              providerName: "codex",
+              runtimeMode: "full-access" as const,
+              activeTurnId: null,
+              lastError: null,
+              updatedAt: repliedAt,
+            },
+            messages: [
+              {
+                id: MessageId.makeUnsafe("assistant-authoring-c"),
+                role: "assistant" as const,
+                text: reply,
+                turnId,
+                streaming: false,
+                createdAt: repliedAt,
+                updatedAt: repliedAt,
+              },
+            ],
+            proposedPlans: [],
+          }
+        : thread,
+    );
+    harness = await createHarness(makeReadModel({ workflow, threads }));
+
+    await harness.start();
+    await harness.emit(
+      makeEvent("thread.turn-diff-completed", {
+        threadId: ThreadId.makeUnsafe("author-c"),
+        turnId,
+        checkpointTurnCount: 1,
+        checkpointRef: CheckpointRef.makeUnsafe("checkpoint-author-c"),
+        status: "ready",
+        files: [],
+        assistantMessageId: MessageId.makeUnsafe("assistant-authoring-c"),
+        completedAt: repliedAt,
+      }),
+    );
+
+    const authorTurns = () =>
+      harness!.dispatched.filter(
+        (command): command is Extract<OrchestrationCommand, { type: "thread.turn.start" }> =>
+          command.type === "thread.turn.start" && command.threadId === "author-c",
+      );
+    if (!saved) {
+      // No review could hold it, so it would block the run before the merge: repair it.
+      await waitFor(() => authorTurns().length === 1);
+      expect(authorTurns()[0]!.message.text).toContain("too long to review");
+      const branchC = harness.getSnapshot().planningWorkflows[0]!.additionalBranches![0]!;
+      expect(branchC).toMatchObject({ status: "authoring", planTurnId: null });
+      expect(branchC.authorFormatRepairAttempts).toBe(1);
+      return;
+    }
+    // Length is otherwise measured only before the merge: the reply is Author C's plan.
+    await waitFor(
+      () =>
+        harness!.getSnapshot().planningWorkflows[0]!.additionalBranches![0]!.planTurnId === turnId,
+    );
+    const branchC = harness.getSnapshot().planningWorkflows[0]!.additionalBranches![0]!;
+    expect(branchC.authorFormatRepairAttempts ?? 0).toBe(0);
+    expect(
+      harness
+        .getSnapshot()
+        .threads.find((thread) => thread.id === "author-c")!
+        .proposedPlans.some((plan) => plan.turnId === turnId),
+    ).toBe(true);
+    // No repair turn was sent to the author.
+    expect(
+      harness.dispatched.some(
+        (command) => command.type === "thread.turn.start" && command.threadId === "author-c",
+      ),
+    ).toBe(false);
+  });
+
+  it("asks a two-author revision for the soft length target", () => {
+    const workflow = makeWorkflow();
+    const prepared = prepareRevisionTurn({
+      workflow,
+      branch: workflow.branchA,
+      originalPlanMarkdown: "PLAN_A",
+      reviews: [
+        {
+          reviewerLabel: "Reviewer B",
+          reviewMarkdown: "Findings",
+          source: { workflowId: workflow.id, stage: "review-b" },
+        },
+      ],
+      createdAt: "2026-08-31T17:05:00.000Z",
+    });
+    if (!("command" in prepared)) throw new Error(prepared.rejection);
+    expect(prepared.command.message.text).toContain(
+      `Aim to keep the complete plan under ${workflowPlanSoftTarget(workflow)} characters`,
+    );
+  });
+
+  it("excerpts long reviews to fit a four-author revision, and keeps short ones whole", () => {
+    const { workflow } = meshSavedPlans(["c", "d"]);
+    const review = (label: string, text: string) => ({
+      reviewerLabel: label,
+      reviewMarkdown: text,
+      source: { workflowId: workflow.id, stage: `review-${label}` },
+    });
+    const prepare = (reviews: ReadonlyArray<ReturnType<typeof review>>) =>
+      prepareRevisionTurn({
+        workflow,
+        branch: workflow.branchA,
+        originalPlanMarkdown: "PLAN_A",
+        reviews,
+        createdAt: "2026-08-31T17:05:00.000Z",
+      });
+
+    // Three cross-reviews and the self-review, each 40k characters: 160k in full.
+    const long = ["B", "C", "D", "Self"].map((label) =>
+      review(`Reviewer ${label}`, `${label}:${"x".repeat(40_000)}`),
+    );
+    const excerpted = prepare(long);
+    if (!("command" in excerpted)) throw new Error(excerpted.rejection);
+    const text = excerpted.command.message.text;
+    expect(text.length).toBeLessThanOrEqual(WORKFLOW_RENDERED_MESSAGE_CHAR_LIMIT);
+    for (const label of ["B", "C", "D", "Self"]) {
+      expect(text).toContain(`${label}:xxx`);
+      expect(text).toMatch(
+        new RegExp(
+          `\\[Excerpt: the first \\d+ of ${40_000 + label.length + 1} characters of the Reviewer ${label} review\\.`,
+        ),
+      );
+    }
+
+    // Reviews that fit are sent unchanged.
+    const short = prepare(long.map((entry) => ({ ...entry, reviewMarkdown: "short review" })));
+    if (!("command" in short)) throw new Error(short.rejection);
+    expect(short.command.message.text).not.toContain("[Excerpt:");
+  });
+
+  it("queues sixteen reviews for four authors with self-review and runs at most four", async () => {
+    const fixture = meshSavedPlans(["c", "d"]);
+    harness = await createHarness(
+      makeReadModel({ ...fixture, workflow: { ...fixture.workflow, selfReviewEnabled: true } }),
+    );
+
+    await harness.start();
+    await waitFor(() => {
+      const current = harness!.getSnapshot().planningWorkflows[0];
+      return (
+        current !== undefined &&
+        [current.branchA, current.branchB, ...(current.additionalBranches ?? [])].every(
+          (branch) => branch.status === "reviews_requested",
+        )
+      );
+    });
+
+    const current = harness.getSnapshot().planningWorkflows[0]!;
+    const reviews = [
+      current.branchA,
+      current.branchB,
+      ...(current.additionalBranches ?? []),
+    ].flatMap((branch) => branch.reviews);
+    expect(reviews).toHaveLength(16);
+    expect(reviews.filter((review) => review.slot === "self")).toHaveLength(4);
+    expect(reviews.filter((review) => review.status === "running")).toHaveLength(4);
+    expect(reviews.filter((review) => review.status === "pending")).toHaveLength(12);
+    expect(
+      harness.dispatched.filter((command) => command.type === "thread.turn.start"),
+    ).toHaveLength(4);
+  });
+
+  it("queues the full review mesh for three authors and runs at most four reviews", async () => {
+    harness = await createHarness(makeReadModel(meshSavedPlans()));
+
+    await harness.start();
+    await waitFor(() => {
+      const current = harness!.getSnapshot().planningWorkflows[0];
+      return (
+        current !== undefined &&
+        [current.branchA, current.branchB, ...(current.additionalBranches ?? [])].every(
+          (branch) => branch.status === "reviews_requested",
+        )
+      );
+    });
+
+    const current = harness.getSnapshot().planningWorkflows[0]!;
+    const branches = [current.branchA, current.branchB, ...(current.additionalBranches ?? [])];
+    expect(
+      branches.map((branch) =>
+        branch.reviews.map((review) => `${review.slot}:${review.reviewerBranchId}`),
+      ),
+    ).toEqual([
+      ["cross:b", "cross:c", "self:a"],
+      ["cross:a", "cross:c", "self:b"],
+      ["cross:a", "cross:b", "self:c"],
+    ]);
+    const reviewTurns = harness.dispatched.filter(
+      (command): command is Extract<OrchestrationCommand, { type: "thread.turn.start" }> =>
+        command.type === "thread.turn.start",
+    );
+    expect(reviewTurns).toHaveLength(4);
+    const running = branches.flatMap((branch) =>
+      branch.reviews.filter((review) => review.status === "running"),
+    );
+    expect(running).toHaveLength(4);
+    const reviewThreadIds = branches.flatMap((branch) =>
+      branch.reviews.map((review) => review.threadId).filter((id) => id !== null),
+    );
+    expect(new Set(reviewThreadIds).size).toBe(reviewThreadIds.length);
+  });
+
+  it("backfills failed review launches and retries them through the capped launcher", async () => {
+    const fixture = meshSavedPlans();
+    const authorThreadIds = new Set(fixture.threads.map((thread) => thread.id));
+    let failReviewThreads = 6;
+    harness = await createHarness(makeReadModel(fixture), {
+      dispatchDefect: (command) =>
+        command.type === "thread.create" &&
+        !authorThreadIds.has(command.threadId) &&
+        failReviewThreads-- > 0
+          ? new Error("thread create failed")
+          : null,
+    });
+    const reviewsOf = () => {
+      const current = harness!.getSnapshot().planningWorkflows[0]!;
+      return [current.branchA, current.branchB, ...(current.additionalBranches ?? [])].flatMap(
+        (branch) => branch.reviews,
+      );
+    };
+    const countBy = (status: string) =>
+      reviewsOf().filter((review) => review.status === status).length;
+    const turnStarts = () =>
+      harness!.dispatched.filter((command) => command.type === "thread.turn.start");
+
+    await harness.start();
+    // The first six launches fail; their slots go to the next reviews in line.
+    await waitFor(() => countBy("error") === 6 && countBy("running") === 3);
+    expect(turnStarts()).toHaveLength(3);
+
+    // Retry requeues all six; one slot is free, so exactly one starts, on a recreated thread
+    // with its saved id.
+    const firstFailed = reviewsOf().find((review) => review.status === "error")!;
+    await Effect.runPromise(harness.service.retryWorkflow({ workflowId: fixture.workflow.id }));
+    await waitFor(() => countBy("running") === 4);
+    expect(countBy("pending")).toBe(5);
+    expect(countBy("error")).toBe(0);
+    expect(turnStarts()).toHaveLength(4);
+    expect(
+      harness.dispatched.some(
+        (command) => command.type === "thread.create" && command.threadId === firstFailed.threadId,
+      ),
+    ).toBe(true);
+  });
+
+  it.each([false, true])(
+    "resends failed review deliveries only into free review slots (after a restart: %s)",
+    async (restart) => {
+      // Three authors: nine reviews, all with a rejected delivery.
+      const fixture = meshSavedPlans();
+      const failedAt = "2026-08-31T17:05:00.000Z";
+      const reviewEdges = {
+        a: [
+          ["cross", "b"],
+          ["cross", "c"],
+          ["self", "a"],
+        ],
+        b: [
+          ["cross", "a"],
+          ["cross", "c"],
+          ["self", "b"],
+        ],
+        c: [
+          ["cross", "a"],
+          ["cross", "b"],
+          ["self", "c"],
+        ],
+      } as const;
+      const failedBranch = (
+        branch: PlanningWorkflow["branchA"],
+        id: keyof typeof reviewEdges,
+      ): PlanningWorkflow["branchA"] => ({
+        ...branch,
+        status: "reviews_requested",
+        reviews: reviewEdges[id].map(([slot, reviewerBranchId]) => ({
+          slot,
+          reviewerBranchId,
+          threadId: ThreadId.makeUnsafe(`review-${id}-${reviewerBranchId}`),
+          outputFilePath: null,
+          status: "error" as const,
+          error: "Provider rejected the turn.",
+          retryCount: 0,
+          lastRetryAt: null,
+          updatedAt: failedAt,
+        })),
+      });
+      const workflow: PlanningWorkflow = {
+        ...fixture.workflow,
+        branchA: failedBranch(fixture.workflow.branchA, "a"),
+        branchB: failedBranch(fixture.workflow.branchB, "b"),
+        additionalBranches: [failedBranch(fixture.workflow.additionalBranches![0]!, "c")],
+      };
+      const reviewThreadIds = [
+        workflow.branchA,
+        workflow.branchB,
+        ...workflow.additionalBranches!,
+      ].flatMap((branch) => branch.reviews.map((review) => review.threadId));
+      const deliveryStates = new Map<ThreadId, ProviderTurnDelivery["state"]>(
+        reviewThreadIds.map((threadId) => [threadId, "rejected"]),
+      );
+      const retryDelivery = vi.fn<ProviderTurnDeliveryWorkerShape["retry"]>((input) => {
+        deliveryStates.set(input.threadId, "pending");
+        return Effect.succeed(makeProviderTurnDelivery(input.threadId, "pending"));
+      });
+      const deliveryOptions = {
+        recheckDelivery: (threadId: ThreadId) => {
+          const state = deliveryStates.get(threadId);
+          return Effect.succeed(state ? makeProviderTurnDelivery(threadId, state) : null);
+        },
+        getLatestDelivery: (threadId: ThreadId) => {
+          const state = deliveryStates.get(threadId);
+          return Effect.succeed(state ? makeProviderTurnDelivery(threadId, state) : null);
+        },
+        retryDelivery,
+      };
+      harness = await createHarness(
+        makeReadModel({
+          workflow,
+          threads: [
+            ...fixture.threads,
+            ...reviewThreadIds.map((threadId) => makeThread({ id: threadId })),
+          ],
+        }),
+        deliveryOptions,
+      );
+      const reviewsOf = () => {
+        const current = harness!.getSnapshot().planningWorkflows[0]!;
+        return [current.branchA, current.branchB, ...(current.additionalBranches ?? [])].flatMap(
+          (branch) => branch.reviews,
+        );
+      };
+
+      await Effect.runPromise(harness.service.retryWorkflow({ workflowId: workflow.id }));
+      // Four resends fill the slots; those reviews stay visibly failed until their turns finish.
+      expect(retryDelivery).toHaveBeenCalledTimes(4);
+      expect(reviewsOf().filter((review) => review.status === "pending")).toHaveLength(5);
+      expect(reviewsOf().filter((review) => review.status === "error")).toHaveLength(4);
+      expect(harness.dispatched.filter((command) => command.type === "thread.turn.start")).toEqual(
+        [],
+      );
+
+      // A resent review finishing frees a slot: the launcher resends the next queued delivery
+      // instead of starting a new turn, even after a restart dropped the in-memory resend intent.
+      if (restart) {
+        const saved = harness.getSnapshot();
+        await harness.dispose();
+        harness = await createHarness(saved, deliveryOptions);
+      }
+      await harness.start();
+      // Slots stay full until a resent review finishes, so startup must not resend.
+      expect(retryDelivery).toHaveBeenCalledTimes(4);
+      const queuedThreadIds = new Set(
+        reviewsOf()
+          .filter((review) => review.status === "pending")
+          .map((review) => review.threadId),
+      );
+      expect(queuedThreadIds.size).toBe(5);
+      const finishedThreadId = retryDelivery.mock.calls[0]![0].threadId;
+      deliveryStates.set(finishedThreadId, "accepted");
+      const finishedAt = "2099-01-01T00:00:00.000Z";
+      const finishedTurnId = TurnId.makeUnsafe("resent-review-turn");
+      harness.setSnapshot({
+        ...harness.getSnapshot(),
+        threads: harness.getSnapshot().threads.map((thread) =>
+          thread.id === finishedThreadId
+            ? {
+                ...thread,
+                latestTurn: {
+                  turnId: finishedTurnId,
+                  state: "completed",
+                  requestedAt: finishedAt,
+                  startedAt: finishedAt,
+                  completedAt: finishedAt,
+                  processingQuiescedAt: finishedAt,
+                  assistantMessageId: MessageId.makeUnsafe("resent-review-message"),
+                },
+                messages: [
+                  {
+                    id: MessageId.makeUnsafe("resent-review-message"),
+                    role: "assistant",
+                    text: "Review findings",
+                    turnId: finishedTurnId,
+                    streaming: false,
+                    createdAt: finishedAt,
+                    updatedAt: finishedAt,
+                  },
+                ],
+              }
+            : thread,
+        ),
+      });
+      await harness.emit(
+        makeEvent(
+          "thread.turn-processing-quiesced",
+          { threadId: finishedThreadId, turnId: finishedTurnId, processingQuiescedAt: finishedAt },
+          finishedAt,
+        ),
+      );
+      await waitFor(() => retryDelivery.mock.calls.length === 5);
+      expect(retryDelivery.mock.calls[4]![0].allowPossibleDuplicate).toBe(false);
+      // The fifth resend is one of the queued reviews, not an in-flight one.
+      expect(queuedThreadIds.has(retryDelivery.mock.calls[4]![0].threadId)).toBe(true);
+      expect(reviewsOf().filter((review) => review.status === "pending")).toHaveLength(4);
+      expect(harness.dispatched.filter((command) => command.type === "thread.turn.start")).toEqual(
+        [],
+      );
+    },
+  );
+
+  it("keeps a launcher pass out of the slots a manual retry is resending into", async () => {
+    // Three authors: Branch A's two cross-reviews failed with a rejected delivery, and the other
+    // seven reviews wait for a slot.
+    const fixture = meshSavedPlans();
+    const at = "2026-08-31T17:05:00.000Z";
+    const edges = {
+      a: [
+        ["cross", "b"],
+        ["cross", "c"],
+        ["self", "a"],
+      ],
+      b: [
+        ["cross", "a"],
+        ["cross", "c"],
+        ["self", "b"],
+      ],
+      c: [
+        ["cross", "a"],
+        ["cross", "b"],
+        ["self", "c"],
+      ],
+    } as const;
+    const failedThreadIds = new Set([
+      ThreadId.makeUnsafe("review-a-b"),
+      ThreadId.makeUnsafe("review-a-c"),
+    ]);
+    const queuedBranch = (
+      branch: PlanningWorkflow["branchA"],
+      id: keyof typeof edges,
+    ): PlanningWorkflow["branchA"] => ({
+      ...branch,
+      status: "reviews_requested",
+      reviews: edges[id].map(([slot, reviewerBranchId]) => {
+        const threadId = ThreadId.makeUnsafe(`review-${id}-${reviewerBranchId}`);
+        const failed = failedThreadIds.has(threadId);
+        return {
+          slot,
+          reviewerBranchId,
+          threadId,
+          outputFilePath: null,
+          status: failed ? ("error" as const) : ("pending" as const),
+          error: failed ? "Provider rejected the turn." : null,
+          retryCount: 0,
+          lastRetryAt: null,
+          updatedAt: at,
+        };
+      }),
+    });
+    const workflow: PlanningWorkflow = {
+      ...fixture.workflow,
+      branchA: queuedBranch(fixture.workflow.branchA, "a"),
+      branchB: queuedBranch(fixture.workflow.branchB, "b"),
+      additionalBranches: [queuedBranch(fixture.workflow.additionalBranches![0]!, "c")],
+    };
+    const reviewThreadIds = [workflow.branchA, workflow.branchB, ...workflow.additionalBranches!]
+      .flatMap((branch) => branch.reviews.map((review) => review.threadId))
+      .filter((threadId) => threadId !== null);
+    const deliveryStates = new Map<ThreadId, ProviderTurnDelivery["state"]>(
+      [...failedThreadIds].map((threadId) => [threadId, "rejected"]),
+    );
+    let releaseResend!: () => void;
+    const resendPaused = new Promise<void>((resolve) => {
+      releaseResend = resolve;
+    });
+    let resends = 0;
+    const retryDelivery = vi.fn<ProviderTurnDeliveryWorkerShape["retry"]>((input) =>
+      Effect.promise(async () => {
+        resends += 1;
+        // The first resend stalls after the retry has counted the free slots.
+        if (resends === 1) await resendPaused;
+        deliveryStates.set(input.threadId, "pending");
+        return makeProviderTurnDelivery(input.threadId, "pending");
+      }),
+    );
+    const delivery = (threadId: ThreadId) => {
+      const state = deliveryStates.get(threadId);
+      return Effect.succeed(state ? makeProviderTurnDelivery(threadId, state) : null);
+    };
+    harness = await createHarness(
+      makeReadModel({
+        workflow,
+        threads: [
+          ...fixture.threads,
+          ...reviewThreadIds.map((threadId) => makeThread({ id: threadId })),
+        ],
+      }),
+      { recheckDelivery: delivery, getLatestDelivery: delivery, retryDelivery },
+    );
+    const reviewTurnStarts = () =>
+      harness!.dispatched.filter(
+        (command) =>
+          command.type === "thread.turn.start" &&
+          reviewThreadIds.includes(command.threadId) &&
+          !failedThreadIds.has(command.threadId),
+      );
+
+    const retried = Effect.runPromise(harness.service.retryWorkflow({ workflowId: workflow.id }));
+    await waitFor(() => retryDelivery.mock.calls.length === 1);
+    // A launcher pass starts while the retry is between counting and resending.
+    const started = harness.start();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(reviewTurnStarts()).toHaveLength(0);
+
+    releaseResend();
+    await retried;
+    await started;
+    await waitFor(() => reviewTurnStarts().length === 2);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // Two resends and two new turns: never more than four reviews in flight.
+    expect(retryDelivery).toHaveBeenCalledTimes(2);
+    expect(reviewTurnStarts()).toHaveLength(2);
+  });
+
+  describe("merge fit and condense turns", () => {
+    const revisedAt = "2026-08-31T17:20:00.000Z";
+    // Each plan fits on its own; together they exceed one merge prompt.
+    const longPlan = (id: string) => `# Plan ${id}\n${"Step detail. ".repeat(6_000)}`;
+    const revisedFixture = (
+      plans: { readonly a: string; readonly b: string },
+      branchPatch: Partial<PlanningWorkflow["branchA"]> = {},
+    ) => {
+      const revisedBranch = (branch: PlanningWorkflow["branchA"], id: "a" | "b") => ({
+        ...branch,
+        status: "revised" as const,
+        revisionTurnId: TurnId.makeUnsafe(`revision-turn-${id}`),
+        updatedAt: revisedAt,
+        ...branchPatch,
+      });
+      const base = makeWorkflow();
+      const workflow = makeWorkflow({
+        branchA: revisedBranch(base.branchA, "a"),
+        branchB: revisedBranch(base.branchB, "b"),
+        merge: {
+          ...base.merge,
+          threadId: null,
+          outputFilePath: null,
+          turnId: null,
+          approvedPlanId: null,
+          status: "not_started",
+        },
+      });
+      const revisedThread = (id: "a" | "b") =>
+        makeThread({
+          id: ThreadId.makeUnsafe(`author-${id}`),
+          latestTurn: {
+            turnId: TurnId.makeUnsafe(`revision-turn-${id}`),
+            state: "completed",
+            requestedAt: revisedAt,
+            startedAt: revisedAt,
+            completedAt: revisedAt,
+            processingQuiescedAt: revisedAt,
+            assistantMessageId: MessageId.makeUnsafe(`assistant-revision-${id}`),
+          },
+          proposedPlans: [
+            {
+              id: OrchestrationProposedPlanId.makeUnsafe(`revised-plan-${id}`),
+              turnId: TurnId.makeUnsafe(`revision-turn-${id}`),
+              planMarkdown: plans[id],
+              implementedAt: null,
+              implementationThreadId: null,
+              createdAt: revisedAt,
+              updatedAt: revisedAt,
+            },
+          ],
+        });
+      return { workflow, threads: [revisedThread("a"), revisedThread("b")] };
+    };
+    const turnStartsTo = (threadId: string) =>
+      harness!.dispatched.filter(
+        (command): command is Extract<OrchestrationCommand, { type: "thread.turn.start" }> =>
+          command.type === "thread.turn.start" && command.threadId === threadId,
+      );
+    const branchOf = (id: "a" | "b") =>
+      harness!.getSnapshot().planningWorkflows[0]![id === "a" ? "branchA" : "branchB"];
+    /** Finishes a condense turn in an author thread with `planMarkdown` as its captured plan. */
+    const finishCondenseTurn = async (
+      id: "a" | "b",
+      attempt: number,
+      planMarkdown: string | null,
+    ) => {
+      const finishedAt = `2099-01-01T00:0${attempt}:00.000Z`;
+      const turnId = TurnId.makeUnsafe(`condense-turn-${id}-${attempt}`);
+      const messageId = MessageId.makeUnsafe(`assistant-condense-${id}-${attempt}`);
+      const threadId = ThreadId.makeUnsafe(`author-${id}`);
+      harness!.setSnapshot({
+        ...harness!.getSnapshot(),
+        threads: harness!.getSnapshot().threads.map((thread) =>
+          thread.id === threadId
+            ? {
+                ...thread,
+                latestTurn: {
+                  turnId,
+                  state: "completed" as const,
+                  requestedAt: finishedAt,
+                  startedAt: finishedAt,
+                  completedAt: finishedAt,
+                  processingQuiescedAt: finishedAt,
+                  assistantMessageId: messageId,
+                },
+                proposedPlans:
+                  planMarkdown === null
+                    ? thread.proposedPlans
+                    : [
+                        ...thread.proposedPlans,
+                        {
+                          id: OrchestrationProposedPlanId.makeUnsafe(
+                            `condensed-plan-${id}-${attempt}`,
+                          ),
+                          turnId,
+                          planMarkdown,
+                          implementedAt: null,
+                          implementationThreadId: null,
+                          createdAt: finishedAt,
+                          updatedAt: finishedAt,
+                        },
+                      ],
+              }
+            : thread,
+        ),
+      });
+      await harness!.emit(
+        makeEvent(
+          "thread.turn-diff-completed",
+          {
+            threadId,
+            turnId,
+            checkpointTurnCount: attempt + 1,
+            checkpointRef: CheckpointRef.makeUnsafe(`checkpoint-condense-${id}-${attempt}`),
+            status: "ready",
+            files: [],
+            assistantMessageId: messageId,
+            completedAt: finishedAt,
+          },
+          finishedAt,
+        ),
+      );
+    };
+
+    it("condenses only the plans over their share, then merges the condensed plans", async () => {
+      // Plan A fits an even share; plan B overflows what A leaves.
+      const planA = `# Plan a\nSHORT_A\n${"Alpha. ".repeat(6_000)}`;
+      const planB = `# Plan b\n${"Step detail. ".repeat(7_000)}`;
+      const fixture = revisedFixture({ a: planA, b: planB });
+      harness = await createHarness(makeReadModel(fixture));
+
+      await harness.start();
+      await waitFor(() => turnStartsTo("author-b").length === 1);
+      expect(turnStartsTo("author-a")).toHaveLength(0);
+      const fit = workflowPlanMergeFit(fixture.workflow, [
+        { planMarkdown: planA, turnId: "revision-turn-a" },
+        { planMarkdown: planB, turnId: "revision-turn-b" },
+      ]);
+      const allowanceB = fit.perBranch[1]!.allowanceChars;
+      // Water-fill: A keeps its whole length and B gets the rest of the room.
+      expect(fit.perBranch[0]!.allowanceChars).toBe(fit.perBranch[0]!.renderedChars);
+      expect(allowanceB).toBeGreaterThan(60_000);
+      expect(branchOf("b")).toMatchObject({
+        status: "revising",
+        condenseAttempts: 1,
+        condenseTargetChars: allowanceB,
+      });
+      expect(branchOf("a").status).toBe("revised");
+      const prompt = turnStartsTo("author-b")[0]!.message.text;
+      expect(prompt).toContain("Condense your revised plan below.");
+      expect(prompt).toContain(
+        `the merge has room for ${allowanceB.toLocaleString("en-US")} from you`,
+      );
+      expect(prompt).toContain(
+        `under ${Math.floor(allowanceB * 0.85).toLocaleString("en-US")} characters`,
+      );
+      // The merge waits for the condensed plan.
+      expect(harness.getSnapshot().planningWorkflows[0]!.merge.status).toBe("not_started");
+      expect(harness.dispatched.some((command) => command.type === "thread.create")).toBe(false);
+
+      await finishCondenseTurn("b", 1, "# Plan b\nSHORT_B");
+      await waitFor(
+        () => harness!.getSnapshot().planningWorkflows[0]!.merge.status === "in_progress",
+      );
+      expect(branchOf("b")).toMatchObject({
+        status: "revised",
+        revisionTurnId: "condense-turn-b-1",
+        planTurnId: fixture.workflow.branchB.planTurnId,
+        condenseTargetChars: null,
+      });
+      const mergeThreadId = harness.getSnapshot().planningWorkflows[0]!.merge.threadId!;
+      await waitFor(() => turnStartsTo(mergeThreadId).length === 1);
+      const mergePrompt = turnStartsTo(mergeThreadId)[0]!.message.text;
+      expect(mergePrompt).toContain("SHORT_A");
+      expect(mergePrompt).toContain("SHORT_B");
+      expect(mergePrompt).not.toContain("Step detail.");
+    });
+
+    it("fails a branch after two condense attempts and condenses again on Retry", async () => {
+      const fixture = revisedFixture({ a: longPlan("a"), b: longPlan("b") });
+      harness = await createHarness(makeReadModel(fixture));
+
+      await harness.start();
+      await waitFor(
+        () => turnStartsTo("author-a").length === 1 && turnStartsTo("author-b").length === 1,
+      );
+      // B condenses to its share; A comes back still too long, twice.
+      await finishCondenseTurn("b", 1, `# Plan b\nSHORT_B\n${"Beta. ".repeat(8_000)}`);
+      await finishCondenseTurn("a", 1, longPlan("a"));
+      await waitFor(() => turnStartsTo("author-a").length === 2);
+      expect(branchOf("a")).toMatchObject({ status: "revising", condenseAttempts: 2 });
+      // The second attempt is a new command, aimed at the plan the first attempt produced.
+      expect(turnStartsTo("author-a")[1]!.commandId).not.toBe(
+        turnStartsTo("author-a")[0]!.commandId,
+      );
+      await finishCondenseTurn("a", 2, longPlan("a"));
+      await waitFor(() => branchOf("a").status === "error");
+      expect(branchOf("a")).toMatchObject({ errorStage: "revision", condenseAttempts: 2 });
+      expect(branchOf("a").error).toContain("after 2 condense attempts it still exceeds its");
+      expect(branchOf("a").error).toContain("Retry to condense again.");
+      expect(turnStartsTo("author-a")).toHaveLength(2);
+      expect(harness.getSnapshot().planningWorkflows[0]!.merge.status).toBe("not_started");
+
+      await Effect.runPromise(
+        harness.service.retryWorkflow({
+          workflowId: harness.getSnapshot().planningWorkflows[0]!.id,
+        }),
+      );
+      // Retry measures the plans again and starts a fresh first attempt.
+      await waitFor(() => turnStartsTo("author-a").length === 3);
+      expect(branchOf("a")).toMatchObject({
+        status: "revising",
+        condenseAttempts: 1,
+        error: null,
+      });
+      expect(turnStartsTo("author-a")[2]!.message.text).toContain("Condense your revised plan");
+      await finishCondenseTurn("a", 3, "# Plan a\nSHORT_A");
+      await waitFor(
+        () => harness!.getSnapshot().planningWorkflows[0]!.merge.status === "in_progress",
+      );
+    });
+
+    // A condense intent saved after the revision turn, whose condense turn never started.
+    const condensingPatch = {
+      status: "revising" as const,
+      condenseAttempts: 1,
+      condenseTargetChars: 50_000,
+      updatedAt: "2026-08-31T17:30:00.000Z",
+    };
+
+    it("resumes an in-flight condense once after a restart, with the same command", async () => {
+      const fixture = revisedFixture({ a: longPlan("a"), b: longPlan("b") }, condensingPatch);
+      harness = await createHarness(makeReadModel(fixture));
+      await harness.start();
+      await waitFor(
+        () => turnStartsTo("author-a").length === 1 && turnStartsTo("author-b").length === 1,
+      );
+      const firstCommandId = turnStartsTo("author-a")[0]!.commandId;
+      expect(turnStartsTo("author-a")[0]!.message.text).toContain(
+        "the merge has room for 50,000 from you",
+      );
+      // The attempt was already counted when its intent was saved.
+      expect(branchOf("a").condenseAttempts).toBe(1);
+      await harness.dispose();
+
+      harness = await createHarness(makeReadModel(fixture));
+      await harness.start();
+      await waitFor(() => turnStartsTo("author-a").length === 1);
+      expect(turnStartsTo("author-a")[0]!.commandId).toBe(firstCommandId);
+    });
+
+    it("repairs a condense reply with no plan by resending the condense prompt", async () => {
+      // No reviews exist: a repair that rebuilt the revision would fail with "Revision inputs
+      // could not be reconstructed".
+      const fixture = revisedFixture({ a: longPlan("a"), b: longPlan("b") }, condensingPatch);
+      harness = await createHarness(makeReadModel(fixture));
+      await harness.start();
+      await waitFor(() => turnStartsTo("author-a").length === 1);
+
+      await finishCondenseTurn("a", 1, null);
+      await waitFor(() => turnStartsTo("author-a").length === 2);
+      const repair = turnStartsTo("author-a")[1]!.message.text;
+      expect(repair).toContain("Condense your revised plan below.");
+      expect(repair).toContain("## Retry Context");
+      expect(branchOf("a")).toMatchObject({
+        status: "revising",
+        condenseAttempts: 1,
+        revisionFormatRepairAttempts: 1,
+        error: null,
+      });
+    });
+
+    it("does not take the plan being condensed as the condense reply", async () => {
+      // The condense intent was saved at the revision turn's own completion time, as the
+      // diff-completed event that started it stamps both.
+      const fixture = revisedFixture(
+        { a: longPlan("a"), b: longPlan("b") },
+        { ...condensingPatch, updatedAt: revisedAt },
+      );
+      harness = await createHarness(makeReadModel(fixture));
+      await harness.start();
+      // Resumed, not mistaken for a turn already in flight.
+      await waitFor(() => turnStartsTo("author-a").length === 1);
+      // A later event for the revision turn itself must not complete the condense.
+      await harness.emit(
+        makeEvent(
+          "thread.turn-processing-quiesced",
+          {
+            threadId: ThreadId.makeUnsafe("author-a"),
+            turnId: TurnId.makeUnsafe("revision-turn-a"),
+            processingQuiescedAt: revisedAt,
+          },
+          revisedAt,
+        ),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(branchOf("a")).toMatchObject({
+        status: "revising",
+        condenseAttempts: 1,
+        condenseTargetChars: 50_000,
+        revisionTurnId: "revision-turn-a",
+      });
+      expect(turnStartsTo("author-a")).toHaveLength(1);
+    });
+
+    it.each([
+      {
+        name: "attempts used up",
+        attempts: 2,
+        error: "The plan takes 70,000 characters in the merge; after 2 condense attempts...",
+      },
+      { name: "a session error with no capture", attempts: 1, error: "Provider session crashed." },
+    ])(
+      "condenses again on Retry after $name, past a settled accepted delivery",
+      async ({ attempts, error }) => {
+        const previousKey = `condense:${attempts}:2026-08-31T17:30:00.000Z`;
+        const fixture = revisedFixture(
+          { a: longPlan("a"), b: longPlan("b") },
+          {
+            status: "error",
+            error,
+            errorStage: "revision",
+            condenseAttempts: attempts,
+            condenseTargetChars: null,
+            condenseCommandKey: previousKey,
+            updatedAt: "2026-08-31T17:30:00.000Z",
+          },
+        );
+        // Production rechecks find the failed condense turn's accepted delivery.
+        harness = await createHarness(makeReadModel(fixture), {
+          recheckDelivery: (threadId) =>
+            Effect.succeed(makeProviderTurnDelivery(threadId, "accepted")),
+        });
+        await Effect.runPromise(harness.service.retryWorkflow({ workflowId: fixture.workflow.id }));
+        await waitFor(() => turnStartsTo("author-a").length === 1);
+        expect(branchOf("a")).toMatchObject({
+          status: "revising",
+          condenseAttempts: 1,
+          error: null,
+        });
+        const previous = prepareCondenseTurn({
+          workflow: fixture.workflow,
+          branch: {
+            ...fixture.workflow.branchA,
+            condenseTargetChars: 50_000,
+            condenseCommandKey: previousKey,
+          },
+          planMarkdown: longPlan("a"),
+          createdAt: NOW,
+        });
+        if ("rejection" in previous) throw new Error(previous.rejection);
+        // A new command, even with the plan being condensed unchanged.
+        expect(turnStartsTo("author-a")[0]!.commandId).not.toBe(previous.command.commandId);
+      },
+    );
+
+    it("resends a saved format repair after a restart, not the original condense", async () => {
+      const failedAt = "2099-01-01T00:00:00.000Z";
+      const repairKey = "condense:1:2026-08-31T17:30:00.000Z:repair:1";
+      const fixture = revisedFixture(
+        { a: longPlan("a"), b: longPlan("b") },
+        {
+          ...condensingPatch,
+          revisionFormatRepairAttempts: 1,
+          condenseCommandKey: repairKey,
+          updatedAt: "2099-01-01T00:01:00.000Z",
+        },
+      );
+      // The malformed condense reply was already rejected; the repair was saved, not sent.
+      const workflow: PlanningWorkflow = {
+        ...fixture.workflow,
+        branchA: {
+          ...fixture.workflow.branchA,
+          rejectedDocumentTurnId: TurnId.makeUnsafe("malformed-condense-a"),
+        },
+      };
+      const threads = fixture.threads.map((thread) =>
+        thread.id === "author-a"
+          ? {
+              ...thread,
+              latestTurn: {
+                turnId: TurnId.makeUnsafe("malformed-condense-a"),
+                state: "completed" as const,
+                requestedAt: failedAt,
+                startedAt: failedAt,
+                completedAt: failedAt,
+                processingQuiescedAt: failedAt,
+                assistantMessageId: MessageId.makeUnsafe("assistant-malformed-a"),
+              },
+            }
+          : thread,
+      );
+      harness = await createHarness(makeReadModel({ workflow, threads }));
+      await harness.start();
+      await waitFor(() => turnStartsTo("author-a").length === 1);
+      const repair = prepareCondenseTurn({
+        workflow,
+        branch: workflow.branchA,
+        planMarkdown: longPlan("a"),
+        createdAt: NOW,
+      });
+      if ("rejection" in repair) throw new Error(repair.rejection);
+      const sent = turnStartsTo("author-a")[0]!;
+      expect(sent.commandId).toBe(repair.command.commandId);
+      expect(sent.message.text).toContain("## Retry Context");
+    });
+
+    it("does not resend a condense turn that already started", async () => {
+      const startedAt = "2099-01-01T00:00:00.000Z";
+      const fixture = revisedFixture({ a: longPlan("a"), b: longPlan("b") }, condensingPatch);
+      const threads = fixture.threads.map((thread) => ({
+        ...thread,
+        latestTurn: {
+          turnId: TurnId.makeUnsafe(`condense-turn-${thread.id}`),
+          state: "running" as const,
+          requestedAt: startedAt,
+          startedAt,
+          completedAt: null,
+          processingQuiescedAt: null,
+          assistantMessageId: null,
+        },
+      }));
+      harness = await createHarness(makeReadModel({ ...fixture, threads }));
+      await harness.start();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(turnStartsTo("author-a")).toHaveLength(0);
+      expect(turnStartsTo("author-b")).toHaveLength(0);
+    });
+  });
+
   it("waits for a newer no-plan follow-up to quiesce before starting reviews", async () => {
     const planTurnIdA = TurnId.makeUnsafe("plan-turn-a-waiting");
     const planTurnIdB = TurnId.makeUnsafe("plan-turn-b-waiting");
@@ -9595,10 +11823,81 @@ describe("WorkflowService", () => {
     );
   });
 
+  it.each(["live", "restart"])(
+    "exposes Retry for a rejected implementation delivery (%s)",
+    async (mode) => {
+      const threadId = ThreadId.makeUnsafe("implementation-thread");
+      const commandId = CommandId.makeUnsafe("original-start");
+      const workflow = makeWorkflow({
+        implementation: makeImplementation({
+          threadId,
+          implementationDispatchCommandId: commandId,
+          localWorkspaceRoot: "/tmp/project",
+          branch: "main",
+          worktreePath: null,
+          status: "implementing",
+        }),
+      });
+      const rejected: ProviderTurnDelivery = {
+        ...makeProviderTurnDelivery(threadId, "rejected"),
+        commandId,
+        deliveryId: commandId,
+        certainty: "not_sent",
+        errorDetail: "Restore branch main.",
+      };
+      let delivery: ProviderTurnDelivery = {
+        ...rejected,
+        state: mode === "restart" ? "rejected" : "pending",
+      };
+      const retry = vi.fn<ProviderTurnDeliveryWorkerShape["retry"]>(() => {
+        delivery = { ...delivery, state: "pending" };
+        return Effect.succeed(delivery);
+      });
+      harness = await createHarness(
+        makeReadModel({ workflow, threads: [makeThread({ id: threadId })] }),
+        {
+          getRevisionDelivery: (id) => Effect.succeed(id === commandId ? delivery : null),
+          recheckDelivery: (thread, id) =>
+            Effect.succeed(thread === threadId && id === commandId ? delivery : null),
+          retryDelivery: retry,
+        },
+      );
+      await harness.start();
+      const current = () => harness!.getSnapshot().planningWorkflows[0]?.implementation;
+      if (mode === "live") {
+        expect(current()?.status).toBe("implementing");
+        delivery = rejected;
+        await harness.emitOutcome({
+          threadId,
+          deliveryId: commandId,
+          commandId,
+          state: "rejected",
+          detail: rejected.errorDetail,
+        });
+      }
+      await waitFor(() => current()?.errorStage === "implementation-start");
+      expect(current()).toMatchObject({ status: "error", error: "Restore branch main." });
+      await Effect.runPromise(harness.service.retryWorkflow({ workflowId: workflow.id }));
+      expect(retry).toHaveBeenCalledExactlyOnceWith({
+        threadId,
+        deliveryId: commandId,
+        allowPossibleDuplicate: false,
+      });
+      expect(current()).toMatchObject({
+        status: "implementing",
+        error: null,
+        implementationDispatchCommandId: commandId,
+      });
+      expect(turnStartsForThread(harness.dispatched, threadId)).toHaveLength(0);
+    },
+  );
+
   it("auto-retries implementation turns on retryable session errors", async () => {
     vi.useFakeTimers();
     const workflow = makeWorkflow({
       implementation: {
+        branch: "implementation",
+        worktreePath: null,
         implementationSlot: { provider: "codex", model: "gpt-5-codex" },
         threadId: ThreadId.makeUnsafe("implementation-thread"),
         implementationTurnId: null,
@@ -9675,6 +11974,10 @@ describe("WorkflowService", () => {
       turnStartsForThread(harness.dispatched, ThreadId.makeUnsafe("implementation-thread"))[0]
         ?.message.text,
     ).toBe("Apply the implementation plan");
+    expect(
+      turnStartsForThread(harness.dispatched, ThreadId.makeUnsafe("implementation-thread"))[0]
+        ?.expectedLocalCheckout,
+    ).toEqual({ cwd: "/tmp/project", branch: "implementation" });
   });
 
   it("auto-retries code review turns on retryable session errors", async () => {
@@ -9683,6 +11986,7 @@ describe("WorkflowService", () => {
       implementation: {
         implementationSlot: { provider: "codex", model: "gpt-5-codex" },
         threadId: ThreadId.makeUnsafe("implementation-thread"),
+        worktreePath: "/tmp/android-implementation",
         implementationTurnId: "implementation-turn",
         revisionTurnId: null,
         codeReviewEnabled: true,
@@ -9765,9 +12069,11 @@ describe("WorkflowService", () => {
     ).toBe(1);
 
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(
-      turnStartsForThread(harness.dispatched, ThreadId.makeUnsafe("code-review-a")),
-    ).toHaveLength(1);
+    const retry = turnStartsForThread(harness.dispatched, ThreadId.makeUnsafe("code-review-a"));
+    expect(retry).toHaveLength(1);
+    expect(retry[0]!.message.text).toContain(
+      "## Implementation Worktree\n\n/tmp/android-implementation",
+    );
   });
 
   it("auto-retries a planning review only after an accepted turn definitively fails", async () => {
@@ -10155,6 +12461,92 @@ describe("WorkflowService", () => {
     expect(recovered?.reviews[0]?.status).toBe("completed");
     expect(recovered?.reviews[0]?.error).toBeNull();
     expect(recovered?.status).toBe("reviews_saved");
+  });
+
+  it("does not complete a requeued running review from an earlier attempt's turn", async () => {
+    const reviewThreadId = ThreadId.makeUnsafe("review-a-cross");
+    const staleTurnId = TurnId.makeUnsafe("review-turn-earlier");
+    const earlier = "2026-03-26T11:00:00.000Z";
+    const workflow = makeWorkflow({
+      branchA: {
+        ...makeWorkflow().branchA,
+        planTurnId: "plan-a",
+        status: "reviews_requested",
+        reviews: [
+          {
+            slot: "cross",
+            threadId: reviewThreadId,
+            outputFilePath: null,
+            // Requeued and admitted at NOW; its new turn has not been projected yet.
+            status: "running",
+            error: null,
+            retryCount: 1,
+            lastRetryAt: NOW,
+            updatedAt: NOW,
+          },
+        ],
+      },
+      branchB: { ...makeWorkflow().branchB, status: "reviews_requested" },
+      merge: { ...makeWorkflow().merge, threadId: null, status: "not_started" },
+    });
+    harness = await createHarness(
+      makeReadModel({
+        workflow,
+        threads: [
+          makeThread({
+            id: reviewThreadId,
+            latestTurn: {
+              turnId: staleTurnId,
+              state: "completed",
+              requestedAt: earlier,
+              startedAt: earlier,
+              completedAt: earlier,
+              processingQuiescedAt: earlier,
+              assistantMessageId: MessageId.makeUnsafe("earlier-answer"),
+            },
+            messages: [
+              {
+                id: MessageId.makeUnsafe("earlier-answer"),
+                role: "assistant",
+                text: "Earlier attempt's review",
+                turnId: staleTurnId,
+                streaming: false,
+                createdAt: earlier,
+                updatedAt: earlier,
+              },
+            ],
+            session: {
+              threadId: reviewThreadId,
+              status: "running",
+              providerName: "codex",
+              runtimeMode: "full-access",
+              activeTurnId: null,
+              lastError: null,
+              updatedAt: NOW,
+            },
+          }),
+        ],
+      }),
+    );
+    await harness.start();
+    await harness.emit(
+      makeEvent("thread.turn-processing-quiesced", {
+        threadId: reviewThreadId,
+        turnId: staleTurnId,
+        processingQuiescedAt: earlier,
+      }),
+    );
+
+    expect(
+      harness.dispatched.some(
+        (command) =>
+          command.type === "project.workflow.upsert" &&
+          command.workflow.branchA.reviews[0]?.status === "completed",
+      ),
+    ).toBe(false);
+    expect(harness.getSnapshot().planningWorkflows[0]!.branchA.reviews[0]?.status).not.toBe(
+      "completed",
+    );
   });
 
   it("requires confirmation for ambiguous manual retry and reuses its durable delivery", async () => {
@@ -10580,6 +12972,619 @@ describe("WorkflowService", () => {
       status: "error",
       error: "authoring failed",
       errorStage: "authoring",
+    });
+  });
+
+  describe("per-plan merge budget", () => {
+    const meshDocument = () => {
+      const base = makeWorkflow();
+      return makeWorkflow({
+        templateId: "builtin.document.dual",
+        templateVersion: 2,
+        documentType: "rfc",
+        additionalBranches: [
+          { ...base.branchA, branchId: "c", authorThreadId: ThreadId.makeUnsafe("author-c") },
+        ],
+      });
+    };
+
+    it("measures a draft as the merge renders it, with escaped terminators and its turn", () => {
+      const workflow = meshDocument();
+      const terminator = "</workflow_upstream_artifact>";
+      const plain = "# Draft\n\nBody";
+      const withTerminators = `${plain}\n${terminator.repeat(10)}`;
+      const turnId = "turn-0123456789";
+      const plainChars = workflowPlanMergeChars(workflow, "c", plain, turnId);
+      // The turn is named in the draft's source line, beyond the body itself.
+      expect(plainChars).toBeGreaterThanOrEqual(plain.length + turnId.length);
+      // Each escaped terminator renders six characters longer than written.
+      expect(workflowPlanMergeChars(workflow, "c", withTerminators, turnId)).toBe(
+        plainChars + 1 + terminator.length * 10 + 6 * 10,
+      );
+    });
+
+    it("counts only the plan text for feature plans", () => {
+      const base = makeWorkflow();
+      const workflow = makeWorkflow({
+        additionalBranches: [
+          { ...base.branchA, branchId: "c", authorThreadId: ThreadId.makeUnsafe("author-c") },
+        ],
+      });
+      expect(workflowPlanMergeChars(workflow, "c", "PLAN_C", "turn-c")).toBe("PLAN_C".length);
+    });
+
+    const threeAuthors = () => {
+      const base = makeWorkflow();
+      return makeWorkflow({
+        additionalBranches: [
+          { ...base.branchA, branchId: "c", authorThreadId: ThreadId.makeUnsafe("author-c") },
+        ],
+      });
+    };
+    const plansOf = (...lengths: number[]) =>
+      lengths.map((length, index) => ({
+        planMarkdown: "x".repeat(length),
+        turnId: `turn-${index}`,
+      }));
+
+    it("fits three plans of different lengths that an even share would have rejected", () => {
+      const workflow = threeAuthors();
+      // 50k is over an even third of the room, but the shorter plans leave it enough.
+      expect(workflowPlanEvenShare(workflow)).toBeLessThan(50_000);
+      const fit = workflowPlanMergeFit(workflow, plansOf(20_000, 30_000, 50_000));
+      expect(fit.fits).toBe(true);
+      expect(fit.perBranch.map((entry) => entry.allowanceChars)).toEqual([20_000, 30_000, 50_000]);
+    });
+
+    it("splits the room evenly when every plan is too long", () => {
+      const workflow = threeAuthors();
+      const fit = workflowPlanMergeFit(workflow, plansOf(50_000, 50_000, 50_000));
+      expect(fit.fits).toBe(false);
+      const room = workflowPlanMergeRoom(workflow);
+      const share = Math.floor(room / 3);
+      const allowances = fit.perBranch.map((entry) => entry.allowanceChars);
+      // Every plan gets an even share (the last one picks up the rounding remainder), and
+      // together they use the whole room.
+      for (const allowance of allowances) {
+        expect(allowance).toBeGreaterThanOrEqual(share);
+        expect(allowance).toBeLessThanOrEqual(share + 1);
+      }
+      expect(allowances.reduce((sum, allowance) => sum + allowance, 0)).toBe(room);
+      expect(share).toBeGreaterThan(35_000);
+    });
+
+    it("gives one plan of a two-author run more than 60,000 characters", () => {
+      const workflow = makeWorkflow();
+      expect(workflowPlanMergeFit(workflow, plansOf(80_000, 20_000)).fits).toBe(true);
+      const fit = workflowPlanMergeFit(workflow, plansOf(90_000, 40_000));
+      expect(fit.fits).toBe(false);
+      expect(fit.perBranch[1]!.allowanceChars).toBe(40_000);
+      expect(fit.perBranch[0]!.allowanceChars).toBe(workflowPlanMergeRoom(workflow) - 40_000);
+      expect(fit.perBranch[0]!.allowanceChars).toBeGreaterThan(60_000);
+    });
+
+    it("asks authors of any run for 85% of an even share", () => {
+      for (const workflow of [makeWorkflow(), threeAuthors()]) {
+        expect(workflowPlanSoftTarget(workflow)).toBe(
+          Math.floor(workflowPlanEvenShare(workflow) * 0.85),
+        );
+      }
+    });
+  });
+
+  describe("condense prompt", () => {
+    const condensingBranch = (workflow: PlanningWorkflow) => ({
+      ...workflow.branchA,
+      status: "revising" as const,
+      revisionTurnId: TurnId.makeUnsafe("revision-turn-a"),
+      condenseAttempts: 1,
+      condenseTargetChars: 40_000,
+    });
+    const promptOf = (result: ReturnType<typeof prepareCondenseTurn>) => {
+      if ("rejection" in result) throw new Error(result.rejection);
+      return result.command.message.text;
+    };
+
+    it("carries the plan, its size in the merge, its share and an 85% target", () => {
+      const workflow = makeWorkflow();
+      const planMarkdown = `# Plan\n${"Step. ".repeat(10_000)}`;
+      const prompt = promptOf(
+        prepareCondenseTurn({
+          workflow,
+          branch: condensingBranch(workflow),
+          planMarkdown,
+          createdAt: NOW,
+        }),
+      );
+      expect(prompt).toContain(planMarkdown);
+      expect(prompt).toContain(
+        `takes ${workflowPlanMergeChars(workflow, "a", planMarkdown, "revision-turn-a").toLocaleString("en-US")} characters in the merge`,
+      );
+      expect(prompt).toContain("the merge has room for 40,000 from you");
+      expect(prompt).toContain("under 34,000 characters (about 5,666 words)");
+      expect(prompt).toContain("<proposed_plan>");
+    });
+
+    it("refers to the last complete plan when the plan can't travel in the message", () => {
+      const workflow = makeWorkflow();
+      const planMarkdown = "x".repeat(WORKFLOW_RENDERED_MESSAGE_CHAR_LIMIT);
+      const prompt = promptOf(
+        prepareCondenseTurn({
+          workflow,
+          branch: condensingBranch(workflow),
+          planMarkdown,
+          createdAt: NOW,
+        }),
+      );
+      // Not "the previous response": on a repair that is the malformed reply.
+      expect(prompt).toContain("Condense the most recent complete plan you submitted");
+      expect(prompt).toContain("did not contain a complete submission");
+      expect(prompt).not.toContain("previous response");
+      expect(prompt).not.toContain(planMarkdown);
+      expect(prompt.length).toBeLessThanOrEqual(WORKFLOW_RENDERED_MESSAGE_CHAR_LIMIT);
+    });
+
+    it("refuses to refer to a plan the thread was compacted past", () => {
+      const workflow = makeWorkflow();
+      const result = prepareCondenseTurn({
+        workflow,
+        branch: condensingBranch(workflow),
+        planMarkdown: "x".repeat(WORKFLOW_RENDERED_MESSAGE_CHAR_LIMIT),
+        planCreatedAt: "2026-03-26T10:00:00.000Z",
+        thread: { compaction: { createdAt: "2026-03-26T11:00:00.000Z" } },
+        createdAt: NOW,
+      });
+      expect("rejection" in result && result.rejection).toContain("Condense input");
+    });
+
+    it("wraps a document draft in its envelope and keeps the document format", () => {
+      const workflow = makeWorkflow({
+        templateId: "builtin.document.dual",
+        templateVersion: 2,
+        documentType: "rfc",
+      });
+      const prompt = promptOf(
+        prepareCondenseTurn({
+          workflow,
+          branch: condensingBranch(workflow),
+          planMarkdown: "# RFC\n\nBody",
+          createdAt: NOW,
+        }),
+      );
+      expect(prompt).toContain("Your revised draft");
+      expect(prompt).toContain("Your revised document takes");
+      expect(prompt).toContain("## Output Format");
+    });
+
+    it("sends the saved command key, so a restart resends the same command", () => {
+      const workflow = makeWorkflow();
+      const command = (condenseCommandKey: string) => {
+        const result = prepareCondenseTurn({
+          workflow,
+          branch: { ...condensingBranch(workflow), condenseCommandKey },
+          planMarkdown: "# Plan",
+          createdAt: NOW,
+        });
+        if ("rejection" in result) throw new Error(result.rejection);
+        return result.command.commandId;
+      };
+      const first = command("condense:1:2026-03-26T12:00:00.000Z");
+      expect(command("condense:1:2026-03-26T12:00:00.000Z")).toBe(first);
+      // A fresh intent after Retry has attempt 1 again but a new save time.
+      expect(command("condense:1:2026-03-26T12:30:00.000Z")).not.toBe(first);
+      expect(command("condense:1:2026-03-26T12:00:00.000Z:repair:1")).not.toBe(first);
+    });
+
+    it("stamps each fresh condense intent with its own command key", () => {
+      const workflow = makeWorkflow({
+        branchA: { ...makeWorkflow().branchA, status: "revised", condenseAttempts: 0 },
+      });
+      const first = markBranchCondensing(workflow, "a", {
+        allowanceChars: 40_000,
+        updatedAt: "2026-03-26T12:00:00.000Z",
+      }).branchA;
+      expect(first).toMatchObject({ condenseAttempts: 1, condenseTargetChars: 40_000 });
+      // Retry resets the count to 0; the next intent has attempt 1 again, under a new key.
+      const again = markBranchCondensing(workflow, "a", {
+        allowanceChars: 40_000,
+        updatedAt: "2026-03-26T12:30:00.000Z",
+      }).branchA;
+      expect(again.condenseAttempts).toBe(1);
+      expect(again.condenseCommandKey).not.toBe(first.condenseCommandKey);
+    });
+
+    it("lets the merge start reset condense attempts", () => {
+      const base = makeWorkflow();
+      const workflow = makeWorkflow({
+        branchA: { ...base.branchA, status: "revised", condenseAttempts: 2 },
+        branchB: { ...base.branchB, status: "revised", condenseAttempts: 1 },
+      });
+      const started = markMergeStarted(workflow, ThreadId.makeUnsafe("merge"), NOW);
+      expect(started.branchA.condenseAttempts).toBe(0);
+      expect(started.branchB.condenseAttempts).toBe(0);
+    });
+  });
+
+  describe("planning revision context budget", () => {
+    const planCreatedAt = "2026-03-26T11:59:00.000Z";
+    const authoringRequestedAt = "2026-03-26T11:58:00.000Z";
+    const planMarkdown = "# Original plan\n\n" + "x".repeat(34_000);
+    const crossReview = "Cross review asks for validation.";
+    const selfReview = "Self review asks for a migration check.";
+
+    function revisionFixture(input: {
+      statusA: PlanningWorkflow["branchA"]["status"];
+      statusB: PlanningWorkflow["branchB"]["status"];
+      contextTokens: number;
+      reportedWindow?: number;
+      /** Branch A's author conversation was compacted at this time. */
+      compactedAt?: string;
+      planMarkdown?: string;
+    }) {
+      const branchPlanMarkdown = input.planMarkdown ?? planMarkdown;
+      const base = makeWorkflow();
+      const reviewThreads: OrchestrationReadModel["threads"][number][] = [];
+      const authors = [base.branchA, base.branchB].map((branch) => {
+        const reviews = (["cross", "self"] as const).map((slot) => {
+          const id = ThreadId.makeUnsafe(`review-${branch.branchId}-${slot}`);
+          const messageId = MessageId.makeUnsafe(`${id}-message`);
+          const turnId = TurnId.makeUnsafe(`${id}-turn`);
+          reviewThreads.push(
+            makeThread({
+              id,
+              messages: [
+                {
+                  id: messageId,
+                  role: "assistant",
+                  text: slot === "cross" ? crossReview : selfReview,
+                  turnId,
+                  streaming: false,
+                  createdAt: NOW,
+                  updatedAt: NOW,
+                },
+              ],
+            }),
+          );
+          return {
+            slot,
+            threadId: id,
+            outputFilePath: null,
+            status: "completed" as const,
+            pinnedTurnId: turnId,
+            pinnedAssistantMessageId: messageId,
+            error: null,
+            retryCount: 0,
+            lastRetryAt: null,
+            updatedAt: NOW,
+          };
+        });
+        const planTurnId = TurnId.makeUnsafe(`plan-${branch.branchId}`);
+        const isBranchA = branch.branchId === "a";
+        const status = isBranchA ? input.statusA : input.statusB;
+        return {
+          branch: {
+            ...branch,
+            status,
+            planTurnId,
+            reviews,
+            error: status === "error" ? "Revision preflight failed." : null,
+            errorStage: status === "error" ? ("revision" as const) : null,
+          },
+          thread: makeThread({
+            id: branch.authorThreadId,
+            model: branch.authorSlot.model,
+            estimatedContextTokens: isBranchA ? input.contextTokens : 0,
+            ...(isBranchA && input.compactedAt
+              ? {
+                  compaction: {
+                    kind: "summary" as const,
+                    trigger: "manual" as const,
+                    summary: "Compacted author conversation",
+                    estimatedTokens: input.contextTokens,
+                    modelContextWindowTokens: 200_000,
+                    direction: null,
+                    pivotMessageId: null,
+                    fromTurnCount: 1,
+                    toTurnCount: 1,
+                    createdAt: input.compactedAt,
+                  },
+                }
+              : {}),
+            session: {
+              threadId: branch.authorThreadId,
+              providerName: branch.authorSlot.provider,
+              status: isBranchA ? "ready" : "stopped",
+              runtimeMode: "full-access",
+              activeTurnId: null,
+              lastError: null,
+              updatedAt: NOW,
+              ...(isBranchA && input.reportedWindow
+                ? { modelContextWindowTokens: input.reportedWindow }
+                : {}),
+            },
+            proposedPlans: [
+              {
+                id: OrchestrationProposedPlanId.makeUnsafe(planTurnId),
+                turnId: planTurnId,
+                planMarkdown: branchPlanMarkdown,
+                implementedAt: null,
+                implementationThreadId: null,
+                createdAt: planCreatedAt,
+                updatedAt: planCreatedAt,
+              },
+            ],
+          }),
+        };
+      });
+      const workflow = makeWorkflow({
+        templateId: "builtin.planning.dual",
+        templateVersion: 2,
+        branchA: authors[0]!.branch,
+        branchB: authors[1]!.branch,
+        merge: { ...base.merge, threadId: null, status: "not_started" },
+      });
+      return { workflow, threads: [...authors.map(({ thread }) => thread), ...reviewThreads] };
+    }
+
+    it("starts both revisions with the reported Codex context window", async () => {
+      const fixture = revisionFixture({
+        statusA: "reviews_saved",
+        statusB: "reviews_saved",
+        contextTokens: 154_508,
+        reportedWindow: 475_000,
+      });
+      const { branchA, branchB } = fixture.workflow;
+      harness = await createHarness(makeReadModel(fixture));
+
+      await harness.start();
+
+      expect(turnStartsForThread(harness.dispatched, branchA.authorThreadId)).toHaveLength(1);
+      expect(turnStartsForThread(harness.dispatched, branchB.authorThreadId)).toHaveLength(1);
+      expect(harness.getSnapshot().planningWorkflows[0]).toMatchObject({
+        branchA: { status: "revising", error: null },
+        branchB: { status: "revising", error: null },
+      });
+    });
+
+    it.each(["reviews_saved", "revising"] as const)(
+      "records a revision overflow and starts the sibling from %s",
+      async (status) => {
+        const fixture = revisionFixture({
+          statusA: status,
+          statusB: status,
+          contextTokens: 154_508,
+        });
+        const { branchA, branchB } = fixture.workflow;
+        harness = await createHarness(makeReadModel(fixture));
+
+        await harness.start();
+
+        expect(turnStartsForThread(harness.dispatched, branchA.authorThreadId)).toHaveLength(0);
+        expect(turnStartsForThread(harness.dispatched, branchB.authorThreadId)).toHaveLength(1);
+        const workflow = harness.getSnapshot().planningWorkflows[0];
+        expect(workflow?.branchA).toMatchObject({ status: "error", errorStage: "revision" });
+        expect(workflow?.branchA.error).toContain("only 7746 authoritative-artifact tokens");
+        expect(workflow?.branchA.error).toContain("Compact the Branch A author conversation");
+        expect(workflow?.branchB).toMatchObject({ status: "revising", error: null });
+      },
+    );
+
+    it("dispatches the revision on the model its prompt was sized for, even if the catalog changes", async () => {
+      const fixture = revisionFixture({
+        statusA: "error",
+        statusB: "revising",
+        contextTokens: 5_000,
+      });
+      const { branchB } = fixture.workflow;
+      let reads = 0;
+      harness = await createHarness(makeReadModel(fixture), {
+        // The first read lists the saved model; later reads would swap in a smaller one.
+        getProviders: () => [
+          claudeProvider(++reads === 1 ? [branchB.authorSlot.model] : ["claude-haiku-4-5"]),
+        ],
+      });
+
+      await harness.start();
+
+      const [revision] = turnStartsForThread(harness.dispatched, branchB.authorThreadId);
+      expect(revision?.model).toBe(branchB.authorSlot.model);
+    });
+
+    it("resumes the sibling after a revision error was persisted before its dispatch", async () => {
+      const fixture = revisionFixture({
+        statusA: "error",
+        statusB: "revising",
+        contextTokens: 154_508,
+      });
+      const { branchA, branchB } = fixture.workflow;
+      harness = await createHarness(makeReadModel(fixture));
+
+      await harness.start();
+
+      expect(turnStartsForThread(harness.dispatched, branchA.authorThreadId)).toHaveLength(0);
+      expect(turnStartsForThread(harness.dispatched, branchB.authorThreadId)).toHaveLength(1);
+      expect(harness.getSnapshot().planningWorkflows[0]).toMatchObject({
+        branchA,
+        branchB: { status: "revising", error: null },
+      });
+    });
+
+    it.each(["accepted", "ambiguous"] as const)(
+      "reuses the saved plan and reviews after compaction with an old %s authoring delivery",
+      async (oldState) => {
+        const fixture = revisionFixture({
+          statusA: "error",
+          statusB: "revising",
+          contextTokens: 5_000,
+          compactedAt: "2026-03-26T12:00:30.000Z",
+        });
+        const { branchA, branchB } = fixture.workflow;
+        const retry = () =>
+          Effect.runPromise(harness!.service.retryWorkflow({ workflowId: fixture.workflow.id }));
+        const retryDelivery = vi.fn(() =>
+          Effect.die("The authoring delivery must not be retried."),
+        );
+        harness = await createHarness(makeReadModel(fixture), {
+          retryDelivery,
+          recheckDelivery: (threadId) => {
+            const dispatched = turnStartsForThread(harness?.dispatched ?? [], threadId)[0];
+            return Effect.succeed({
+              ...makeProviderTurnDelivery(
+                threadId,
+                threadId === branchA.authorThreadId && !dispatched ? oldState : "accepted",
+              ),
+              createdAt:
+                dispatched?.createdAt ??
+                (threadId === branchA.authorThreadId ? authoringRequestedAt : NOW),
+            });
+          },
+        });
+
+        expect(await Promise.all([retry(), retry()])).toEqual([
+          { status: "started" },
+          { status: "started" },
+        ]);
+
+        const [revision] = turnStartsForThread(harness.dispatched, branchA.authorThreadId);
+        expect(revision?.message.text.includes(planMarkdown)).toBe(true);
+        expect(revision?.message.text).toContain(crossReview);
+        expect(revision?.message.text).toContain(selfReview);
+        expect(
+          harness.dispatched.filter((command) => command.type === "thread.turn.start"),
+        ).toEqual([revision]);
+        expect(retryDelivery).not.toHaveBeenCalled();
+        expect(harness.getSnapshot().planningWorkflows[0]).toMatchObject({
+          branchA: { status: "revising", planTurnId: branchA.planTurnId, reviews: branchA.reviews },
+          branchB,
+        });
+      },
+    );
+
+    it("retries a large plan without resending it while the author thread still holds it", async () => {
+      // About 90k characters: rendering it again would breach the 116k message limit.
+      const largePlan = "# Original plan\n\n" + "y".repeat(90_000);
+      const fixture = revisionFixture({
+        statusA: "error",
+        statusB: "revising",
+        contextTokens: 5_000,
+        planMarkdown: largePlan,
+      });
+      const { branchA } = fixture.workflow;
+      harness = await createHarness(makeReadModel(fixture));
+
+      expect(
+        await Effect.runPromise(harness.service.retryWorkflow({ workflowId: fixture.workflow.id })),
+      ).toEqual({ status: "started" });
+
+      const [revision] = turnStartsForThread(harness.dispatched, branchA.authorThreadId);
+      expect(revision?.message.text).not.toContain("## Original plan");
+      expect(revision?.message.text).toContain(crossReview);
+      expect(harness.getSnapshot().planningWorkflows[0]?.branchA).toMatchObject({
+        status: "revising",
+        error: null,
+      });
+    });
+
+    it("fails visibly, without a compaction hint, when a compacted plan can't be resent in one message", async () => {
+      const largePlan = "# Original plan\n\n" + "y".repeat(120_000);
+      const fixture = revisionFixture({
+        statusA: "error",
+        statusB: "revising",
+        contextTokens: 5_000,
+        reportedWindow: 1_000_000,
+        planMarkdown: largePlan,
+        compactedAt: "2026-03-26T12:00:30.000Z",
+      });
+      const { branchA } = fixture.workflow;
+      harness = await createHarness(makeReadModel(fixture));
+
+      await Effect.runPromise(harness.service.retryWorkflow({ workflowId: fixture.workflow.id }));
+
+      expect(turnStartsForThread(harness.dispatched, branchA.authorThreadId)).toHaveLength(0);
+      const failed = harness.getSnapshot().planningWorkflows[0]?.branchA;
+      expect(failed).toMatchObject({ status: "error", errorStage: "revision" });
+      expect(failed?.error).toContain("no longer fit in one message");
+      expect(failed?.error).not.toContain("Compact the Branch A author conversation, then retry");
+    });
+
+    it("marks only the branch whose revision delivery can't resume at startup", async () => {
+      const fixture = revisionFixture({
+        statusA: "revising",
+        statusB: "revising",
+        contextTokens: 5_000,
+      });
+      const { branchA, branchB } = fixture.workflow;
+      harness = await createHarness(makeReadModel(fixture), {
+        recheckDelivery: (threadId) =>
+          Effect.succeed(
+            threadId === branchB.authorThreadId
+              ? { ...makeProviderTurnDelivery(threadId, "ambiguous"), createdAt: NOW }
+              : null,
+          ),
+      });
+
+      await harness.start();
+
+      expect(turnStartsForThread(harness.dispatched, branchA.authorThreadId)).toHaveLength(1);
+      expect(turnStartsForThread(harness.dispatched, branchB.authorThreadId)).toHaveLength(0);
+      const workflow = harness.getSnapshot().planningWorkflows[0];
+      expect(workflow?.branchA).toMatchObject({ status: "revising", error: null });
+      expect(workflow?.branchB).toMatchObject({ status: "error", errorStage: "revision" });
+      expect(workflow?.branchB.error).toContain("delivery is 'ambiguous'");
+    });
+
+    it("does not send a new revision when the provider accepted the existing one", async () => {
+      const fixture = revisionFixture({
+        statusA: "error",
+        statusB: "revising",
+        contextTokens: 5_000,
+      });
+      const { branchA, branchB } = fixture.workflow;
+      harness = await createHarness(makeReadModel(fixture), {
+        recheckDelivery: (threadId) =>
+          Effect.succeed(makeProviderTurnDelivery(threadId, "accepted")),
+      });
+
+      await Effect.runPromise(harness.service.retryWorkflow({ workflowId: fixture.workflow.id }));
+
+      expect(harness.dispatched.some((command) => command.type === "thread.turn.start")).toBe(
+        false,
+      );
+      expect(harness.getSnapshot().planningWorkflows[0]).toMatchObject({
+        branchA: { status: "revising", planTurnId: branchA.planTurnId, reviews: branchA.reviews },
+        branchB,
+      });
+    });
+
+    it("keeps the revision retryable when the inputs still exceed the context budget", async () => {
+      const fixture = revisionFixture({
+        statusA: "error",
+        statusB: "revising",
+        contextTokens: 154_508,
+      });
+      const { branchA, branchB } = fixture.workflow;
+      harness = await createHarness(makeReadModel(fixture), {
+        recheckDelivery: (threadId) =>
+          Effect.succeed(
+            threadId === branchB.authorThreadId
+              ? makeProviderTurnDelivery(threadId, "accepted")
+              : null,
+          ),
+      });
+
+      await expect(
+        Effect.runPromise(harness.service.retryWorkflow({ workflowId: fixture.workflow.id })),
+      ).resolves.toEqual({ status: "started" });
+
+      expect(harness.dispatched.some((command) => command.type === "thread.turn.start")).toBe(
+        false,
+      );
+      const workflow = harness.getSnapshot().planningWorkflows[0];
+      expect(workflow).toMatchObject({
+        branchA: { status: "error", errorStage: "revision", reviews: branchA.reviews },
+        branchB,
+      });
+      expect(workflow?.branchA.error).toContain("only 7746 authoritative-artifact tokens");
     });
   });
 
@@ -11607,7 +14612,7 @@ describe("WorkflowService", () => {
     );
 
     expect(lastWorkflowUpsert(harness.dispatched)?.workflow.implementation?.error).toBe(
-      "Implementation revision session was not running during reconciliation.",
+      "Could not identify the previous Apply Reviews delivery. Wait for outstanding work to settle, then retry.",
     );
   });
 

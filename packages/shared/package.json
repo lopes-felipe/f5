@@ -1,9 +1,43 @@
 {
   "name": "@t3tools/shared",
-  "version": "0.0.0-alpha.1",
+  "version": "0.1.15",
   "private": true,
   "type": "module",
   "exports": {
+    "./ssh/command": "./src/ssh/command.ts",
+    "./ssh/socketPaths": "./src/ssh/socketPaths.ts",
+    "./themeCss": {
+      "types": "./src/themeCss.ts",
+      "import": "./src/themeCss.ts"
+    },
+    "./terminalReplay": {
+      "types": "./src/terminalReplay.ts",
+      "import": "./src/terminalReplay.ts"
+    },
+    "./editorLinks": {
+      "types": "./src/editorLinks.ts",
+      "import": "./src/editorLinks.ts"
+    },
+    "./changedFileKind": {
+      "types": "./src/changedFileKind.ts",
+      "import": "./src/changedFileKind.ts"
+    },
+    "./composerModelMentions": {
+      "types": "./src/composerModelMentions.ts",
+      "import": "./src/composerModelMentions.ts"
+    },
+    "./macWebAuthn": {
+      "types": "./src/macWebAuthn.ts",
+      "import": "./src/macWebAuthn.ts"
+    },
+    "./desktopBootstrapToken": {
+      "types": "./src/desktopBootstrapToken.ts",
+      "import": "./src/desktopBootstrapToken.ts"
+    },
+    "./codexMessagePresentation": {
+      "types": "./src/codexMessagePresentation.ts",
+      "import": "./src/codexMessagePresentation.ts"
+    },
     "./savedAttachmentPath": {
       "types": "./src/savedAttachmentPath.ts",
       "import": "./src/savedAttachmentPath.ts"
@@ -180,6 +214,10 @@
       "types": "./src/usageLimit.ts",
       "import": "./src/usageLimit.ts"
     },
+    "./shipPolicy": {
+      "types": "./src/shipPolicy.ts",
+      "import": "./src/shipPolicy.ts"
+    },
     "./providerOptions": {
       "types": "./src/providerOptions.ts",
       "import": "./src/providerOptions.ts"
@@ -220,9 +258,9 @@
       "types": "./src/searchRanking.ts",
       "import": "./src/searchRanking.ts"
     },
-    "./worktree": {
-      "types": "./src/worktree.ts",
-      "import": "./src/worktree.ts"
+    "./branchNaming": {
+      "types": "./src/branchNaming.ts",
+      "import": "./src/branchNaming.ts"
     },
     "./orchestrationActivityPayload": {
       "types": "./src/orchestrationActivityPayload.ts",
@@ -239,6 +277,18 @@
     "./workflowArchive": {
       "types": "./src/workflowArchive.ts",
       "import": "./src/workflowArchive.ts"
+    },
+    "./workflowProviders": {
+      "types": "./src/workflowProviders.ts",
+      "import": "./src/workflowProviders.ts"
+    },
+    "./workflowParticipants": {
+      "types": "./src/workflowParticipants.ts",
+      "import": "./src/workflowParticipants.ts"
+    },
+    "./workflowStatus": {
+      "types": "./src/workflowStatus.ts",
+      "import": "./src/workflowStatus.ts"
     },
     "./workflowThreads": {
       "types": "./src/workflowThreads.ts",
@@ -304,6 +354,8 @@
       "types": "./src/processTree.ts",
       "import": "./src/processTree.ts"
     },
+    "./processResources": "./src/processResources.ts",
+    "./windowsProcessProbe": "./src/windowsProcessProbe.ts",
     "./windowsPath": {
       "types": "./src/windowsPath.ts",
       "import": "./src/windowsPath.ts"
@@ -315,6 +367,14 @@
     "./runtimeMode": {
       "types": "./src/runtimeMode.ts",
       "import": "./src/runtimeMode.ts"
+    },
+    "./readOnlyEnforcement": {
+      "types": "./src/readOnlyEnforcement.ts",
+      "import": "./src/readOnlyEnforcement.ts"
+    },
+    "./cursorHarness": {
+      "types": "./src/cursorHarness.ts",
+      "import": "./src/cursorHarness.ts"
     },
     "./threadEnvMode": {
       "types": "./src/threadEnvMode.ts",
@@ -332,6 +392,10 @@
       "types": "./src/backendPaths.ts",
       "import": "./src/backendPaths.ts"
     },
+    "./activeHtmlGrant": {
+      "types": "./src/activeHtmlGrant.ts",
+      "import": "./src/activeHtmlGrant.ts"
+    },
     "./profileProviderAccounts": {
       "types": "./src/profileProviderAccounts.ts",
       "import": "./src/profileProviderAccounts.ts"
@@ -339,6 +403,14 @@
     "./profileIdentity": {
       "types": "./src/profileIdentity.ts",
       "import": "./src/profileIdentity.ts"
+    },
+    "./profileExecution": {
+      "types": "./src/profileExecution.ts",
+      "import": "./src/profileExecution.ts"
+    },
+    "./backendFrames": {
+      "types": "./src/backendFrames.ts",
+      "import": "./src/backendFrames.ts"
     },
     "./profilePaths": {
       "types": "./src/profilePaths.ts",
@@ -388,6 +460,14 @@
       "types": "./src/cliRelease.ts",
       "import": "./src/cliRelease.ts"
     },
+    "./vmBackendPin": {
+      "types": "./src/vmBackendPin.ts",
+      "import": "./src/vmBackendPin.ts"
+    },
+    "./appIdentity": {
+      "types": "./src/appIdentity.ts",
+      "import": "./src/appIdentity.ts"
+    },
     "./hostRuntime": {
       "types": "./src/hostRuntime.ts",
       "import": "./src/hostRuntime.ts"
@@ -432,6 +512,14 @@
       "types": "./src/mcpImport.ts",
       "import": "./src/mcpImport.ts"
     },
+    "./mcpInterpolation": {
+      "types": "./src/mcpInterpolation.ts",
+      "import": "./src/mcpInterpolation.ts"
+    },
+    "./mcpProviderSupport": {
+      "types": "./src/mcpProviderSupport.ts",
+      "import": "./src/mcpProviderSupport.ts"
+    },
     "./mcpValidation": {
       "types": "./src/mcpValidation.ts",
       "import": "./src/mcpValidation.ts"
@@ -466,6 +554,8 @@
     },
     "./mcpTools": "./src/mcpTools.ts",
     "./mcpSecrets": "./src/mcpSecrets.ts",
+    "./mcpComposer": "./src/mcpComposer.ts",
+    "./mcpCatalog": "./src/mcpCatalog.ts",
     "./cronSchedule": {
       "types": "./src/cronSchedule.ts",
       "import": "./src/cronSchedule.ts"
@@ -475,9 +565,17 @@
       "import": "./src/scheduledTasks.ts"
     },
     "./observability": "./src/observability.ts",
+    "./doNotTrack": {
+      "types": "./src/doNotTrack.ts",
+      "import": "./src/doNotTrack.ts"
+    },
     "./htmlRender": {
       "types": "./src/htmlRender.ts",
       "import": "./src/htmlRender.ts"
+    },
+    "./themePalette": {
+      "types": "./src/themePalette.ts",
+      "import": "./src/themePalette.ts"
     },
     "./themeTokens": {
       "types": "./src/themeTokens.ts",
@@ -530,7 +628,14 @@
     "./upstreamPortsPrompts": {
       "types": "./src/upstreamPortsPrompts.ts",
       "import": "./src/upstreamPortsPrompts.ts"
-    }
+    },
+    "./messageMerge": "./src/messageMerge.ts",
+    "./pendingApprovals": "./src/pendingApprovals.ts",
+    "./approvalOptions": "./src/approvalOptions.ts",
+    "./pendingQuestionAnswers": "./src/pendingQuestionAnswers.ts",
+    "./mobileNotificationActions": "./src/mobileNotificationActions.ts",
+    "./threadAttention": "./src/threadAttention.ts",
+    "./threadOrdering": "./src/threadOrdering.ts"
   },
   "scripts": {
     "typecheck": "node node_modules/typescript/bin/tsc --noEmit",
@@ -540,6 +645,7 @@
     "@t3tools/contracts": "workspace:*",
     "croner": "10.0.1",
     "cronstrue": "3.37.0",
+    "culori": "^4.0.2",
     "effect": "catalog:",
     "mdast-util-from-markdown": "2.0.3",
     "mdast-util-gfm": "3.1.0",
@@ -549,6 +655,7 @@
   "devDependencies": {
     "@effect/language-service": "catalog:",
     "@effect/vitest": "catalog:",
+    "@types/culori": "^4.0.1",
     "@types/node": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"

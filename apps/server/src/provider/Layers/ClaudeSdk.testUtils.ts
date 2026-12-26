@@ -109,8 +109,10 @@ export function respondToInitializeRequest(
         account: {
           subscriptionType: "max",
         },
-        // As the bundled 2.1.317 answers: F5's mandatory hook sets onFailure: "block".
+        // As the bundled 2.1.351 answers: F5's mandatory hook sets onFailure: "block".
         hook_on_failure_supported: true,
+        settings_applied: true,
+        mcp_servers_applied: true,
         ...responseOverrides,
       },
     },

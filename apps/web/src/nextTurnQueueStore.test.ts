@@ -14,29 +14,36 @@ function snapshot(
     items: [],
     revision,
     paused: false,
-    blockedKind: "waiting",
-    reasonCode: "active_turn",
-    reasonDetail: null,
+    holds: [],
+    wait: { reasonCode: "active_turn", detail: null, retryAt: null },
     maxItems: 20,
     quarantinedCount: 0,
     ...overrides,
   };
 }
 
-describe("nextTurnQueueStore", () => {
-  beforeEach(() => {
-    useNextTurnQueueStore.setState({ byThreadId: {}, summary: { threads: [] } });
-  });
+beforeEach(() => {
+  useNextTurnQueueStore.setState({ byThreadId: {}, summary: { threads: [] } });
+});
 
+describe("nextTurnQueueStore", () => {
   it("accepts same-revision snapshots when gate state changed", () => {
     const store = useNextTurnQueueStore.getState();
     store.applySnapshot(snapshot(4));
     store.applySnapshot(
       snapshot(4, {
         paused: true,
-        blockedKind: "error",
-        reasonCode: "delivery_ambiguous",
-        reasonDetail: "The provider outcome is unknown.",
+        holds: [
+          {
+            kind: "delivery",
+            reasonCode: "delivery_ambiguous",
+            detail: "The provider outcome is unknown.",
+            actor: "test",
+            since: "2026-01-01T00:00:00.000Z",
+            actions: [],
+          },
+        ],
+        wait: null,
       }),
     );
 
@@ -44,16 +51,20 @@ describe("nextTurnQueueStore", () => {
       expect.objectContaining({
         revision: 4,
         paused: true,
-        reasonCode: "delivery_ambiguous",
+        holds: [expect.objectContaining({ reasonCode: "delivery_ambiguous" })],
       }),
     );
   });
 
   it("rejects lower revisions and invalidates cached snapshots on reconnect", () => {
     const store = useNextTurnQueueStore.getState();
-    store.applySnapshot(snapshot(7, { reasonCode: "turn_starting" }));
-    store.applySnapshot(snapshot(6, { reasonCode: "worktree_missing" }));
-    expect(useNextTurnQueueStore.getState().byThreadId[threadId]?.snapshot?.reasonCode).toBe(
+    store.applySnapshot(
+      snapshot(7, { wait: { reasonCode: "turn_starting", detail: null, retryAt: null } }),
+    );
+    store.applySnapshot(
+      snapshot(6, { wait: { reasonCode: "worktree_setup", detail: null, retryAt: null } }),
+    );
+    expect(useNextTurnQueueStore.getState().byThreadId[threadId]?.snapshot?.wait?.reasonCode).toBe(
       "turn_starting",
     );
 
@@ -74,6 +85,7 @@ describe("scheduled usage resume indicator", () => {
           queuedCount: 1,
           dispatchingCount: 0,
           failedCount: 0,
+          holdReasons: [],
           paused: false,
           scheduledResumeAt: "2026-10-08T12:01:00.000Z",
         },
@@ -147,6 +159,7 @@ describe("scheduled usage resume indicator", () => {
             queuedCount: 1,
             dispatchingCount: 0,
             failedCount: 0,
+            holdReasons: [],
             paused: true,
             scheduledResumeAt: "2026-10-08T12:01:00.000Z",
           },
@@ -199,7 +212,7 @@ describe("scheduled usage resume indicator", () => {
     store.setEditDraft(threadId, itemId, draft);
 
     store.invalidateSnapshots();
-    store.applySnapshot(snapshot(2, { items: [item], paused: true, blockedKind: "error" }));
+    store.applySnapshot(snapshot(2, { items: [item], paused: true }));
     expect(useNextTurnQueueStore.getState().byThreadId[threadId]?.editDrafts[itemId]).toEqual(
       draft,
     );

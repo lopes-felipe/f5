@@ -12,10 +12,12 @@ import { Effect, Layer } from "effect";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import fsPromises from "node:fs/promises";
+import { homedir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { GitCommandError, GitManagerError } from "./git/Errors.ts";
+import { canonicalWorktreePath } from "./git/worktreePaths.ts";
 import { makeSqlitePersistenceLive } from "./persistence/Layers/Sqlite.ts";
 import { type GitManagerShape } from "./git/Services/GitManager.ts";
 import { withProviderThreadAccess } from "./provider/providerThreadAccess.ts";
@@ -138,6 +140,183 @@ describe("WebSocket Server", () => {
       const response = await sendRequest(ws, WS_METHODS.gitCheckout, { cwd, branch: "topic" });
       expect(response.error).toBeUndefined();
       expect(run("branch", "--show-current")).toBe("topic");
+    });
+
+    it.each([
+      { managed: true, shared: false },
+      { managed: false, shared: false },
+      { managed: false, shared: true },
+    ])(
+      "follows a worktree's branch switch with managed=$managed shared=$shared",
+      async ({ managed, shared }) => {
+        const { cwd, run } = repoWithTopic();
+        const baseDir = fs.realpathSync(makeTempDir("f5-observed-branch-"));
+        const stateDir = path.join(baseDir, "state");
+        const worktreeLocation = path.join(baseDir, "worktrees", "topic");
+        run("worktree", "add", "-q", worktreeLocation, "topic");
+        const worktree = await canonicalWorktreePath(worktreeLocation);
+        h.server = await createTestServer({
+          cwd,
+          stateDir,
+          autoBootstrapProjectFromCwd: true,
+          persistenceLayer: makeSqlitePersistenceLive(path.join(stateDir, "state.sqlite")).pipe(
+            Layer.provide(NodeServices.layer),
+          ),
+        });
+        const addr = h.server.address();
+        const [ws] = await connectAndAwaitWelcome(typeof addr === "object" && addr ? addr.port : 0);
+        connections.push(ws);
+        const before = await sendRequest(ws, ORCHESTRATION_WS_METHODS.getSnapshot);
+        const project = (before.result as OrchestrationReadModel).projects[0]!;
+        const createThread = (threadId: string, sharedFilesystemConfirmed = false) =>
+          sendRequest(ws, ORCHESTRATION_WS_METHODS.dispatchCommand, {
+            type: "thread.create",
+            commandId: "create-" + threadId,
+            threadId,
+            projectId: project.id,
+            title: "Observed branch",
+            model: "gpt-5-codex",
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: "topic",
+            worktreePath: worktree,
+            sharedFilesystemConfirmed,
+            createdAt: new Date().toISOString(),
+          });
+        const created = await createThread("observed-branch");
+        expect(created.error).toBeUndefined();
+        if (shared) expect((await createThread("sharing-branch", true)).error).toBeUndefined();
+        const db = new DatabaseSync(path.join(stateDir, "state.sqlite"));
+        try {
+          if (managed) {
+            db.prepare("INSERT INTO worktree_groups(workspace_path, plan_json) VALUES (?, ?)").run(
+              worktree,
+              JSON.stringify({
+                path: worktree,
+                projectId: project.id,
+                projectRoot: await canonicalWorktreePath(cwd),
+                threadId: "observed-branch",
+                branch: "topic",
+                root: {
+                  identity: await canonicalWorktreePath(
+                    run("rev-parse", "--path-format=absolute", "--git-common-dir"),
+                  ),
+                  baseOid: run("rev-parse", "topic"),
+                },
+                repositories: [],
+                members: [],
+              }),
+            );
+          }
+          run("-C", worktree, "switch", "-qc", "next-topic");
+          const statusPath = path.join(baseDir, "checkout-alias");
+          fs.symlinkSync(worktree, statusPath, "junction");
+          const status = await sendRequest(ws, WS_METHODS.gitStatus, {
+            cwd: statusPath,
+            includeRemote: false,
+            includePullRequest: false,
+          });
+          expect(status.result).toMatchObject({ branch: "next-topic" });
+          const threadById = (id: string) => async () => {
+            const after = await sendRequest(ws, ORCHESTRATION_WS_METHODS.getSnapshot);
+            return (after.result as OrchestrationReadModel).threads.find(
+              (thread) => thread.id === id,
+            );
+          };
+          // Every thread in the folder follows it, and none is left in an error state.
+          for (const id of shared ? ["observed-branch", "sharing-branch"] : ["observed-branch"]) {
+            await expect
+              .poll(threadById(id))
+              .toMatchObject({ branch: "next-topic", worktreePath: worktree });
+            expect((await threadById(id)())?.activities).toContainEqual(
+              expect.objectContaining({
+                kind: "workspace.branch-changed",
+                summary: "Now on next-topic (was topic)",
+              }),
+            );
+          }
+          const state = await sendRequest(ws, WS_METHODS.worktreesThreadState, {
+            threadId: "observed-branch",
+          });
+          expect(state.result).toMatchObject({
+            kind: "ready",
+            location: "worktree",
+            branch: "next-topic",
+          });
+          if (managed)
+            expect(
+              db
+                .prepare(
+                  "SELECT json_extract(plan_json, '$.branch') AS branch FROM worktree_groups WHERE workspace_path = ?",
+                )
+                .get(worktree),
+            ).toMatchObject({ branch: "next-topic" });
+        } finally {
+          db.close();
+        }
+      },
+    );
+
+    it("commits a feature branch in a nested checkout and leaves the thread at the project root", async () => {
+      const { cwd, run } = repoWithTopic();
+      const nested = path.join(cwd, "nested");
+      fs.mkdirSync(nested);
+      run("-C", nested, "init", "-q", "-b", "main");
+      run("-C", nested, "config", "user.name", "F5 Test");
+      run("-C", nested, "config", "user.email", "f5@example.test");
+      fs.writeFileSync(path.join(nested, "app.txt"), "initial\n");
+      run("-C", nested, "add", "app.txt");
+      run("-C", nested, "commit", "-qm", "init nested");
+      const before = run("-C", nested, "rev-parse", "HEAD");
+      h.server = await createTestServer({ cwd, autoBootstrapProjectFromCwd: true });
+      const address = h.server.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      const [ws, welcome] = await connectAndAwaitWelcome(port);
+      connections.push(ws);
+      const threadId = (welcome.data as { bootstrapThreadId: string }).bootstrapThreadId;
+      expect(threadId).toBeTruthy();
+      const nonMember = makeTempDir("f5-nonmember-");
+      const rejected = await sendRequest(ws, WS_METHODS.gitCheckout, {
+        threadId,
+        cwd: nonMember,
+        branch: "topic",
+      });
+      expect(rejected.error?.message).toContain("does not match this conversation's workspace");
+      fs.writeFileSync(path.join(nested, "app.txt"), "edited\n");
+      run("-C", nested, "add", "app.txt");
+
+      const empty = await sendRequest(ws, WS_METHODS.gitRunStackedAction, {
+        threadId,
+        cwd: nested,
+        action: "commit",
+        commitMessage: "Exclude all files",
+        filePaths: [],
+      });
+      expect(empty.error).toBeUndefined();
+      expect(empty.result).toMatchObject({ commit: { status: "skipped_no_changes" } });
+      expect(run("-C", nested, "rev-parse", "HEAD")).toBe(before);
+
+      const result = await sendRequest(ws, WS_METHODS.gitRunStackedAction, {
+        threadId,
+        cwd: nested,
+        action: "commit",
+        commitMessage: "Update nested app",
+        featureBranch: true,
+      });
+      expect(result.error).toBeUndefined();
+      expect(result.result).toMatchObject({
+        branch: { status: "created" },
+        commit: { status: "created" },
+      });
+      expect(run("-C", nested, "branch", "--show-current")).not.toBe("main");
+      expect(run("-C", nested, "log", "-1", "--format=%s")).toBe("Update nested app");
+      expect(run("branch", "--show-current")).toBe("main");
+      const snapshot = await sendRequest(ws, ORCHESTRATION_WS_METHODS.getSnapshot);
+      expect(
+        (snapshot.result as OrchestrationReadModel).threads.find(
+          (thread) => thread.id === threadId,
+        ),
+      ).toMatchObject({ worktreePath: null });
     });
 
     it("refuses while a terminal is open in it, naming the conversation", async () => {
@@ -493,6 +672,15 @@ describe("WebSocket Server", () => {
       ]),
       truncated: false,
     });
+    const restricted = await sendRequest(ws, WS_METHODS.projectsSearchEntries, {
+      cwd: path.parse(workspace).root,
+      query: "comp",
+      limit: 10,
+    });
+    expect(restricted.error).toEqual({
+      code: "WorkspaceSearchRestricted",
+      message: "Workspace search is unavailable at the filesystem root.",
+    });
   });
 
   it("creates a committed project from a name in the configured projects folder", async () => {
@@ -601,7 +789,11 @@ describe("WebSocket Server", () => {
     const workspace = makeTempDir("f5-ws-project-config-");
     fs.writeFileSync(
       path.join(workspace, "f5.json"),
-      JSON.stringify({ defaultThreadEnvMode: "worktree", scripts: [{ command: "ignored" }] }),
+      JSON.stringify({
+        defaultThreadEnvMode: "worktree",
+        ignoreRepositories: ["vendor"],
+        scripts: [{ command: "ignored" }],
+      }),
       "utf8",
     );
     h.server = await createTestServer({ cwd: "/test" });
@@ -629,9 +821,18 @@ describe("WebSocket Server", () => {
       projectId,
       sourceFile: "f5.json",
       defaultThreadEnvMode: "worktree",
+      ignoreRepositories: ["vendor"],
       iconPath: null,
       diagnostics: [expect.objectContaining({ field: "scripts" })],
     });
+
+    fs.mkdirSync(path.join(workspace, "packages", "app", ".git"), { recursive: true });
+    fs.mkdirSync(path.join(workspace, "vendor", "lib", ".git"), { recursive: true });
+    const repositories = await sendRequest(ws, WS_METHODS.projectsListRepositories, { projectId });
+    expect(repositories.error).toBeUndefined();
+    expect(repositories.result).toEqual([
+      { path: path.join(workspace, "packages", "app"), relativePath: "packages/app" },
+    ]);
   });
 
   it("searches project contents through registered identities", async () => {
@@ -898,6 +1099,58 @@ describe("WebSocket Server", () => {
       truncated: false,
       contentSha256: sha256Hex("# Plan\n\n- step 1\n"),
     });
+  });
+
+  it("reads and lists home-relative files while the project is elsewhere", async () => {
+    const workspace = makeTempDir("f5-home-link-project-");
+    const directory = fs.mkdtempSync(path.join(homedir(), "f5-home-link-"));
+    try {
+      fs.writeFileSync(path.join(directory, "report.md"), "# Home");
+      h.server = await createTestServer({ cwd: workspace, autoBootstrapProjectFromCwd: true });
+      const addr = h.server.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      const [ws, welcome] = await connectAndAwaitWelcome(port);
+      connections.push(ws);
+      const cwd = "~/" + path.basename(directory);
+      const read = await sendRequest(ws, WS_METHODS.projectsReadFile, {
+        cwd,
+        relativePath: "report.md",
+      });
+      expect(read.error).toBeUndefined();
+      expect(read.result).toMatchObject({
+        contents: "# Home",
+        workspaceIdentity: fs.realpathSync(directory),
+      });
+      const list = await sendRequest(ws, WS_METHODS.projectsListDirectory, {
+        cwd,
+        relativePath: "",
+        includeIgnored: true,
+      });
+      expect(list.error).toBeUndefined();
+      expect(list.result).toMatchObject({ entries: [{ path: "report.md", kind: "file" }] });
+      fs.writeFileSync(path.join(directory, "report.pdf"), "%PDF-1.4\n");
+      const assets = await sendRequest(ws, WS_METHODS.projectsIssueAssetUrl, {
+        identity: {
+          kind: "project",
+          projectId: (welcome.data as { bootstrapProjectId: string }).bootstrapProjectId,
+        },
+        files: [
+          { relativePath: cwd + "/report.pdf", grant: "file" },
+          { relativePath: cwd + "/report.md", grant: "file" },
+          { relativePath: cwd + "/report.pdf", grant: "html-document" },
+        ],
+      });
+      expect(assets.error).toBeUndefined();
+      const [pdf, text, document] = assets.result as Array<{ url: string } | null>;
+      expect(text).toBeNull();
+      expect(document).toBeNull();
+      const response = await fetch("http://127.0.0.1:" + port + pdf!.url);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toBe("application/pdf");
+      expect(await response.text()).toBe("%PDF-1.4\n");
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it("reads an external preview through a canonicalized parent without changing the project root", async () => {
@@ -1274,11 +1527,17 @@ describe("WebSocket Server", () => {
       pr: null,
     };
 
-    const status = vi.fn(() => Effect.succeed(statusResult));
+    const status = vi.fn<GitManagerShape["status"]>((_input, interim) =>
+      (interim?.({ ...statusResult, hasWorkingTreeChanges: false }) ?? Effect.void).pipe(
+        Effect.as(statusResult),
+      ),
+    );
     const runStackedAction = vi.fn(() => Effect.void as any);
     const resolvePullRequest = vi.fn(() => Effect.void as any);
     const preparePullRequestThread = vi.fn(() => Effect.void as any);
     const gitManager: GitManagerShape = {
+      invalidateStatus: () => Effect.void,
+      sourceControlIdentity: () => Effect.succeed(undefined),
       branchPullRequest: () => Effect.succeed(null),
       status,
       resolvePullRequest,
@@ -1299,6 +1558,25 @@ describe("WebSocket Server", () => {
     expect(response.error).toBeUndefined();
     expect(response.result).toEqual(statusResult);
     expect(status).toHaveBeenCalledWith({ cwd: "/test" });
+    const [other] = await connectAndAwaitWelcome(port);
+    connections.push(other);
+    const leaked: string[] = [];
+    other.on("message", (raw) => {
+      if (JSON.parse(String(raw)).channel === WS_CHANNELS.gitStatusProgress)
+        leaked.push(String(raw));
+    });
+    const progress = waitForPush(ws, WS_CHANNELS.gitStatusProgress, () => true);
+    const enriched = await sendRequest(ws, WS_METHODS.gitStatus, {
+      cwd: "/test",
+      progressId: "own-request",
+    });
+    expect((await progress).data).toMatchObject({
+      progressId: "own-request",
+      status: { hasWorkingTreeChanges: false },
+    });
+    expect(enriched.result).toEqual(statusResult);
+    await sendRequest(other, WS_METHODS.serverProbe);
+    expect(leaked).toEqual([]);
   });
 
   it("supports git pull request routing over websocket", async () => {
@@ -1319,6 +1597,8 @@ describe("WebSocket Server", () => {
     };
 
     const gitManager: GitManagerShape = {
+      invalidateStatus: () => Effect.void,
+      sourceControlIdentity: () => Effect.succeed(undefined),
       branchPullRequest: () => Effect.succeed(null),
       status: vi.fn(() => Effect.void as any),
       resolvePullRequest: vi.fn(() => Effect.succeed(resolvePullRequestResult)),
@@ -1368,6 +1648,8 @@ describe("WebSocket Server", () => {
       ),
     );
     const gitManager: GitManagerShape = {
+      invalidateStatus: () => Effect.void,
+      sourceControlIdentity: () => Effect.succeed(undefined),
       branchPullRequest: () => Effect.succeed(null),
       status: vi.fn(() => Effect.void as any),
       resolvePullRequest: vi.fn(() => Effect.void as any),

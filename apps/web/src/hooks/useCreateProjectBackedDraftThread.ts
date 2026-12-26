@@ -1,14 +1,11 @@
 import { resolveNewThreadPreferences } from "../newThreadPreferences";
 import { isScratchProject } from "@t3tools/shared/scratchProject";
-import {
-  cachedGlobalDraftSettings,
-  defaultDraftRuntimeMode,
-  rememberDraftSettings,
-} from "../lib/draftSettingsDefaults";
-import { ensureNativeApi } from "../nativeApi";
-import { type ProjectId, type ServerSettings, ThreadId } from "@t3tools/contracts";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { cachedGlobalDraftSettings, defaultDraftRuntimeMode } from "../lib/draftSettingsDefaults";
+import { type ProjectId, ThreadId } from "@t3tools/contracts";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { useCallback } from "react";
+import { flushSync } from "react-dom";
 
 import { type AppSettings, updateAppSettings, useAppSettingsSelector } from "../appSettings";
 import {
@@ -17,13 +14,13 @@ import {
   useComposerDraftStore,
 } from "../composerDraftStore";
 import { newThreadId } from "../lib/utils";
-import { useProjectThreadEnvModeResolver } from "../lib/projectConfigReactQuery";
+import { prepareProjectThreadSettings } from "../lib/projectConfigReactQuery";
 import { getModelPreferences } from "../modelPreferencesStore";
 import { useStore } from "../store";
-import { getWsConnectionState } from "../wsConnectionState";
+import { keyForDraftThread } from "../stores/drafts/draftWorkspaceKey";
 
 export interface CreateProjectBackedDraftThreadOptions {
-  /** Rechecked after async settings resolution, immediately before navigation. */
+  /** Checked immediately before navigation. */
   canNavigate?: () => boolean;
   branch?: string | null;
   worktreePath?: string | null;
@@ -34,19 +31,44 @@ export interface CreateProjectBackedDraftThreadOptions {
 interface CreateProjectBackedDraftThreadInput {
   projectId: ProjectId;
   routeThreadId: ThreadId | null;
+  queryClient: QueryClient;
   navigate: ReturnType<typeof useNavigate>;
   onboardingLiteStatus: AppSettings["onboardingLiteStatus"];
   updateSettings: (patch: Partial<AppSettings>) => void;
   options?: CreateProjectBackedDraftThreadOptions;
-  /**
-   * Whether the project was in the store when the request began. Callers that
-   * await before this function read it first; defaults to the current store.
-   */
-  projectKnownAtRequest?: boolean;
 }
 
-const projectIsKnown = (projectId: ProjectId): boolean =>
-  useStore.getState().projects.some((project) => project.id === projectId);
+const findProject = (projectId: ProjectId) =>
+  useStore.getState().projects.find((project) => project.id === projectId);
+
+const pendingDraftSettings = new Map<
+  ThreadId,
+  { readonly settled: Promise<boolean>; workspaceChosen: boolean }
+>();
+
+export function keepDraftWorkspaceChoice(threadId: ThreadId): void {
+  const pending = pendingDraftSettings.get(threadId);
+  if (pending) pending.workspaceChosen = true;
+}
+
+export function readPendingWorkspaceDefault(threadId: ThreadId): Promise<boolean> | undefined {
+  const pending = pendingDraftSettings.get(threadId);
+  return pending?.workspaceChosen === false ? pending.settled : undefined;
+}
+
+export async function waitForWorkspaceDefault(pending: Promise<boolean>): Promise<boolean> {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      pending.catch(() => false),
+      new Promise<false>((resolve) => {
+        timeout = setTimeout(() => resolve(false), 10_000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 
 export interface CreateProjectBackedDraftThreadResult {
   projectId: ProjectId;
@@ -61,10 +83,10 @@ export function seedDraftThreadFromModelPreferences(
   const project = useStore.getState().projects.find((entry) => entry.id === projectId);
   const preference = resolveNewThreadPreferences(project, serverSettings, getModelPreferences());
   const draft = useComposerDraftStore.getState();
-  if (preference.provider) draft.setProvider(threadId, preference.provider);
-  if (preference.instanceId) draft.setProviderInstance(threadId, preference.instanceId);
-  if (preference.model) draft.setModel(threadId, preference.model);
-  if (preference.options !== undefined) draft.setModelOptions(threadId, preference.options);
+  draft.setProvider(threadId, preference.provider);
+  draft.setProviderInstance(threadId, preference.instanceId);
+  draft.setModel(threadId, preference.model);
+  draft.setModelOptions(threadId, preference.options);
 }
 
 function maybeMarkOnboardingLiteCompleted(
@@ -93,40 +115,29 @@ function maybeMarkOnboardingLiteCompleted(
 export async function createProjectBackedDraftThread({
   navigate,
   onboardingLiteStatus,
-  options,
+  options: requestedOptions,
   projectId,
+  queryClient,
   routeThreadId,
   updateSettings,
-  projectKnownAtRequest = projectIsKnown(projectId),
 }: CreateProjectBackedDraftThreadInput): Promise<CreateProjectBackedDraftThreadResult | null> {
-  let resolvedSettings: ServerSettings | undefined;
-  let runtimeMode = defaultDraftRuntimeMode(projectId);
-  try {
-    // Read requests can wait for reconnection. A local draft must open immediately.
-    if (getWsConnectionState().phase === "connected") {
-      resolvedSettings = (await ensureNativeApi().server.getProjectSettings({ projectId }))
-        .settings;
-      rememberDraftSettings(resolvedSettings, projectId);
-      runtimeMode = resolvedSettings.defaultRuntimeMode;
-    }
-  } catch {
-    // Local draft creation remains available while reconnecting.
-  }
-  // Removal can land while settings load; a draft opened after that belongs
-  // to a project that no longer exists, so neither create nor navigate.
-  if (projectKnownAtRequest && !projectIsKnown(projectId)) return null;
-  // Re-read drafts after the await: concurrent clicks must reuse the first draft.
-  const {
-    getDraftThread,
-    getDraftThreadByProjectId,
-    setDraftThreadContext,
-    setProjectDraftThreadId,
-  } = useComposerDraftStore.getState();
+  const project = findProject(projectId);
+  const scratch = isScratchProject(project);
+  const options = scratch
+    ? { ...requestedOptions, branch: null, worktreePath: null, envMode: "local" as const }
+    : requestedOptions;
+  const explicitEnvMode = options?.envMode ?? (options?.worktreePath ? "worktree" : undefined);
+  const settings = prepareProjectThreadSettings(queryClient, projectId, {
+    ...(explicitEnvMode ? { requested: explicitEnvMode } : {}),
+    forceNonDefault: !scratch && options?.forceNonDefaultEnvMode === true,
+  });
+  const requestedEnvMode = settings.resolveMode();
+  const runtimeMode =
+    settings.cached?.settings.defaultRuntimeMode ?? defaultDraftRuntimeMode(projectId);
+  const { getDraftThread, getDraftThreadByProjectId, setProjectDraftThreadId } =
+    useComposerDraftStore.getState();
   const hasBranchOption = options?.branch !== undefined;
-  const hasWorktreePathOption = options?.worktreePath !== undefined;
-  const hasEnvModeOption = options?.envMode !== undefined;
   const requestedWorktreePath = options?.worktreePath ?? null;
-  const requestedEnvMode = options?.envMode ?? (requestedWorktreePath ? "worktree" : "local");
   const storedDraftThread = getDraftThreadByProjectId(projectId, {
     envMode: requestedEnvMode,
     worktreePath: requestedWorktreePath,
@@ -141,73 +152,85 @@ export async function createProjectBackedDraftThread({
     latestActiveDraftThread.envMode === requestedEnvMode &&
     latestActiveDraftThread.worktreePath === requestedWorktreePath;
 
-  if (storedDraftThread) {
-    if (hasBranchOption || hasWorktreePathOption || hasEnvModeOption) {
-      setDraftThreadContext(storedDraftThread.threadId, {
-        ...(hasBranchOption ? { branch: options?.branch ?? null } : {}),
-        ...(hasWorktreePathOption ? { worktreePath: options?.worktreePath ?? null } : {}),
-        ...(hasEnvModeOption ? { envMode: options?.envMode } : {}),
-      });
-    }
-    setProjectDraftThreadId(projectId, storedDraftThread.threadId, {
-      envMode: requestedEnvMode,
-      worktreePath: requestedWorktreePath,
-    });
-    maybeMarkOnboardingLiteCompleted(
-      projectId,
-      storedDraftThread.threadId,
-      onboardingLiteStatus,
-      updateSettings,
-    );
-    if (routeThreadId !== storedDraftThread.threadId && options?.canNavigate?.() !== false) {
-      await navigate({
-        to: "/$threadId",
-        params: { threadId: storedDraftThread.threadId },
-      });
-    }
-    return {
-      projectId,
-      threadId: storedDraftThread.threadId,
-    };
-  }
-
-  if (latestActiveDraftThreadMatchesRequest && routeThreadId) {
-    if (hasBranchOption || hasWorktreePathOption || hasEnvModeOption) {
-      setDraftThreadContext(routeThreadId, {
-        ...(hasBranchOption ? { branch: options?.branch ?? null } : {}),
-        ...(hasWorktreePathOption ? { worktreePath: options?.worktreePath ?? null } : {}),
-        ...(hasEnvModeOption ? { envMode: options?.envMode } : {}),
-      });
-    }
-    setProjectDraftThreadId(projectId, routeThreadId, {
-      envMode: requestedEnvMode,
-      worktreePath: requestedWorktreePath,
-    });
-    maybeMarkOnboardingLiteCompleted(
-      projectId,
-      routeThreadId,
-      onboardingLiteStatus,
-      updateSettings,
-    );
-    return {
-      projectId,
-      threadId: routeThreadId,
-    };
-  }
-
-  const threadId = newThreadId();
-  const createdAt = new Date().toISOString();
+  const existingId =
+    storedDraftThread?.threadId ?? (latestActiveDraftThreadMatchesRequest ? routeThreadId : null);
+  const threadId = existingId ?? newThreadId();
+  const explicitWorkspace = explicitEnvMode !== undefined;
+  if (explicitWorkspace) keepDraftWorkspaceChoice(threadId);
   setProjectDraftThreadId(projectId, threadId, {
-    createdAt,
-    branch: options?.branch ?? null,
-    worktreePath: options?.worktreePath ?? null,
+    ...(hasBranchOption ? { branch: options?.branch ?? null } : {}),
+    worktreePath: requestedWorktreePath,
     envMode: requestedEnvMode,
-    runtimeMode,
+    ...(existingId === null ? { runtimeMode } : {}),
   });
-  seedDraftThreadFromModelPreferences(threadId, projectId, resolvedSettings);
+  if (existingId === null) {
+    seedDraftThreadFromModelPreferences(threadId, projectId, settings.cached?.settings);
+  }
+
+  const store = useComposerDraftStore.getState();
+  const initialDraft = store.getDraftThread(threadId);
+  const initialComposer = store.draftsByThreadId[threadId];
+  if (!pendingDraftSettings.has(threadId) && existingId === null) {
+    const read = settings.readSettings();
+    if (read) {
+      const settled: Promise<boolean> = read
+        .then((result) => {
+          if (!result) return settings.cached !== undefined;
+          if (result === settings.cached) return true;
+          const latest = useComposerDraftStore.getState();
+          const draft = latest.getDraftThread(threadId);
+          if (
+            !draft ||
+            !initialDraft ||
+            draft.promoting ||
+            draft.projectId !== projectId ||
+            draft.createdAt !== initialDraft.createdAt ||
+            (project && findProject(projectId)?.cwd !== project.cwd)
+          )
+            return false;
+          const envMode = settings.resolveMode(result);
+          const wantsWorkspaceDefault =
+            readPendingWorkspaceDefault(threadId) === settled &&
+            draft.envMode === requestedEnvMode &&
+            draft.worktreePath === requestedWorktreePath &&
+            envMode !== draft.envMode;
+          const targetDraftId =
+            latest.projectDraftThreadIdByProjectId[keyForDraftThread({ ...draft, envMode })];
+          const workspaceOccupied =
+            wantsWorkspaceDefault && targetDraftId !== undefined && targetDraftId !== threadId;
+          const applyWorkspace = wantsWorkspaceDefault && !workspaceOccupied;
+          const composer = latest.draftsByThreadId[threadId];
+          const applyRuntime =
+            draft.runtimeMode === runtimeMode &&
+            composer?.runtimeMode === initialComposer?.runtimeMode;
+          const applyModel =
+            composer?.model === initialComposer?.model &&
+            composer?.provider === initialComposer?.provider &&
+            composer?.providerInstanceId === initialComposer?.providerInstanceId &&
+            composer?.modelOptions === initialComposer?.modelOptions;
+          if (!applyWorkspace && !applyRuntime && !applyModel) return !workspaceOccupied;
+          // Commit the new workspace before an early send resumes with the latest composer.
+          flushSync(() => {
+            latest.setDraftThreadContext(threadId, {
+              preserveExistingWorkspaceDraft: true,
+              ...(applyWorkspace ? { envMode } : {}),
+              ...(applyRuntime ? { runtimeMode: result.settings.defaultRuntimeMode } : {}),
+            });
+            if (applyModel)
+              seedDraftThreadFromModelPreferences(threadId, projectId, result.settings);
+          });
+          return !workspaceOccupied;
+        })
+        .finally(() => {
+          if (pendingDraftSettings.get(threadId)?.settled === settled)
+            pendingDraftSettings.delete(threadId);
+        });
+      pendingDraftSettings.set(threadId, { settled, workspaceChosen: explicitWorkspace });
+    }
+  }
   maybeMarkOnboardingLiteCompleted(projectId, threadId, onboardingLiteStatus, updateSettings);
 
-  if (options?.canNavigate?.() !== false) {
+  if (routeThreadId !== threadId && options?.canNavigate?.() !== false) {
     await navigate({
       to: "/$threadId",
       params: { threadId },
@@ -223,47 +246,23 @@ export async function createProjectBackedDraftThread({
 export function useCreateProjectBackedDraftThread() {
   const navigate = useNavigate();
   const onboardingLiteStatus = useAppSettingsSelector((settings) => settings.onboardingLiteStatus);
-  const resolveProjectThreadEnvMode = useProjectThreadEnvModeResolver();
+  const queryClient = useQueryClient();
   const routeThreadId = useParams({
     strict: false,
     select: (params) => (params.threadId ? ThreadId.makeUnsafe(params.threadId) : null),
   });
 
   return useCallback(
-    async (projectId: ProjectId, options?: CreateProjectBackedDraftThreadOptions) => {
-      const { forceNonDefaultEnvMode = false, ...draftOptions } = options ?? {};
-      const projectKnownAtRequest = projectIsKnown(projectId);
-      // A thread without a project gets its own folder from the server: no branch, no worktree.
-      if (isScratchProject(useStore.getState().projects.find((entry) => entry.id === projectId)))
-        return createProjectBackedDraftThread({
-          navigate,
-          onboardingLiteStatus,
-          projectId,
-          routeThreadId,
-          updateSettings: updateAppSettings,
-          options: {
-            ...draftOptions,
-            branch: null,
-            worktreePath: null,
-            envMode: "local",
-          },
-        });
-      const requested =
-        draftOptions.envMode ?? (draftOptions.worktreePath ? "worktree" : undefined);
-      const envMode = await resolveProjectThreadEnvMode(projectId, {
-        ...(requested ? { requested } : {}),
-        forceNonDefault: forceNonDefaultEnvMode,
-      });
-      return createProjectBackedDraftThread({
+    (projectId: ProjectId, options?: CreateProjectBackedDraftThreadOptions) =>
+      createProjectBackedDraftThread({
         navigate,
         onboardingLiteStatus,
         projectId,
+        queryClient,
         routeThreadId,
         updateSettings: updateAppSettings,
-        options: { ...draftOptions, envMode },
-        projectKnownAtRequest,
-      });
-    },
-    [navigate, onboardingLiteStatus, resolveProjectThreadEnvMode, routeThreadId],
+        ...(options ? { options } : {}),
+      }),
+    [navigate, onboardingLiteStatus, queryClient, routeThreadId],
   );
 }

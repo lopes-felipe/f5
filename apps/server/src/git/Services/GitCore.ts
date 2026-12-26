@@ -64,6 +64,8 @@ export interface CheckoutInspection extends CheckoutIdentity {
 
 /** Internal compatibility input; force is never honored for an existing checkout. */
 export interface InternalRemoveWorktreeInput {
+  /** Already approved by the project owner and supplied only by explicit removal. */
+  readonly layoutRemove?: string;
   readonly cwd: string;
   readonly path: string;
   readonly force?: boolean;
@@ -163,6 +165,7 @@ export interface GitSetBranchUpstreamInput {
 
 export interface GitRemote {
   readonly name: string;
+  /** Redacted fetch URL for repository identification and display. Use the remote name for Git I/O. */
   readonly url: string | null;
 }
 
@@ -187,6 +190,67 @@ export interface GitWorktreeProgress {
  * GitCoreShape - Service API for low-level Git repository interactions.
  */
 export interface GitCoreShape extends MoveSnapshotOperations {
+  readonly listProjectRepositoryRoots?: (
+    projectId: string,
+  ) => Effect.Effect<ReadonlyArray<string>, GitCommandError>;
+  readonly setProjectRepositoryRoot?: (input: {
+    projectId: string;
+    projectRoot: string;
+    path: string;
+    tracked: boolean;
+  }) => Effect.Effect<void, GitCommandError>;
+  readonly readWorktreeGroup?: (
+    path: string,
+  ) => Effect.Effect<
+    import("../../persistence/Services/WorktreePreparations.ts").WorktreeGroupPlan | null,
+    GitCommandError
+  >;
+  readonly prepareWorktreeGroup?: (input: {
+    layoutCreate?: string;
+    retryLayout?: boolean;
+    rooted?: boolean;
+    projectId: string;
+    threadId: string;
+    projectRoot: string;
+    path: string;
+    branch: string;
+    baseBranch: string;
+    repositories: ReadonlyArray<string>;
+    selected: ReadonlyArray<string>;
+  }) => Effect.Effect<void, GitCommandError>;
+  readonly inspectWorktreeGroup?: (input: {
+    projectRoot: string;
+    path: string;
+    branch: string | null;
+    threadId?: string;
+    /**
+     * Judge an existing root checkout by where it is and which repository it
+     * belongs to, not by the branch HEAD is on. For readiness only: a caller
+     * that confirms the checkout is on `branch` must leave this unset.
+     */
+    anyHead?: boolean;
+  }) => Effect.Effect<{ ready: boolean; recoverable: boolean } | null, GitCommandError>;
+  /**
+   * Inspect an observed checkout before preparing the metadata transaction's writes.
+   *
+   * A worktree group with a root follows its root: members that are on the
+   * branch move with it, the others keep their own record. A group made of
+   * members alone moves once all of them are on the branch; until then this
+   * resolves to `null`, which means there is nothing to record.
+   */
+  readonly prepareObservedWorktreeBranch?: (input: {
+    projectRoot: string;
+    path: string;
+    threadId: string;
+    previousBranch: string | null;
+    branch: string;
+  }) => Effect.Effect<
+    {
+      verifyBranch: Effect.Effect<void, GitCommandError>;
+      commit: Effect.Effect<void, GitCommandError>;
+    } | null,
+    GitCommandError
+  >;
   /** Await refreshes admitted for an owned checkout before releasing its files. */
   readonly drainUpstreamRefreshes?: (cwd: string) => Effect.Effect<void>;
 
@@ -202,12 +266,20 @@ export interface GitCoreShape extends MoveSnapshotOperations {
   readonly inspectCheckoutIdentity: (
     path: string,
   ) => Effect.Effect<CheckoutIdentity, GitCommandError>;
+  /** Confirm a branch rename from the linked checkout's own HEAD reflog. */
+  readonly wasWorktreeBranchRenamed?: (input: {
+    cwd: string;
+    previousBranch: string;
+    branch: string;
+  }) => Effect.Effect<boolean, GitCommandError>;
   readonly inspectCheckout: (
     path: string,
     options?: {
       aheadOf?: string;
       statusTimeoutMs?: number;
       recoveryFingerprint?: boolean;
+      /** Refuse removal if tracked files have changes hidden by index flags. */
+      verifyHiddenTrackedChanges?: boolean;
       /** Fingerprint the changes and list untracked files individually, for exact discard. */
       changesFingerprint?: boolean;
     },
@@ -289,6 +361,15 @@ export interface GitCoreShape extends MoveSnapshotOperations {
   ) => Effect.Effect<GitPushResult, GitCommandError>;
 
   /**
+   * Where `pushCurrentBranch` would push the checked-out branch: the remote and the branch
+   * name on it. Null with no remote, or when a plain `git push` lets Git pick.
+   */
+  readonly resolvePushTarget: (
+    cwd: string,
+    current: { readonly branch: string; readonly hasUpstream: boolean },
+  ) => Effect.Effect<{ remoteName: string; branchName: string } | null, GitCommandError>;
+
+  /**
    * Collect commit/diff context between base branch and current HEAD.
    */
   readonly readRangeContext: (
@@ -361,6 +442,12 @@ export interface GitCoreShape extends MoveSnapshotOperations {
       };
       /** Live checkout and submodule progress, for the worktree setup card. */
       progress?: GitWorktreeProgress;
+      /**
+       * Create `newBranch` under the next free `-1`, `-2`… name, chosen under the
+       * repository lock so concurrent requests for the same placeholder cannot
+       * collide. The result reports the name used.
+       */
+      resolveAvailableNewBranch?: boolean;
     },
   ) => Effect.Effect<GitCreateWorktreeResult, GitCommandError>;
 

@@ -158,7 +158,7 @@ A saved snapshot of a thread workspace at a particular turn. In practice it is a
 
 #### Checkpoint ref
 
-The durable identifier for a filesystem checkpoint, stored as a Git ref. It is typed in [the contracts][1], constructed in [Utils.ts][22], and used by [CheckpointStore.ts][19].
+The durable identifier for a filesystem checkpoint, stored as a Git ref. It is typed in [the contracts][1], constructed in [Utils.ts][22], and used by [CheckpointStore.ts][19]. Purge removes a thread's refs. Once a day per repository, storage cleanup also removes the refs of deleted threads, even with cleanup off (`checkpointRefGc.ts`). With cleanup on, threads archived more than 30 days ago keep only their newest turn ref per repository, so a resumed thread still finds its baseline. It keeps refs of threads the profile does not know, because another profile can share the repository.
 
 #### Checkpoint baseline
 
@@ -216,7 +216,7 @@ The single rolling pull request through which F5 publishes recorded decisions an
 - [workspace-layout.md][2]
 - [upstream-ports.md][30]
 
-[1]: ../packages/contracts/src/orchestration.ts
+[1]: ../packages/contracts/src/orchestration/readModel.ts
 [2]: ./workspace-layout.md
 [3]: ../apps/server/src/git/Layers/GitCore.ts
 [4]: ../apps/server/src/orchestration/projector.ts

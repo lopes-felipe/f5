@@ -40,6 +40,7 @@ import {
   syncStartupSnapshot,
   syncThreadDetails,
   syncThreadTailDetails,
+  updateEnvironment,
   prependOlderThreadHistoryPage,
   useStore,
   type AppState,
@@ -135,6 +136,33 @@ function makeState(thread: Thread): AppState {
     changedFilesExpandedByThreadId: {},
   };
 }
+
+it("keeps local rows and cursors when reconciling an environment with the same path", () => {
+  const localThread = makeThread();
+  const local = { ...makeState(localThread), lastAppliedSequence: 11 };
+  const environmentId = "a".repeat(32);
+  const projectId = ProjectId.makeUnsafe("remote-project");
+  const thread = makeThread({ id: ThreadId.makeUnsafe("remote-thread"), projectId });
+  const remote = updateEnvironment(local, environmentId, (scoped) => ({
+    ...scoped,
+    projects: [{ ...local.projects[0]!, id: projectId }],
+    threads: [thread],
+    lastAppliedSequence: 8,
+  }));
+  expect(remote.projects.map((project) => [project.cwd, project.environmentId])).toEqual([
+    ["/tmp/project", undefined],
+    ["/tmp/project", environmentId],
+  ]);
+  expect(remote.threads).toEqual([localThread, { ...thread, environmentId }]);
+  expect(remote.lastAppliedSequence).toBe(11);
+  expect(remote.environmentSequences).toEqual({ [environmentId]: 8 });
+  const refreshed = updateEnvironment(remote, "local", (scoped) => ({
+    ...scoped,
+    lastAppliedSequence: 12,
+  }));
+  expect(refreshed.threads).toEqual(remote.threads);
+  expect(refreshed.environmentSequences).toEqual({ [environmentId]: 8 });
+});
 
 function makeReadModelThread(overrides: Partial<OrchestrationReadModel["threads"][number]>) {
   return {
@@ -361,6 +389,15 @@ describe("unlisted thread detail hydration", () => {
       makeThreadDetails({ thread: makeReadModelThread({ title: "Earlier title" }) }),
     );
     expect(next.threads[0]?.title).toBe("Newer shell title");
+  });
+
+  it("leaves a newly listed thread unloaded when a pre-creation read finishes", () => {
+    const state = makeState(makeThread({ detailsLoaded: false }));
+    const missing = makeThreadDetails({ thread: null, detailSequence: 0 });
+    expect(syncThreadTailDetails(state, threadId, missing)).toBe(state);
+    expect(
+      syncThreadTailDetails(state, threadId, makeThreadDetails({})).threads[0]?.detailsLoaded,
+    ).toBe(true);
   });
 });
 

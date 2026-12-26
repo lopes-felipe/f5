@@ -1,0 +1,2 @@
+- Give each active HTML preview its own origin and restrict it to the HTML file unless the user includes its containing folder. Attachments always use single-file access.
+- Bind active preview launches and revocation to the issuing desktop backend and close the preview when switching profiles.

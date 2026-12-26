@@ -175,7 +175,7 @@ describe("provider limits", () => {
     // The CLIProxy account ID identifies the account; rotating the hub key does not.
     const hub = (key: string, account: string) =>
       providerLimitsIdentity({
-        provider: "antigravity",
+        provider: "grok",
         environment: {
           F5_CLIPROXY_HUB_URL: "https://hub",
           F5_CLIPROXY_ACCOUNT_ID: account,
@@ -236,99 +236,46 @@ describe("provider limits", () => {
   });
 });
 
-it("reads only the configured hub account and never sends its management key to the provider", async () => {
-  const { Effect } = await import("effect");
-  const Semaphore = await import("effect/Semaphore");
-  const { ProviderInstanceId } = await import("@t3tools/contracts");
-  const { makeProviderLimits } = await import("./providerLimits.ts");
-  const { vi } = await import("vitest");
-  const fetchMock = vi
-    .fn()
-    .mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          files: [
-            {
-              id: "different",
-              provider: "antigravity",
-              auth_index: "wrong",
-              email: "same@example.com",
-            },
-            {
-              id: "chosen",
-              provider: "antigravity",
-              auth_index: "right",
-              email: "same@example.com",
-            },
-          ],
-        }),
-      ),
-    )
-    .mockImplementation(
-      async () =>
-        new Response(
-          JSON.stringify({
-            status_code: 200,
-            body: JSON.stringify({
-              id: "verified-google-account",
-              buckets: [
-                {
-                  bucketId: "gemini-5h",
-                  window: "5h",
-                  remainingFraction: 0.75,
-                  resetTime: "2026-10-02T19:00:00Z",
-                },
-              ],
-            }),
-          }),
-        ),
-    );
+it.each([
+  { name: "Google sign-in", environment: {}, billedPerToken: false },
+  {
+    name: "CLIProxyAPI hub",
+    environment: {
+      F5_CLIPROXY_HUB_URL: "https://hub.example",
+      F5_CLIPROXY_ACCOUNT_ID: "legacy",
+      F5_CLIPROXY_API_KEY: "test-key",
+    },
+    billedPerToken: false,
+  },
+  {
+    name: "legacy quota URL",
+    environment: {
+      F5_CLIPROXY_USAGE_URL: "https://hub.example/usage",
+      F5_CLIPROXY_API_KEY: "test-key",
+    },
+    billedPerToken: false,
+  },
+])("never requests Antigravity quotas with $name", async ({ environment }) => {
+  // Antigravity limits come only from the CLI's own `/usage` (antigravityCliUsage.ts).
+  const fetchMock = vi.fn();
   vi.stubGlobal("fetch", fetchMock);
   try {
-    const snapshot = await Effect.runPromise(
+    const after = await Effect.runPromise(
       Effect.gen(function* () {
         const capability = yield* makeProviderLimits({
           provider: "antigravity",
           instanceId: ProviderInstanceId.make("antigravity-test"),
-          displayName: "Account",
+          displayName: "Antigravity",
           enabled: true,
-          environment: {
-            F5_CLIPROXY_HUB_URL: "https://hub.example",
-            F5_CLIPROXY_API_KEY: "secret-test-key",
-            F5_CLIPROXY_ACCOUNT_ID: "chosen",
-          },
+          environment,
         });
-        const permits = yield* Semaphore.make(1);
-        yield* capability.refresh("force", permits);
-        for (let index = 0; index < 20; index++) {
-          const value = yield* capability.getSnapshot;
-          if (value.refreshState === "idle") return value;
-          yield* Effect.sleep("10 millis");
-        }
-        return yield* capability.getSnapshot;
+        const { snapshot } = yield* capability.refreshAccount!(yield* Semaphore.make(1), "force");
+        return snapshot;
       }).pipe(Effect.scoped),
     );
-    expect(snapshot.sections[0]?.outcome).toBe("available");
-    const section = snapshot.sections[0];
-    if (section?.kind === "provider-limits")
-      expect(section.snapshot?.data.windows[0]?.usedPercent).toBe(25);
-    expect(fetchMock.mock.calls.map((call) => new URL(call[0]).hostname)).toEqual([
-      "hub.example",
-      "hub.example",
-      "hub.example",
-      "hub.example",
-    ]);
-    const requests = fetchMock.mock.calls.slice(1).map((call) => {
-      const sent = JSON.parse(call[1].body);
-      expect(sent.auth_index).toBe("right");
-      expect(sent.header.Authorization).toBe("Bearer $TOKEN$");
-      expect(call[1].redirect).toBe("error");
-      return new URL(sent.url).hostname;
-    });
-    expect(requests).toEqual([
-      "www.googleapis.com",
-      "daily-cloudcode-pa.googleapis.com",
-      "cloudcode-pa.googleapis.com",
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(after.sections).toMatchObject([
+      { outcome: "unsupported", errorCode: "unsupported", snapshot: null },
     ]);
   } finally {
     vi.unstubAllGlobals();

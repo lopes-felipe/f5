@@ -971,6 +971,7 @@ export function createPrHubDiscovery(
 
   return {
     fetchGraphql,
+    hydrate,
     fetchReconciledPullRequestStates,
     fetchReconciledPullRequestStatesByNumber,
   };

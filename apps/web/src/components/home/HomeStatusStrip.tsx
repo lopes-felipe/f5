@@ -6,9 +6,12 @@ import { lazy, Suspense } from "react";
 
 import { useAppSettingsSelector } from "../../appSettings";
 import { useDiskSpaceStatus } from "../../hooks/useDiskSpaceStatus";
+import { useSettings } from "../../hooks/useSettings";
 import { useUpstreamNav } from "../../hooks/useSurfaceCounts";
 import { useNowMinute } from "../../lib/nowTicker";
 import { scheduledTasksQueryOptions } from "../../lib/scheduledTasksQuery";
+import { serverResourceSummaryQueryOptions, useDocumentVisible } from "../../lib/serverReactQuery";
+import { useServerCapability } from "../../protocolState";
 import { readNativeApi } from "../../nativeApi";
 import { formatShortTimestamp } from "../../timestampFormat";
 import { fullestLowDiskVolume } from "../chat/LowDiskSpaceBanner";
@@ -53,6 +56,27 @@ export function HomeStatusStrip(props: {
   });
   const nextRunAt = nextScheduledRunAt(scheduled.data?.tasks, now);
   const lowVolume = diskSpace && diskSpace.level !== "ok" ? fullestLowDiskVolume(diskSpace) : null;
+  const resourceCapability = useServerCapability("resource-usage");
+  const backgroundResources = useSettings(
+    (settings) => settings.resourceHistoryLogging || settings.agentMemoryStopGiB !== null,
+  );
+  const visible = useDocumentVisible();
+  const { data: resources } = useQuery(
+    serverResourceSummaryQueryOptions(resourceCapability && backgroundResources && visible),
+  );
+  const highResources =
+    resourceCapability && backgroundResources && resources?.pressure.level === "high"
+      ? resources
+      : null;
+  const resourceValue =
+    (highResources?.available || highResources?.stale) &&
+    highResources.pressure.reasons.includes("memory") &&
+    highResources.totals.residentBytes !== null
+      ? formatByteSize(highResources.totals.residentBytes) + " resident"
+      : highResources?.pressure.reasons.includes("eventLoop") &&
+          highResources.eventLoopP99Ms !== null
+        ? "event loop " + Math.round(highResources.eventLoopP99Ms) + " ms"
+        : null;
 
   return (
     <div
@@ -66,6 +90,7 @@ export function HomeStatusStrip(props: {
           testId="home-strip-prs"
           tone="warning"
           title={`${prsNeedingYou.toLocaleString()} pull requests need you`}
+          preloadPath="/pull-requests"
           onClick={() => void navigate({ to: "/pull-requests" })}
         >
           <HomeStripValue>{formatCompactCount(prsNeedingYou)}</HomeStripValue>{" "}
@@ -76,6 +101,7 @@ export function HomeStatusStrip(props: {
         <HomeStripChip
           testId="home-strip-upstream"
           title={`${upstream.inbox.toLocaleString()} upstream topics to review`}
+          preloadPath="/upstream"
           onClick={() => void navigate({ to: "/upstream" })}
         >
           <HomeStripValue>{formatCompactCount(upstream.inbox)}</HomeStripValue> upstream to review
@@ -84,6 +110,7 @@ export function HomeStatusStrip(props: {
       {nextRunAt ? (
         <HomeStripChip
           testId="home-strip-scheduled"
+          preloadPath="/scheduled"
           onClick={() => void navigate({ to: "/scheduled" })}
         >
           Next scheduled{" "}
@@ -93,10 +120,26 @@ export function HomeStatusStrip(props: {
       <Suspense fallback={null}>
         <HomeLimitChip onOpen={() => void navigate({ to: "/usage" })} />
       </Suspense>
+      {resourceValue ? (
+        <HomeStripChip
+          testId="home-strip-resources"
+          tone="warning"
+          preloadPath="/system"
+          onClick={() =>
+            void navigate({
+              to: "/system",
+              search: { tab: "performance" },
+            })
+          }
+        >
+          High resource use <HomeStripValue>{resourceValue}</HomeStripValue>
+        </HomeStripChip>
+      ) : null}
       {diskSpace && lowVolume ? (
         <HomeStripChip
           testId="home-strip-disk"
           tone={diskSpace.level === "critical" ? "error" : "warning"}
+          preloadPath="/system"
           title={
             diskSpace.level === "critical"
               ? "Disk almost full: new turns are held. Open Storage to free up space."
@@ -104,8 +147,8 @@ export function HomeStatusStrip(props: {
           }
           onClick={() =>
             void navigate({
-              to: "/settings",
-              search: { category: "storage", item: "storage.overview" },
+              to: "/system",
+              search: { tab: "storage" },
             })
           }
         >

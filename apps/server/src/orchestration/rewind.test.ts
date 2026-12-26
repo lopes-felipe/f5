@@ -3,12 +3,14 @@ import os from "node:os";
 import path from "node:path";
 import { CommandId, MessageId, ProjectId, ThreadId, TurnId } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
+import { layer as nodeFileSystem } from "@effect/platform-node/NodeFileSystem";
 import { Effect, Fiber, Layer } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
 import { ProjectionTurnRepository } from "../persistence/Services/ProjectionTurns.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { CheckpointStore } from "../checkpointing/Services/CheckpointStore.ts";
+import { checkpointRefForThreadTurn } from "../checkpointing/Utils.ts";
 import { OrchestrationEngineService } from "./Services/OrchestrationEngine.ts";
 import { makeConversationRewind } from "./rewind.ts";
 
@@ -38,8 +40,11 @@ const harness = (
     nativeClaude?: boolean;
     nativeCanRewind?: boolean;
     nativeSkippedLinks?: number;
+    failedBackups?: number;
     nativeWorkspace?: string;
     isGit?: boolean;
+    gitCheckpointPath?: string;
+    firstCheckpointNumber?: number;
     sibling?: "live" | "deleted";
     usePersistedTurns?: boolean;
   } = {},
@@ -53,7 +58,7 @@ const harness = (
     const operationId = CommandId.makeUnsafe(`rewind:${name}`);
     yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES (${projectId}, 'No Git', '/tmp/no-git-phase8', '[]', ${at}, ${at})`;
     yield* sql`INSERT INTO projection_threads(thread_id,project_id,title,model,created_at,last_interaction_at,updated_at) VALUES (${threadId}, ${projectId}, 'No Git', 'gpt-5-codex', ${at}, ${at}, ${at})`;
-    yield* sql`INSERT INTO next_turn_queue_state(thread_id,paused,revision,updated_at) VALUES (${threadId},1,0,${at})`;
+    yield* sql`INSERT INTO next_turn_queue_state(thread_id,revision,updated_at) VALUES (${threadId},0,${at})`;
     const request = {
       type: "thread.conversation.revert" as const,
       commandId: operationId,
@@ -69,6 +74,10 @@ const harness = (
     const beforeTurnIds: Array<string | undefined> = [];
     const deletedRefs: string[] = [];
     const activityCommandIds: string[] = [];
+    const summaries: string[] = [];
+    const activityPayloads: unknown[] = [];
+    const restoredPaths: string[] = [];
+    const restoredRefs: string[] = [];
     const queueReasonsAtFailure: Array<string | null> = [];
     let rollbackCalls = 0;
     let identity = "provider-session";
@@ -106,7 +115,7 @@ const harness = (
         id: ThreadId.makeUnsafe(`${name}:sibling`),
         deletedAt: options.sibling === "deleted" ? at : null,
       });
-    const rewind = yield* makeConversationRewind.pipe(
+    const rewind = yield* makeConversationRewind().pipe(
       Effect.provideService(ProviderService, {
         getSessionCapabilities: () =>
           Effect.succeed(
@@ -132,6 +141,7 @@ const harness = (
                   const result = {
                     canRewind: options.nativeCanRewind !== false,
                     skippedLinks: options.nativeSkippedLinks ?? 0,
+                    skippedForFailedBackup: options.failedBackups,
                   };
                   if (!result.canRewind)
                     return { state: "failed", error: "Backups unavailable", result };
@@ -210,7 +220,8 @@ const harness = (
       } as never),
       Effect.provideService(CheckpointStore, {
         isGitRepository: () => Effect.succeed(options.isGit === true),
-        hasCheckpointRef: () => Effect.succeed(false),
+        hasCheckpointRef: ({ cwd }: { cwd: string }) =>
+          Effect.succeed(cwd === options.gitCheckpointPath),
         captureCheckpoint: () =>
           worktreePath
             ? Effect.suspend(() => {
@@ -230,10 +241,12 @@ const harness = (
                   : Effect.void;
               })
             : Effect.die("conversation-only must not access Git"),
-        restoreCheckpoint: () =>
+        restoreCheckpoint: ({ cwd, checkpointRef }: { cwd: string; checkpointRef: string }) =>
           worktreePath
             ? Effect.sync(() => {
                 fileActions.push("restore");
+                restoredPaths.push(cwd);
+                restoredRefs.push(checkpointRef);
                 return true;
               })
             : Effect.die("conversation-only must not restore files"),
@@ -253,6 +266,10 @@ const harness = (
                     turnId: "first",
                     pendingMessageId: options.zeroTurnClaude ? messageId : "earlier",
                     requestedAt: at,
+                    checkpointRef: checkpointRefForThreadTurn(
+                      threadId,
+                      options.firstCheckpointNumber ?? 1,
+                    ),
                   },
                   {
                     turnId: "second",
@@ -264,13 +281,19 @@ const harness = (
       ),
       Effect.provideService(OrchestrationEngineService, {
         getReadModel: () => Effect.succeed(model),
-        dispatch: (command: { type: string; commandId: string }) =>
+        dispatch: (command: {
+          type: string;
+          commandId: string;
+          activity?: { payload: unknown; summary?: string };
+        }) =>
           Effect.gen(function* () {
             if (command.type === "thread.activity.append") {
               activityCommandIds.push(command.commandId);
+              if (command.activity?.summary) summaries.push(command.activity.summary);
+              activityPayloads.push(command.activity?.payload);
               const rows = yield* sql<{
                 reason: string | null;
-              }>`SELECT pause_reason_code AS reason FROM next_turn_queue_state WHERE thread_id = ${threadId}`;
+              }>`SELECT reason_code AS reason FROM next_turn_queue_holds WHERE thread_id = ${threadId}`;
               queueReasonsAtFailure.push(rows[0]?.reason ?? null);
             }
             if (command.type !== "thread.revert.complete") return { sequence: 4 };
@@ -293,6 +316,10 @@ const harness = (
       fileActions,
       beforeTurnIds,
       activityCommandIds,
+      activityPayloads,
+      summaries,
+      restoredPaths,
+      restoredRefs,
       queueReasonsAtFailure,
       deletedRefs,
       rollbackCalls: () => rollbackCalls,
@@ -306,14 +333,14 @@ layer("conversation rewind recovery", (it) => {
     Effect.gen(function* () {
       const h = yield* harness("rewind-preflight-pause", null, null, { usePersistedTurns: true });
       const sql = yield* SqlClient.SqlClient;
-      const prior = { paused: 1, pause_reason_code: "manual_pause", pause_detail: "User paused" };
-      yield* sql`UPDATE rewind_requests SET queue_state_json = ${JSON.stringify(prior)} WHERE operation_id = ${h.operationId}`;
-      yield* sql`UPDATE next_turn_queue_state SET pause_reason_code = 'rewind_in_progress' WHERE thread_id = ${h.request.threadId}`;
+      const prior = { reason_code: "manual_pause", detail: "User paused" };
+      yield* sql`INSERT INTO next_turn_queue_holds(thread_id,kind,reason_code,detail,actor,placed_at)
+        VALUES (${h.request.threadId},'user','manual_pause','User paused','test',${at})`;
       // Missing turn boundary fails preflight.
       yield* h.rewind.run(h.request);
       assert.deepEqual(h.queueReasonsAtFailure, ["manual_pause"]);
       const queue =
-        (yield* sql`SELECT paused, pause_reason_code, pause_detail FROM next_turn_queue_state WHERE thread_id = ${h.request.threadId}`)[0]!;
+        (yield* sql`SELECT reason_code, detail FROM next_turn_queue_holds WHERE thread_id = ${h.request.threadId}`)[0]!;
       assert.deepEqual(queue, prior);
     }),
   );
@@ -468,6 +495,30 @@ layer("conversation rewind recovery", (it) => {
     }),
   );
 
+  it.effect(
+    "reports the repositories that kept their files when rewinding a partial checkpoint",
+    () =>
+      Effect.gen(function* () {
+        const cwd = yield* Effect.acquireRelease(
+          Effect.sync(() => fs.mkdtempSync(path.join(os.tmpdir(), "f5-rewind-scopes-"))),
+          (cwd) => Effect.sync(() => fs.rmSync(cwd, { recursive: true, force: true })),
+        );
+        fs.mkdirSync(path.join(cwd, ".git"));
+        fs.mkdirSync(path.join(cwd, "service", ".git"), { recursive: true });
+        const h = yield* harness("rewind-scopes", null, cwd, {
+          nativeWorkspace: cwd,
+          gitCheckpointPath: cwd,
+          isGit: true,
+          firstCheckpointNumber: 2,
+        });
+        yield* h.rewind.run({ ...h.request, restoreFiles: true });
+        assert.equal(h.rollbackCalls(), 1);
+        assert.deepEqual(h.restoredPaths, [cwd]);
+        assert.deepEqual(h.restoredRefs, [checkpointRefForThreadTurn(h.request.threadId, 2)]);
+        assert.deepEqual(h.activityPayloads, [{ repositories: ["service"] }]);
+      }).pipe(Effect.provide(nodeFileSystem)),
+  );
+
   it.effect("missing file checkpoints fail before rollback or draft ownership is changed", () =>
     Effect.gen(function* () {
       const cwd = yield* Effect.acquireRelease(
@@ -569,7 +620,7 @@ layer("conversation rewind recovery", (it) => {
       );
       const queue = (yield* sql<{
         reason: string | null;
-      }>`SELECT pause_reason_code AS reason FROM next_turn_queue_state WHERE thread_id = ${h.request.threadId}`)[0]!;
+      }>`SELECT reason_code AS reason FROM next_turn_queue_holds WHERE thread_id = ${h.request.threadId}`)[0]!;
       assert.equal(queue.reason, "reconciliation_required");
       yield* h.rewind.run(h.request);
       assert.equal(h.rollbackCalls(), 2);
@@ -604,7 +655,7 @@ layer("conversation rewind recovery", (it) => {
           paused: number;
           reason: string | null;
           detail: string | null;
-        }>`SELECT paused, pause_reason_code AS reason, pause_detail AS detail FROM next_turn_queue_state WHERE thread_id = ${h.request.threadId}`)[0]!;
+        }>`SELECT 1 AS paused, reason_code AS reason, detail FROM next_turn_queue_holds WHERE thread_id = ${h.request.threadId}`)[0]!;
         assert.equal(queue.paused, 1);
         assert.equal(queue.reason, "reconciliation_required");
         assert.include(queue.detail ?? "", "did not apply this rewind");
@@ -723,20 +774,31 @@ layer("conversation rewind recovery", (it) => {
 });
 
 layer("native file rewind in non-git Claude projects", (it) => {
-  for (const canRewind of [true, false])
+  for (const [canRewind, failedBackups, warning] of [
+    [true, undefined, "Native file rewind skipped 3 unsafe file links."],
+    [
+      true,
+      2,
+      "Native file rewind skipped 1 unsafe file link. Native file rewind skipped 2 files because backup failed.",
+    ],
+    [true, 3, "Native file rewind skipped 3 files because backup failed."],
+    [false, undefined, ""],
+  ] as const)
     it.effect(
-      `native rewind ${canRewind ? "restores files before conversation rewind" : "refusal leaves the conversation untouched"}`,
+      `native rewind (${failedBackups ?? 0} failed backups) in a folder with nested Git repositories ${canRewind ? "restores files before conversation rewind" : "leaves the conversation untouched on refusal"}`,
       () =>
         Effect.gen(function* () {
           const workspace = yield* Effect.acquireRelease(
             Effect.sync(() => fs.mkdtempSync(path.join(os.tmpdir(), "f5-native-rewind-"))),
             (cwd) => Effect.sync(() => fs.rmSync(cwd, { recursive: true, force: true })),
           );
-          const h = yield* harness(`native-files:${canRewind}`, null, null, {
+          fs.mkdirSync(path.join(workspace, "service", ".git"), { recursive: true });
+          const h = yield* harness(`native-files:${canRewind}:${failedBackups ?? 0}`, null, null, {
             nativeClaude: true,
             nativeCanRewind: canRewind,
             nativeWorkspace: workspace,
-            nativeSkippedLinks: 2,
+            nativeSkippedLinks: 3,
+            ...(failedBackups ? { failedBackups } : {}),
           });
           yield* h.rewind.run({ ...h.request, restoreFiles: true });
           assert.deepEqual(
@@ -744,9 +806,8 @@ layer("native file rewind in non-git Claude projects", (it) => {
             canRewind ? ["native-revert", "rollback"] : ["native-revert"],
           );
           assert.equal(h.rollbackCalls(), canRewind ? 1 : 0);
-          if (canRewind)
-            assert(h.activityCommandIds.some((id) => id.startsWith("native-files-warning:")));
-        }),
+          if (canRewind) assert(h.summaries.includes(warning));
+        }).pipe(Effect.provide(nodeFileSystem)),
     );
   it.effect("never calls native rewind in a git project", () =>
     Effect.gen(function* () {

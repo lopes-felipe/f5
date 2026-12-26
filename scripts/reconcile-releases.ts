@@ -34,6 +34,7 @@ import { fetchReleaseSummaries } from "./lib/release-profile.ts";
 import { sameBaselines, upgradePlan } from "./release/release-upgrade-proof.ts";
 import { publicationGate } from "./release/release-publication-gate.ts";
 import { parsePublicationLease, type PublicationLease } from "./release/release-lease.ts";
+import { publicReleaseCommits, publishedStableCommits } from "./release/release-tags.ts";
 
 const MAX_CANDIDATE_ATTEMPTS = 3;
 const MAX_CI_ATTEMPTS = 3;
@@ -90,8 +91,9 @@ interface ReconcileOptions {
 }
 export async function reconcileReleases(options: ReconcileOptions = {}): Promise<void> {
   await observeRelease(async () => {
-    const lease = await reconcile(options);
+    const leased = await reconcile(options);
     if (!options.leaseOnly) return;
+    const lease = leased?.lease;
     // Publish a marker for every successful selection, including waiting/terminal
     // outcomes. Missing markers still mean the publisher has not selected safely.
     writeFileSync(
@@ -104,13 +106,24 @@ export async function reconcileReleases(options: ReconcileOptions = {}): Promise
         "selection_ready=true\nlease_key=" +
           (lease ? lease.candidateRun + "-" + lease.attempt : "none") +
           "\n" +
-          (lease
-            ? "candidate_run=" + lease.candidateRun + "\nattempt=" + lease.attempt + "\n"
+          (leased
+            ? "candidate_run=" +
+              leased.lease.candidateRun +
+              "\nattempt=" +
+              leased.lease.attempt +
+              "\ncandidate_kind=" +
+              leased.kind +
+              "\n"
             : ""),
       );
   });
 }
-async function reconcile(options: ReconcileOptions): Promise<PublicationLease | undefined> {
+/** The lease plus its candidate kind, which the workflow uses to scope the App token. */
+interface LeasedCandidate {
+  lease: PublicationLease;
+  kind: "beta" | "stable";
+}
+async function reconcile(options: ReconcileOptions): Promise<LeasedCandidate | undefined> {
   const mode = automationMode(process.env.RELEASE_AUTOMATION_MODE);
   releaseFields({
     mode,
@@ -124,11 +137,8 @@ async function reconcile(options: ReconcileOptions): Promise<PublicationLease | 
   const main = git(["rev-parse", "origin/main"]);
   const history = git(["rev-list", "--first-parent", main]).split("\n").toReversed();
   const releases = fetchReleaseSummaries(repository);
-  const published = new Map(
-    releases
-      .filter((r) => !r.draft && /^v\d+\.\d+\.\d+$/.test(r.tag_name))
-      .map((r) => [r.tag_name.slice(1), git(["rev-list", "-n", "1", r.tag_name])]),
-  );
+  const tagCommit = (tag: string) => git(["rev-list", "-n", "1", tag]);
+  const published = publishedStableCommits(releases, tagCommit);
   const pending = pendingStableRequests(stableRequests(main), published);
   releaseFields({
     requestId: pending[0]?.requestId ?? null,
@@ -136,9 +146,7 @@ async function reconcile(options: ReconcileOptions): Promise<PublicationLease | 
     version: pending[0]?.version ?? null,
     status: pending.length ? "blocked-stable-ci" : "waiting-ci",
   });
-  const publicCommits = releases
-    .filter((r) => !r.draft && /^v\d+\.\d+\.\d+(?:-beta\.\d+)?$/.test(r.tag_name))
-    .map((r) => git(["rev-list", "-n", "1", r.tag_name]));
+  const publicCommits = publicReleaseCommits(releases, tagCommit);
   const boundary = Math.max(-1, ...publicCommits.map((sha) => history.indexOf(sha)));
   const since = boundary < 0 ? undefined : git(["show", "-s", "--format=%cI", history[boundary]!]);
   const buildRuns = runs("release.yml", since).filter((r) => trustedRun(r, "release.yml"));
@@ -287,7 +295,7 @@ async function reconcile(options: ReconcileOptions): Promise<PublicationLease | 
   }
   if (options.leaseOnly) {
     releaseFields({ status: "candidate-ready" });
-    return identity;
+    return { lease: identity, kind: candidate.kind };
   }
   const fresh = upgradePlan(candidate, releases);
   const cacheKey = fresh.key + "-" + publisherIdentity();

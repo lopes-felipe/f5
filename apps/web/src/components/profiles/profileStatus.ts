@@ -75,19 +75,31 @@ export interface ProfileWarning {
   readonly key: string;
   readonly title: string;
   readonly detail: string;
+  /** Per-entry lines shown behind a disclosure when a warning groups several. */
+  readonly items?: readonly string[];
 }
 
 /**
  * Flatten the two optional warning arrays the server attaches to the active
- * profile into a single renderable list with user-facing copy.
+ * profile into a single renderable list with user-facing copy. Unavailable
+ * project folders share one warning so a long list never floods the card.
  */
 export function profileWarnings(profile: ProfileSummary): readonly ProfileWarning[] {
   const warnings: ProfileWarning[] = [];
-  for (const entry of profile.invalidDirectories ?? []) {
+  const invalid = profile.invalidDirectories ?? [];
+  if (invalid.length === 1) {
+    const [entry] = invalid;
     warnings.push({
-      key: `directory:${entry.directory}`,
+      key: "directories",
       title: "Project folder is unavailable",
-      detail: `${entry.directory} — ${entry.reason} Update the project folder or worktree before running commands.`,
+      detail: `${entry!.directory} — ${entry!.reason} Update the project folder before running commands.`,
+    });
+  } else if (invalid.length > 1) {
+    warnings.push({
+      key: "directories",
+      title: `${invalid.length} project folders are unavailable`,
+      detail: "Update or remove these projects before running commands in them.",
+      items: invalid.map((entry) => `${entry.directory} — ${entry.reason}`),
     });
   }
   for (const repository of profile.sharedRepositories ?? []) {
@@ -111,6 +123,25 @@ export function isProfileEditable(profile: ProfileSummary): boolean {
 export function profileLocationLabel(profile: ProfileSummary): string {
   return `localhost:${profile.port}`;
 }
+
+/**
+ * A Linux VM profile starts only through the desktop app, and `t3 --profile` refuses it, so it
+ * has no launch command to copy.
+ */
+export function hasProfileLaunchCommand(profile: ProfileSummary): boolean {
+  return profile.executionEnvironment !== "linux-vm";
+}
+
+/**
+ * True in a window served by a Linux VM guest backend. A host backend never serves a Linux VM
+ * profile, so an active Linux VM profile means the guest, which refuses profile changes.
+ */
+export function isLinuxVmGuestWindow(active: ProfileSummary | null | undefined): boolean {
+  return active?.executionEnvironment === "linux-vm";
+}
+
+export const LINUX_VM_GUEST_PROFILES_NOTICE =
+  "Profiles are managed from a host profile. Open a host profile to create, rename or remove profiles.";
 
 export const PROFILE_LAUNCH_COMMAND_PREFIX = "t3 --profile";
 

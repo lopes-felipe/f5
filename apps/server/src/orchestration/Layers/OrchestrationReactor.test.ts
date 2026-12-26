@@ -133,6 +133,9 @@ describe("OrchestrationReactor", () => {
               drain: Effect.void,
               submitAndSettle: () => Effect.die("unsupported"),
               getSnapshot: () => Effect.die("unsupported"),
+              diagnostics: () => Effect.die("unsupported"),
+              getWorkspaceStatus: () => Effect.succeed(null),
+              setWorkspaceRestorer: () => Effect.void,
               getSummary: Effect.die("unsupported"),
               promote: () => Effect.die("unsupported"),
               refreshGate: () => Effect.die("unsupported"),
@@ -141,6 +144,7 @@ describe("OrchestrationReactor", () => {
                   resumes += 1;
                 }).pipe(Effect.andThen(Effect.die("Unexpected continue for an unsent message"))),
               cancelUsageLimitResume: () => Effect.die("unsupported"),
+              resendAuthFailedTurn: () => Effect.die("unsupported"),
               refreshUsageLimitResume: () => Effect.die("unsupported"),
               getBlockingDelivery: () => Effect.succeed(null),
               reconcileDeliveryPause: () => Effect.void,
@@ -170,6 +174,8 @@ describe("OrchestrationReactor", () => {
               recordTurnStartFailure: () => Effect.void,
               applyMcpConfigToLiveSessions: (_input) =>
                 Effect.die(new Error("unused in OrchestrationReactor tests")),
+              resumeSessionForApps: () =>
+                Effect.die(new Error("unused in OrchestrationReactor tests")),
             }),
           ),
           Layer.provideMerge(
@@ -186,6 +192,7 @@ describe("OrchestrationReactor", () => {
                 started.push("compaction-service");
               }),
               drain: Effect.void,
+              requestSummary: () => Effect.die("unexpected workflow compaction"),
             }),
           ),
           Layer.provideMerge(

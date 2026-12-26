@@ -15,6 +15,10 @@ Claude through OpenRouter or Claude Code Router.
 
 ## Work and personal accounts
 
+Claude Code 2.1.347 and later skip instructions under `~/.claude` when `CLAUDE_CONFIG_DIR` selects another directory. Put account-specific instructions in that profile’s `CLAUDE.md`. Project instructions still apply. F5 does not link the directories.
+
+Claude may begin compacting near 400,000 tokens even when the session has no explicit compaction marker.
+
 Give each account its own Claude home:
 
 ```bash
@@ -69,6 +73,13 @@ arguments**.
   the evaluation and continuation; F5 mirrors its native output. A stopped or failed turn
   keeps the goal active. SDK mode does not distinguish a passed check from an evaluator
   timeout or an impossible verdict when Claude reports a successful completion.
+- **Settings → Threads → Endpoint-safe commands** (off by default) refuses the shell commands
+  that corporate endpoint-security software tends to terminate F5 for: listing every process
+  (`ps -ax`, `pgrep`), scanning another vendor's executable (`strings`, `rg -a`), reading
+  `~/.ssh`, `~/.aws`, `~/.claude` or `~/.codex`, and a recursive delete outside the thread's folder.
+  The agent is told the command did not run and why. The same setting covers Cursor, Antigravity,
+  Grok and custom ACP agents, and it is a guardrail against accidental commands, not a sandbox: a script can
+  still do these things.
 - Native compaction and file checkpointing are on by default. You can turn either off per
   provider; the change applies at the next session start.
 - **Prompt before compacting resumed sessions** (off by default) shows Claude's resume dialog
@@ -97,7 +108,7 @@ arguments**.
 
 | Topic                | Detail                                                                                                                           |
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| Bundled runtime      | Claude Code v2.1.317 (Agent SDK 0.3.317)                                                                                         |
+| Bundled runtime      | Claude Code v2.1.351 (Agent SDK 0.3.351)                                                                                         |
 | Model requirements   | Fable 5.2 needs v2.1.290+; Fable 5.1 needs v2.1.257+; Opus 5.5 needs v2.1.280+; Sonnet 5.5 and Haiku 5.5 need v2.1.299+          |
 | Default model        | Opus 5.5 with `medium` effort                                                                                                    |
 | Custom executables   | Known older versions hide models they can't run and show an upgrade notice; unknown versions list all models                     |
@@ -106,6 +117,7 @@ arguments**.
 | Task tools           | Native `TaskCreate`/`TaskUpdate`/`TaskList`/`TaskGet` by default; set `CLAUDE_CODE_ENABLE_TASKS=0` on the server for `TodoWrite` |
 | Thinking             | Provider option `thinking`: `{ "type": "adaptive" }`, `{ "type": "enabled", "budgetTokens": 8000 }` or `{ "type": "disabled" }`  |
 | Account usage        | One card per Claude provider on the Usage page; values above 100% are shown as reported                                          |
+| Full access          | Claude Code's own safety checks, ask rules and policy can still ask; F5 shows those asks instead of approving them for you       |
 
 </details>
 

@@ -21,7 +21,11 @@ import { ServerConfig } from "../config.ts";
 import { ProfileRegistryStore } from "../profiles/ProfileRegistryStore.ts";
 import { GitCoreTestLive as GitCoreLive, WorktreePreparationsTestLive } from "../git/testLayers.ts";
 import { GitServiceLive } from "../git/Layers/GitService.ts";
-import { NextTurnQueueStore } from "../nextTurnQueue/Services/NextTurnQueueStore.ts";
+import {
+  NextTurnQueueStore,
+  type UsageResumeLedger,
+} from "../nextTurnQueue/Services/NextTurnQueueStore.ts";
+import { NextTurnQueueStorageError } from "../nextTurnQueue/Errors.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
 import { ProjectionTurnRepository } from "../persistence/Services/ProjectionTurns.ts";
@@ -44,12 +48,16 @@ export interface AutomationWorld {
   terminals: TerminalSessionSummary[];
   sessions: Array<{ threadId: string; cwd: string; status: string }>;
   queuedThreadIds: Set<string>;
+  usageResumeLedgers: Map<string, UsageResumeLedger>;
+  usageResumeLedgerUnavailable?: boolean;
+  beforeMaintenanceLock?: () => void;
   queueStates: Map<
     string,
     {
       revision: number;
       paused: boolean;
       pauseReasonCode: QueueReasonCode | null;
+      pauseDetail?: string | null;
       worktreeBlockToken: string | null;
     }
   >;
@@ -75,6 +83,7 @@ export const makeWorld = (): AutomationWorld => ({
   terminals: [],
   sessions: [],
   queuedThreadIds: new Set(),
+  usageResumeLedgers: new Map(),
   queueStates: new Map(),
   pendingTurnStarts: new Set(),
   readModelReads: 0,
@@ -206,7 +215,10 @@ export function automationLayer(
         return { sequence: 1 };
       }),
     streamDomainEvents: Stream.empty,
-    acquireMaintenanceLock: () => Scope.make("sequential"),
+    acquireMaintenanceLock: () =>
+      Effect.sync(() => world.beforeMaintenanceLock?.()).pipe(
+        Effect.andThen(Scope.make("sequential")),
+      ),
   } as never);
   const terminals = Layer.succeed(TerminalManager, {
     listSessions: Effect.sync(() => world.terminals),
@@ -259,6 +271,12 @@ export function automationLayer(
           hasQueuedWork: world.queuedThreadIds.has(threadId),
           worktreeBlockToken: queueState(threadId).worktreeBlockToken,
         })),
+      ),
+    getUsageResumeLedger: (threadId: ThreadId) =>
+      Effect.suspend(() =>
+        world.usageResumeLedgerUnavailable
+          ? Effect.fail(new NextTurnQueueStorageError({ message: "Ledger unavailable" }))
+          : Effect.succeed(world.usageResumeLedgers.get(threadId) ?? null),
       ),
     listByThread: (threadId: string) =>
       Effect.sync(() => ({

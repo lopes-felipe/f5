@@ -31,13 +31,24 @@ const queueSnapshot = (overrides: Partial<NextTurnQueueSnapshot> = {}): NextTurn
   items: [queueItem("a", "great, now open the PR")],
   revision: 1,
   paused: false,
-  blockedKind: "waiting",
-  reasonCode: "active_turn",
-  reasonDetail: null,
+  holds: [],
+  wait: { reasonCode: "active_turn", detail: null, retryAt: null },
   maxItems: 20,
   quarantinedCount: 0,
   unresolvedDelivery: null,
   ...overrides,
+});
+
+const hold = (
+  kind: NextTurnQueueSnapshot["holds"][number]["kind"],
+  reasonCode: NextTurnQueueSnapshot["holds"][number]["reasonCode"],
+) => ({
+  kind,
+  reasonCode,
+  actor: "test",
+  detail: null,
+  since: "2026-01-01T00:00:00.000Z",
+  actions: [],
 });
 
 const summarize = (
@@ -53,6 +64,7 @@ describe("summarizeQueueChip", () => {
       preview: "great, now open the PR",
       paused: false,
       warning: false,
+      reason: "Waiting for the active turn to finish.",
     });
   });
 
@@ -72,7 +84,7 @@ describe("summarizeQueueChip", () => {
 
   it("marks a paused queue as a warning", () => {
     expect(
-      summarize(queueSnapshot({ paused: true, blockedKind: "paused", reasonCode: "manual_pause" })),
+      summarize(queueSnapshot({ paused: true, holds: [hold("user", "manual_pause")], wait: null })),
     ).toMatchObject({ paused: true, warning: true });
   });
 
@@ -89,16 +101,21 @@ describe("summarizeQueueChip", () => {
         }),
       ),
     ).toBeNull();
-    expect(summarize(queueSnapshot({ reasonCode: "delivery_rejected" }))).toBeNull();
+    expect(summarize(queueSnapshot({ holds: [hold("delivery", "delivery_rejected")] }))).toBeNull();
     expect(summarize(queueSnapshot({ quarantinedCount: 1 }))).toBeNull();
-    expect(summarize(queueSnapshot({ blockedKind: "error" }))).toBeNull();
+    expect(summarize(queueSnapshot({ holds: [hold("delivery", "dispatch_rejected")] }))).toBeNull();
     expect(summarize(queueSnapshot(), { syncError: "offline" })).toBeNull();
   });
 
   it("leaves a queue the server paused inline", () => {
     for (const reasonCode of ["turn_interrupted", "thread_reverted", "thread_compacted"] as const) {
       expect(
-        summarize(queueSnapshot({ paused: true, blockedKind: "paused", reasonCode })),
+        summarize(
+          queueSnapshot({
+            paused: true,
+            holds: [hold(reasonCode === "turn_interrupted" ? "turn" : "lifecycle", reasonCode)],
+          }),
+        ),
       ).toBeNull();
     }
   });

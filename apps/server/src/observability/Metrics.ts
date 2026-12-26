@@ -210,9 +210,22 @@ export const recordEventLoopStall = (durationMs: number) =>
     span.end(end, Exit.void);
   });
 export const workerQueueEntries = Metric.gauge("f5_worker_queue_entries");
+export const sampleResourceWorkerQueueEntries = Effect.suspend(() =>
+  Metric.update(
+    Metric.withAttributes(workerQueueEntries, { worker: "resource-overview" }),
+    getDrainableWorkerSnapshots().reduce((sum, worker) => sum + worker.entries, 0) +
+      [...notificationQueues].reduce((sum, read) => sum + read().entries, 0),
+  ),
+);
 export const workerQueueBytes = Metric.gauge("f5_worker_queue_bytes");
 export const workerQueueOldestAgeMs = Metric.gauge("f5_worker_queue_oldest_age_ms");
 export const workerFailures = Metric.gauge("f5_worker_failures");
+export const queueHoldsTotal = Metric.counter("f5_queue_holds_total");
+export const queueHoldDuration = Metric.histogram("f5_queue_hold_duration_seconds", {
+  boundaries: Metric.exponentialBoundaries({ start: 1, factor: 2, count: 21 }),
+});
+export const queueHeldThreads = Metric.gauge("f5_queue_held_threads");
+export const queueStuckThreads = Metric.gauge("f5_queue_stuck_threads");
 
 type QueueResources = { entries: number; bytes: number; oldestAgeMs: number };
 const notificationQueues = new Set<() => QueueResources>();
@@ -548,6 +561,30 @@ export const terminalSnapshotsTotal = Metric.counter("f5_terminal_snapshots_tota
 export const terminalStateChangesTotal = Metric.counter("f5_terminal_state_changes_total", {
   description: "Published terminal state revisions.",
 });
+
+export const remoteEnvironmentTransitionsTotal = Metric.counter(
+  "f5_remote_environment_transitions_total",
+  { description: "Remote environment status transitions, grouped by status and outcome class." },
+);
+export const remoteEnvironmentConnectDuration = Metric.timer(
+  "f5_remote_environment_connect_duration",
+  { description: "Time from a remote connect attempt to connected, including any install." },
+);
+export const remoteEnvironmentBytesUploaded = Metric.counter(
+  "f5_remote_environment_bytes_uploaded_total",
+  { description: "Runtime archive bytes uploaded to remote hosts." },
+);
+export const remoteEnvironmentRetriesTotal = Metric.counter("f5_remote_environment_retries_total", {
+  description: "Bounded reconnect attempts after a remote transport loss.",
+});
+export const remoteEnvironmentRefusalsTotal = Metric.counter(
+  "f5_remote_environment_refusals_total",
+  { description: "Terminal remote connection refusals, grouped by outcome class." },
+);
+export const remoteEnvironmentGatewayStreams = Metric.gauge(
+  "f5_remote_environment_gateway_streams",
+  { description: "Open gateway streams across all remote environments." },
+);
 
 export const scheduledRunTransitionsTotal = Metric.counter("f5_scheduled_run_transitions_total", {
   description: "Scheduled execution transitions, grouped by bounded outcome and reason.",

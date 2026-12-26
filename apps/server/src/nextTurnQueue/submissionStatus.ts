@@ -75,15 +75,15 @@ export function resolveTurnSubmissionStatus<E>(
     const queue = yield* deps.getQueueSnapshot(thread.id);
     const item = queue.items.find((entry) => entry.submissionId === submissionId);
     if (item) {
-      if (queue.reasonCode === "worktree_setup") return { status: "preparing-worktree" };
-      if (
-        item.status === "failed" ||
-        queue.blockedKind === "paused" ||
-        queue.blockedKind === "error"
-      )
+      if (queue.wait?.reasonCode === "worktree_setup") return { status: "preparing-worktree" };
+      if (item.status === "failed" || queue.paused)
         return {
           status: "blocked",
-          reason: queue.reasonDetail ?? queue.reasonCode ?? item.lastErrorDetail ?? "Blocked.",
+          reason:
+            queue.holds[0]?.detail ??
+            item.lastErrorDetail ??
+            queue.holds[0]?.reasonCode ??
+            "Blocked.",
         };
       return { status: "queued" };
     }

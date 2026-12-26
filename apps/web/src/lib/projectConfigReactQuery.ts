@@ -64,47 +64,60 @@ export function cachedProjectThreadEnvModeSource(
   return "global";
 }
 
+export function prepareProjectThreadSettings(
+  queryClient: QueryClient,
+  projectId: ProjectId,
+  options?: ResolveProjectThreadEnvModeOptions,
+) {
+  const query = projectSettingsQueryOptions(projectId);
+  const cached = queryClient.getQueryData(query.queryKey);
+  const checkedIn = queryClient.getQueryData(
+    projectCheckedInConfigQueryOptions(projectId).queryKey,
+  );
+  const source =
+    cached?.sources.defaultThreadEnvMode ?? cachedProjectThreadEnvModeSource(projectId, checkedIn);
+  const fallbackMode =
+    source === "f5.json" || source === "t3.json"
+      ? (checkedIn?.settings?.defaultThreadEnvMode ?? checkedIn?.defaultThreadEnvMode)
+      : undefined;
+  const resolveMode = (result?: ProjectSettingsResult) => {
+    const settings = result?.settings ?? cached?.settings ?? cachedGlobalDraftSettings();
+    const envMode =
+      options?.requested ??
+      pendingLegacyThreadEnvMode(settings, result?.sources.defaultThreadEnvMode ?? source) ??
+      result?.settings.defaultThreadEnvMode ??
+      cached?.settings.defaultThreadEnvMode ??
+      fallbackMode ??
+      resolveCachedProjectThreadEnvMode(projectId);
+    return options?.forceNonDefault ? nonDefaultThreadEnvMode(envMode) : envMode;
+  };
+  const readSettings = async () => {
+    const migrating = readLegacyClientSetting() !== undefined;
+    if (migrating) {
+      await migrateLegacyClientSetting().catch(() => undefined);
+      // A request started before migration can still hold the old default.
+      await queryClient.cancelQueries({ queryKey: query.queryKey });
+    }
+    return queryClient
+      .fetchQuery(migrating ? { ...query, staleTime: 0 } : query)
+      .catch(() => undefined);
+  };
+  return {
+    cached,
+    resolveMode,
+    readSettings: () => (getWsConnectionState().phase === "connected" ? readSettings() : null),
+  };
+}
+
 export async function resolveProjectThreadEnvMode(
   queryClient: QueryClient,
   projectId: ProjectId,
-  options: ResolveProjectThreadEnvModeOptions = {},
+  options?: ResolveProjectThreadEnvModeOptions,
 ): Promise<ThreadEnvMode> {
-  if (options.requested)
-    return options.forceNonDefault ? nonDefaultThreadEnvMode(options.requested) : options.requested;
-  const readCached = () => {
-    const cached = queryClient.getQueryData(projectSettingsQueryOptions(projectId).queryKey);
-    const settings = cached?.settings ?? {
-      ...cachedGlobalDraftSettings(),
-      defaultThreadEnvMode: resolveCachedProjectThreadEnvMode(projectId),
-    };
-    const source =
-      cached?.sources.defaultThreadEnvMode ??
-      cachedProjectThreadEnvModeSource(
-        projectId,
-        queryClient.getQueryData(projectCheckedInConfigQueryOptions(projectId).queryKey),
-      );
-    return { settings, source };
-  };
-  const resolveMode = ({ settings, source }: ReturnType<typeof readCached>) => {
-    const envMode = pendingLegacyThreadEnvMode(settings, source) ?? settings.defaultThreadEnvMode;
-    return options.forceNonDefault ? nonDefaultThreadEnvMode(envMode) : envMode;
-  };
-  // Neither migration nor settings reads should queue behind an offline server.
-  if (getWsConnectionState().phase !== "connected") return resolveMode(readCached());
-  const hadPendingMigration = readLegacyClientSetting() !== undefined;
-  await migrateLegacyClientSetting().catch(() => undefined);
-  const query = projectSettingsQueryOptions(projectId);
-  // A copy fetched before the migration landed would carry the old default,
-  // and fetchQuery joins a request already in flight instead of starting one.
-  if (hadPendingMigration) await queryClient.cancelQueries({ queryKey: query.queryKey });
-  const { settings, source } = await queryClient
-    .fetchQuery(hadPendingMigration ? { ...query, staleTime: 0 } : query)
-    .then((result) => ({
-      settings: result.settings,
-      source: result.sources.defaultThreadEnvMode,
-    }))
-    .catch(readCached);
-  return resolveMode({ settings, source });
+  const settings = prepareProjectThreadSettings(queryClient, projectId, options);
+  return settings.resolveMode(
+    options?.requested ? undefined : ((await settings.readSettings()) ?? undefined),
+  );
 }
 
 export function useProjectThreadEnvModeResolver() {

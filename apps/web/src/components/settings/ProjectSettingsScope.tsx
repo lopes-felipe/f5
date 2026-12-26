@@ -6,16 +6,28 @@ import { ThreadSettlementFields } from "./ThreadSettlementSettings";
 import { pickPreferredModel } from "@t3tools/shared/model";
 import { useComputerStatus, computerSettingsCanEnable } from "../../hooks/useComputerStatus";
 import { RememberedComputerApps } from "./RememberedComputerApps";
-import { serverConfigQueryOptions } from "../../lib/serverReactQuery";
+import { selectServerProviders, serverConfigQueryOptions } from "../../lib/serverReactQuery";
 import { WorktreeCleanupRulesEditor } from "./WorktreeCleanupRulesEditor";
 import { WorktreeDisposablePathsEditor } from "./WorktreeDisposablePathsEditor";
 import {
   DEFAULT_GIT_TEXT_GENERATION_MODEL_BY_PROVIDER,
   isKnownProviderKind,
+  SHIP_POLICY_MAX_SWEEP_ROUNDS,
+  SHIP_POLICY_MODES,
   THREAD_TITLE_INSTRUCTIONS_MAX_CHARS,
   type ProjectSettingsResult,
   type ProviderKind,
+  type ShipPolicy,
+  type ShipPolicyMode,
+  type ShipPolicyPatch,
+  type ShipPolicyReviewPreset,
 } from "@t3tools/contracts";
+import {
+  SHIP_POLICY_MODE_LABELS,
+  withShipPolicyOverride,
+  withoutShipPolicyField,
+} from "@t3tools/shared/shipPolicy";
+import { codeReviewReviewers } from "@t3tools/shared/workflowParticipants";
 import {
   Combobox,
   ComboboxInput,
@@ -49,11 +61,14 @@ import { useStore } from "../../store";
 import { PreviewExternalHostsEditor } from "./PreviewExternalHostsEditor";
 import { McpServersSettings } from "./McpServersSettings";
 import { useSettingsRouteContext } from "./SettingsRouteContext";
+import { useClaudeSubagentSettings } from "./useClaudeSubagentSettings";
+import { BRANCH_PREFIX_HELP } from "./branchPrefixHelp";
+import { ClaudeSubagentControls } from "./ClaudeSubagentControls";
 import {
-  ClaudeSubagentControls,
+  RUNTIME_MODE_LABELS,
   THREAD_TITLE_INSTRUCTIONS_HINT,
   THREAD_TITLE_INSTRUCTIONS_PLACEHOLDER,
-} from "./categories/ThreadsSettings";
+} from "./threadsSettingsShared";
 import { useCommitOnBlur } from "../../hooks/useCommitOnBlur";
 
 export function SettingsScopePicker({
@@ -264,6 +279,19 @@ export function ProjectScopeProvider({
           {error}
         </p>
       )}
+      {query.data?.ignoredCheckedIn && (
+        <ul role="status" className="rounded-lg border border-border p-3 text-sm">
+          {Object.entries(query.data.ignoredCheckedIn).map(([key, { requested, sourceFile }]) => (
+            <li key={key} className="break-all">
+              <code>{sourceFile}</code> requested <code>{JSON.stringify(requested)}</code> for{" "}
+              <code>{key}</code>.{" "}
+              {key === "defaultRuntimeMode" || key === "worktreeSubmodules"
+                ? "Ignored because it is wider than your setting."
+                : "This setting is controlled by you."}
+            </li>
+          ))}
+        </ul>
+      )}
       {(query.data?.skillScanWarnings?.length ?? 0) > 0 && (
         <div role="status" className="rounded-lg border border-border p-3 text-sm">
           <p>Some project skills could not be loaded.</p>
@@ -317,8 +345,9 @@ function OverrideBadge({
 /** Project page card that clears every override for the project. */
 export function ProjectOverridesResetCard() {
   const { save, saving, overrides } = useProjectScope();
+  const { selectedProjectId } = useSettingsRouteContext();
   const { selectedProjectHasClaudeOverride, updateSelectedProjectClaudeSettings } =
-    useSettingsRouteContext();
+    useClaudeSubagentSettings(selectedProjectId);
   // Keys from a newer version have no badge on any page, so they are not counted.
   const count =
     Object.keys(overrides).filter(isKnownProjectOverrideKey).length +
@@ -351,8 +380,8 @@ export function ProjectOverridesResetCard() {
 
 export function ProjectProviderControls() {
   const { projectId, settings, overrides, saving, set } = useProjectScope();
-  const config = useQuery(serverConfigQueryOptions());
-  const providers = projectProviderSnapshots(config.data?.providers ?? [], settings, projectId);
+  const config = useQuery({ ...serverConfigQueryOptions(), select: selectServerProviders });
+  const providers = projectProviderSnapshots(config.data ?? [], settings, projectId);
   return (
     <SettingsCard
       title="Providers"
@@ -399,13 +428,13 @@ export function ProjectProviderControls() {
 export function ProjectThreadsOverrides() {
   const { settings, sources, saving, set, badge, projectId } = useProjectScope();
   const client = useQueryClient();
+  const { selectedProjectId, updateSelectedProjectMetadata, projectMetadataPending } =
+    useSettingsRouteContext();
   const {
     selectedProjectClaudeSettings,
     selectedProjectHasClaudeOverride,
     updateSelectedProjectClaudeSettings,
-    updateSelectedProjectMetadata,
-    projectMetadataPending,
-  } = useSettingsRouteContext();
+  } = useClaudeSubagentSettings(selectedProjectId);
   return (
     <fieldset disabled={saving} className="min-w-0 space-y-6">
       <SettingsCard
@@ -424,10 +453,11 @@ export function ProjectThreadsOverrides() {
                 set("defaultRuntimeMode", e.target.value as typeof settings.defaultRuntimeMode)
               }
             >
-              <option value="full-access">Full access</option>
-              <option value="approval-required">Ask for approval</option>
-              <option value="auto-accept-edits">Accept edits</option>
-              <option value="auto">Auto</option>
+              {Object.entries(RUNTIME_MODE_LABELS).map(([mode, label]) => (
+                <option key={mode} value={mode}>
+                  {label}
+                </option>
+              ))}
             </select>
           }
         />
@@ -577,14 +607,14 @@ function ProjectThreadTitleInstructionsField({
 }
 
 export function ProjectToolsOverrides() {
-  const { selectedProjectSummary, hasProjects, settings } = useSettingsRouteContext();
+  const { selectedProjectSummary, hasProjects, projects, focusedMcpServer } =
+    useSettingsRouteContext();
   return (
     <McpServersSettings
       selectedProject={selectedProjectSummary}
       hasProjects={hasProjects}
-      codexBinaryPath={settings.codexBinaryPath}
-      codexHomePath={settings.codexHomePath}
-      claudeBinaryPath={settings.claudeBinaryPath}
+      projects={projects}
+      focusServer={focusedMcpServer}
     />
   );
 }
@@ -676,8 +706,11 @@ export function ProjectBrowserOverrides() {
 
 export function ProjectGitOverrides() {
   const { settings, overrides, saving, set, badge } = useProjectScope();
-  const providerQuery = useQuery(serverConfigQueryOptions());
-  const providers = (providerQuery.data?.providers ?? []).filter((provider) => provider.enabled);
+  const providerQuery = useQuery({
+    ...serverConfigQueryOptions(),
+    select: selectServerProviders,
+  });
+  const providers = (providerQuery.data ?? []).filter((provider) => provider.enabled);
   return (
     <fieldset disabled={saving} className="min-w-0 space-y-6">
       <SettingsCard title="Worktrees">
@@ -882,7 +915,11 @@ export function ProjectGitOverrides() {
           }
         />
         {(["branchNamePrefix", "customInstructions", "prBodyTemplate"] as const).map((key) => (
-          <ProjectSettingRow key={key} title={SOURCE_CONTROL_TEXT_LABELS[key]}>
+          <ProjectSettingRow
+            key={key}
+            title={SOURCE_CONTROL_TEXT_LABELS[key]}
+            {...(key === "branchNamePrefix" ? { description: BRANCH_PREFIX_HELP } : {})}
+          >
             <textarea
               aria-label={SOURCE_CONTROL_TEXT_LABELS[key]}
               className={cn(
@@ -891,6 +928,7 @@ export function ProjectGitOverrides() {
                 key === "branchNamePrefix" ? "min-h-8" : "min-h-20",
               )}
               rows={key === "branchNamePrefix" ? 1 : 3}
+              {...(key === "branchNamePrefix" ? { placeholder: "f5" } : {})}
               key={settings.sourceControlWriting[key]}
               defaultValue={settings.sourceControlWriting[key]}
               onBlur={(e) => {
@@ -928,8 +966,106 @@ export function ProjectGitOverrides() {
           }
         />
       </SettingsCard>
+      <ProjectShippingCard />
     </fieldset>
   );
+}
+
+/**
+ * Each shipping field is its own project override: a field the project does not set keeps
+ * following the global policy, and resetting one field leaves the others alone.
+ */
+function ProjectShippingCard() {
+  const { settings, overrides, sources, saving, save } = useProjectScope();
+  // An older server returns project settings without a ship policy.
+  const policy = (settings as { shipPolicy?: ShipPolicy }).shipPolicy;
+  if (!policy) {
+    return (
+      <SettingsCard title="Shipping">
+        <p className="text-sm text-muted-foreground">
+          This server does not support shipping settings yet. Update F5 on the server to use them.
+        </p>
+      </SettingsCard>
+    );
+  }
+  const setField = (fields: ShipPolicyPatch) =>
+    void save(withShipPolicyOverride(overrides, fields));
+  const fieldBadge = (field: keyof ShipPolicyPatch) =>
+    overrides.shipPolicy?.[field] !== undefined ? (
+      <OverrideBadge
+        disabled={saving}
+        onReset={() => void save(withoutShipPolicyField(overrides, field))}
+      />
+    ) : (
+      <SourceBadge>
+        {`From ${sources.shipPolicy === "project" ? "global" : sources.shipPolicy}`}
+      </SourceBadge>
+    );
+  return (
+    <SettingsCard title="Shipping">
+      <ProjectSettingRow
+        title="Agent delivery"
+        description="How far agents take approved work without asking. Review and merge never apply to excluded PRs (release branches, the no-automerge label)."
+        source={fieldBadge("mode")}
+        control={
+          <select
+            className={cn(NATIVE_CONTROL_CLASS, "w-56")}
+            aria-label="Agent delivery"
+            value={policy.mode}
+            onChange={(e) => setField({ mode: e.target.value as ShipPolicyMode })}
+          >
+            {SHIP_POLICY_MODES.map((mode) => (
+              <option key={mode} value={mode}>
+                {SHIP_POLICY_MODE_LABELS[mode]}
+              </option>
+            ))}
+          </select>
+        }
+      />
+      <ProjectSettingRow
+        title="Auto-review preset"
+        description={
+          policy.reviewPreset
+            ? describeReviewPreset(policy.reviewPreset)
+            : "Not set. In the New Workflow dialog, set up a Code Review and choose Use as auto-review preset."
+        }
+        source={fieldBadge("reviewPreset")}
+        control={
+          policy.reviewPreset ? (
+            <Button size="sm" variant="outline" onClick={() => setField({ reviewPreset: null })}>
+              Clear
+            </Button>
+          ) : null
+        }
+      />
+      <ProjectSettingRow
+        title="Review rounds before handing back"
+        description="Comment-only PR updates an agent answers before F5 stops waking it and asks you."
+        source={fieldBadge("maxSweepRounds")}
+        control={
+          <select
+            className={cn(NATIVE_CONTROL_CLASS, "w-24")}
+            aria-label="Review rounds before handing back"
+            value={policy.maxSweepRounds}
+            onChange={(e) => setField({ maxSweepRounds: Number(e.target.value) })}
+          >
+            {Array.from({ length: SHIP_POLICY_MAX_SWEEP_ROUNDS }, (_, index) => index + 1).map(
+              (rounds) => (
+                <option key={rounds} value={rounds}>
+                  {rounds}
+                </option>
+              ),
+            )}
+          </select>
+        }
+      />
+    </SettingsCard>
+  );
+}
+
+function describeReviewPreset(preset: ShipPolicyReviewPreset): string {
+  const reviewers = codeReviewReviewers(preset).map(({ reviewer }) => reviewer.model);
+  return `Reviewers: ${reviewers.join(", ")}. Merge: ${preset.consolidation.model}.`;
 }
 
 const SOURCE_CONTROL_TOGGLE_LABELS = {

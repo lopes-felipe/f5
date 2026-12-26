@@ -10,11 +10,15 @@ import {
   cliTarget,
   compareCliReleaseVersions,
   RELEASE_MANIFEST_URL,
+  versionToken,
 } from "@t3tools/shared/cliRelease";
 import {
   acquireInstallLock,
   fetchRelease,
   stageRelease,
+  stageLocalRelease,
+  stageLocalDirectory,
+  STAGED_RUNTIME_FILE,
   readInstalled,
   runtimePaths,
   discoverNode,
@@ -104,10 +108,21 @@ child.on('error',()=>{process.exitCode=1});child.on('exit',(code)=>{process.stdi
 }
 export async function runDistributionCommand(args: readonly string[]): Promise<boolean> {
   const command = args[0];
+  if (command === "remote-host") {
+    const { runRemoteHostCommand } = await import("./remoteHost");
+    await runRemoteHostCommand(args.slice(1));
+    return true;
+  }
   if (
-    !["install", "update", "update-status", "service", "serve", "runtime-preflight"].includes(
-      command ?? "",
-    )
+    ![
+      "install",
+      "update",
+      "stage",
+      "update-status",
+      "service",
+      "serve",
+      "runtime-preflight",
+    ].includes(command ?? "")
   )
     return false;
   if (command === "runtime-preflight") {
@@ -115,14 +130,13 @@ export async function runDistributionCommand(args: readonly string[]): Promise<b
     await nativePreflight();
     const report = `${JSON.stringify({ version, target: cliTarget(), launcherProtocol: 1 })}\n`;
     await new Promise<void>((resolve) => process.stdout.write(report, () => resolve()));
-    // On Windows, node-pty 1.1.0 keeps its ConPTY handle and conout worker thread
-    // alive after the shell exits, so this one-shot check would otherwise never exit.
+    // Exit this one-shot check even if Windows PTY cleanup leaves native handles alive.
     process.exit(0);
   }
   const options = args.slice(1);
   if (options.includes("--help")) {
     console.log(
-      "F5 standalone: install|update [--manifest HTTPS_URL] [--install-dir PATH]; serve [--state-dir PATH] [server flags]; update-status; service install|start|stop|restart|status|uninstall [--state-dir PATH]. Source and existing no-subcommand server invocation remain supported.",
+      "F5 standalone: install|update [--manifest HTTPS_URL | --archive PATH --sha256 HEX --size BYTES | --archive-dir PATH --sha256 HEX] [--install-dir PATH]; stage --archive-dir PATH --sha256 HEX [--install-dir PATH]; update --staged VERSION [--install-dir PATH]; serve [--state-dir PATH] [server flags]; update-status; service install|start|stop|restart|status|uninstall [--state-dir PATH]. Source and existing no-subcommand server invocation remain supported.",
     );
     return true;
   }
@@ -136,11 +150,25 @@ export async function runDistributionCommand(args: readonly string[]): Promise<b
   if (command !== "serve") {
     const allowed =
       command === "install" || command === "update"
-        ? ["--install-dir", "--manifest"]
-        : ["--install-dir", "--state-dir"];
+        ? [
+            "--install-dir",
+            "--manifest",
+            "--archive",
+            "--sha256",
+            "--size",
+            "--archive-dir",
+            ...(command === "update" ? ["--staged"] : []),
+          ]
+        : command === "stage"
+          ? ["--install-dir", "--archive-dir", "--sha256"]
+          : ["--install-dir", "--state-dir"];
+    const seen = new Set<string>();
     for (let index = command === "service" ? 1 : 0; index < options.length; index += 2) {
       if (!allowed.includes(options[index]!))
         throw new Error(`Unknown ${command} option: ${options[index]}`);
+      if (seen.has(options[index]!))
+        throw new Error(`Duplicate ${command} option: ${options[index]}`);
+      seen.add(options[index]!);
       if (!options[index + 1] || options[index + 1]!.startsWith("--"))
         throw new Error(`Missing value for ${options[index]}`);
     }
@@ -164,27 +192,101 @@ export async function runDistributionCommand(args: readonly string[]): Promise<b
       process.env.F5_STATE_DIR ?? path.join(os.homedir(), ".f5", "cli-state"),
     ),
   );
-  if (command === "install" || command === "update") {
-    if (command === "install" && (await exists(path.join(root, "current.json"))))
-      throw new Error("F5 is already installed. Use f5 update.");
-    if (command === "update") {
-      await readInstalled(root);
-      if (!(await exists(path.join(root, "launcher.json"))))
+  if (command === "install" || command === "update" || command === "stage") {
+    const archive = readOption("--archive", "");
+    const archiveDir = readOption("--archive-dir", "");
+    const staged = readOption("--staged", "");
+    const sha256 = readOption("--sha256", "");
+    const size = readOption("--size", "");
+    const manifest = options.includes("--manifest");
+    if ([archive, archiveDir, staged, manifest].filter(Boolean).length > 1)
+      throw new Error("Use only one of --manifest, --archive, --archive-dir or --staged.");
+    if ((archive || size) && (!archive || !sha256 || !/^\d+$/u.test(size)))
+      throw new Error("Use --archive, --sha256 and --size together, without --manifest.");
+    if (sha256 && !archive && !archiveDir)
+      throw new Error("--sha256 requires --archive or --archive-dir.");
+    if (archiveDir && !sha256) throw new Error("Use --archive-dir with --sha256.");
+    if (command === "stage" && !archiveDir)
+      throw new Error("f5 stage requires --archive-dir and --sha256.");
+    const releaseLock = await acquireInstallLock(root);
+    try {
+      if (command === "install" && (await exists(path.join(root, "current.json"))))
+        throw new Error("F5 is already installed. Use f5 update.");
+      const installedVersion =
+        command === "install" ? undefined : (await readInstalled(root)).version;
+      if (command === "update" && !(await exists(path.join(root, "launcher.json"))))
         throw new Error(
           "Start f5 serve or its service before updating, so the launcher can safely stop and recover the profile database.",
         );
-    }
-    const releaseLock = await acquireInstallLock(root);
-    try {
-      const release = await fetchRelease(readOption("--manifest", RELEASE_MANIFEST_URL));
-      if (
-        command === "update" &&
-        compareCliReleaseVersions(release.version, (await readInstalled(root)).version) <= 0
-      ) {
-        console.log("F5 is already up to date; no archive downloaded.");
+      const progress = (message: string) => console.log(message);
+      const stagedFile = path.join(root, STAGED_RUNTIME_FILE);
+      let selected: string;
+      if (staged) {
+        selected = versionToken(staged);
+        if (compareCliReleaseVersions(selected, installedVersion!) <= 0) {
+          await fs.rm(stagedFile, { force: true });
+          console.log("F5 is already up to date.");
+          return true;
+        }
+        if (!(await exists(path.join(runtimePaths(root, selected).directory, ".install-complete"))))
+          throw new Error(`F5 ${selected} is not staged. Run f5 stage first.`);
+      } else if (archiveDir) {
+        selected = await stageLocalDirectory(
+          root,
+          { directory: archiveDir, sha256 },
+          progress,
+          installedVersion,
+        );
+        if (selected === installedVersion) {
+          console.log("F5 is already up to date.");
+          return true;
+        }
+      } else if (archive) {
+        selected = await stageLocalRelease(
+          root,
+          { file: archive, sha256, size: Number(size) },
+          progress,
+          installedVersion,
+        );
+        if (selected === installedVersion) {
+          console.log("F5 is already up to date.");
+          return true;
+        }
+      } else {
+        const release = await fetchRelease(readOption("--manifest", RELEASE_MANIFEST_URL));
+        if (
+          installedVersion !== undefined &&
+          compareCliReleaseVersions(release.version, installedVersion) <= 0
+        ) {
+          console.log("F5 is already up to date; no archive downloaded.");
+          return true;
+        }
+        selected = await stageRelease(root, release, progress);
+      }
+      if (command === "stage") {
+        // Another workstation may have staged a newer runtime; never replace it with an older one.
+        const current = await readJson(stagedFile).catch(() => undefined);
+        const stagedVersion =
+          current && typeof current === "object" && "version" in current
+            ? (current as { version: unknown }).version
+            : undefined;
+        if (
+          typeof stagedVersion === "string" &&
+          (() => {
+            try {
+              return compareCliReleaseVersions(versionToken(stagedVersion), selected) > 0;
+            } catch {
+              return false;
+            }
+          })()
+        ) {
+          console.log(`F5 ${stagedVersion} is already staged; keeping it.`);
+          return true;
+        }
+        await atomicJson(stagedFile, { schemaVersion: 1, version: selected });
+        console.log(`Staged F5 ${selected}. Run f5 update --staged ${selected} to activate it.`);
         return true;
       }
-      const selected = await stageRelease(root, release, (message) => console.log(message));
       await installLauncher(root, selected);
       if (command === "install") {
         await atomicJson(path.join(root, "current.json"), {
@@ -197,6 +299,7 @@ export async function runDistributionCommand(args: readonly string[]): Promise<b
         );
       } else {
         const request = await requestUpdate(root, selected);
+        await fs.rm(stagedFile, { force: true });
         console.log(
           `Update ${request.id} staged. Use f5 update-status to check its correlated outcome.`,
         );

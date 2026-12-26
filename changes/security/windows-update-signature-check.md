@@ -1,0 +1,1 @@
+- Fail Windows update verification if the signature check is skipped on either attempt.

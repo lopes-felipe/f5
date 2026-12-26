@@ -27,7 +27,10 @@ it.layer(NodeServices.layer)("local thread PR context", (it) => {
       yield* sql`INSERT INTO projection_thread_pull_requests VALUES ('other','other-thread','github','github.com','team/other',1,'PRIVATE_OTHER_THREAD','https://github.com/team/other/pull/1','999')`;
       const all = yield* readThreadPullRequestLinks(threadId);
       const title = yield* readThreadPullRequestLinks(threadId, 5);
+      const batch = yield* readThreadPullRequestLinks(threadId, "all");
       assert.lengthOf(all, 50);
+      assert.lengthOf(batch, 55);
+      assert.notInclude(JSON.stringify(batch), "PRIVATE_OTHER_THREAD");
       assert.deepEqual(
         title.map((link) => link.title),
         ["PR 54", "PR 53", "PR 52", "PR 51", "PR 50"],

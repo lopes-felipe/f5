@@ -1,11 +1,14 @@
 import { type ModelSelection, type ServerProvider } from "@t3tools/contracts";
 import { useState } from "react";
 import { useSettings, useUpdateSettings } from "../../hooks/useSettings";
+import { pickSettings } from "../../hooks/settingsSelection";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { GenerationModelPicker } from "./GenerationModelPicker";
 
+const selectSessionNotesSettings = pickSettings(["sessionNotesModelSelection"]);
+
 export function SessionNotesSettings({ providers }: { providers: ReadonlyArray<ServerProvider> }) {
-  const settings = useSettings();
+  const settings = useSettings(selectSessionNotesSettings);
   const { updateSettings } = useUpdateSettings();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -25,7 +28,7 @@ export function SessionNotesSettings({ providers }: { providers: ReadonlyArray<S
     setSaving(true);
     setError(null);
     try {
-      await updateSettings({ sessionNotesModelSelection: next });
+      await updateSettings({ sessionNotesModelSelection: next }, { reportErrors: false });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not save summary settings.");
     } finally {

@@ -3,6 +3,9 @@ import { resolvePastedPath } from "@t3tools/shared/path";
 
 import { buildAppSettingsPatch } from "../../../appSettings";
 import { ProjectIcon } from "../../ProjectIcon";
+import { ProjectPinButton, ProjectArchiveButton } from "../../ProjectPinButton";
+import { useSettings, useUpdateSettings } from "../../../hooks/useSettings";
+import { DEFAULT_UNIFIED_WEB_SETTINGS, pickSettings } from "../../../hooks/settingsSelection";
 import { useSettingsRouteContext } from "../SettingsRouteContext";
 import { SettingsCard } from "../SettingsCard";
 import { Button } from "../../ui/button";
@@ -12,9 +15,13 @@ export { PROJECTS_SETTINGS_DESCRIPTORS } from "./ProjectsSettings.descriptors";
 
 const ADD_PROJECT_KEYS = ["addProjectBaseDirectory"] as const;
 
+const selectProjectsSettings = pickSettings(["addProjectBaseDirectory", "projectsRoot"]);
+
 export function ProjectsSettings() {
-  const { settings, defaults, updateSettings, projects, projectsHydrated } =
-    useSettingsRouteContext();
+  const { projects, projectsHydrated } = useSettingsRouteContext();
+  const settings = useSettings(selectProjectsSettings);
+  const { updateSettings } = useUpdateSettings();
+  const defaults = DEFAULT_UNIFIED_WEB_SETTINGS;
 
   return (
     <>
@@ -50,17 +57,21 @@ export function ProjectsSettings() {
                     </p>
                   </div>
                 </div>
-                <Button
-                  size="xs"
-                  variant="outline"
-                  className="shrink-0"
-                  aria-label={`Configure ${project.name}`}
-                  render={
-                    <Link to="/settings" search={{ category: "project", project: project.id }} />
-                  }
-                >
-                  Configure
-                </Button>
+                <div className="flex shrink-0 items-center gap-2">
+                  <ProjectPinButton project={project} />
+                  <ProjectArchiveButton project={project} />
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    className="shrink-0"
+                    aria-label={`Configure ${project.name}`}
+                    render={
+                      <Link to="/settings" search={{ category: "project", project: project.id }} />
+                    }
+                  >
+                    Configure
+                  </Button>
+                </div>
               </li>
             ))}
           </ul>
@@ -108,6 +119,7 @@ export function ProjectsSettings() {
       </SettingsCard>
 
       <SettingsCard
+        settingId="projects.projects-root"
         title="New projects"
         description="New project creates a folder here, initializes Git and makes a first commit. Leave blank to use f5-projects in your home folder (another profile gets its own folder)."
       >

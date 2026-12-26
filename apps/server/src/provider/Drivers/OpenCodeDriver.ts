@@ -15,10 +15,12 @@ import { makeProviderLimits } from "../../usage/providerLimits.ts";
  */
 import { OpenCodeSettings, ProviderDriverKind, type ServerProvider } from "@t3tools/contracts";
 import { Duration, Effect, FileSystem, Path, Schema, Stream } from "effect";
+import { mcpHubAdapterOption } from "../../mcp/hub/McpHub.ts";
 import { ChildProcessSpawner } from "effect/unstable/process";
 
 import { makeOpenCodeTextGeneration } from "../../git/Layers/OpenCodeTextGeneration.ts";
 import { ServerConfig } from "../../config.ts";
+import { makeOpenCodeUsageHistory } from "../../usage/externalProviderHistory.ts";
 import { ProviderDriverError } from "../Errors.ts";
 import { makeOpenCodeAdapter } from "../Layers/OpenCodeAdapter.ts";
 import {
@@ -82,6 +84,10 @@ export const OpenCodeDriver: ProviderDriver<OpenCodeSettings, OpenCodeDriverEnv>
         driverKind: DRIVER_KIND,
         instanceId,
       });
+      const usageHistory = yield* makeOpenCodeUsageHistory(
+        processEnv,
+        enabled && !config.serverUrl,
+      );
       const stampIdentity = withInstanceIdentity({
         instanceId,
         displayName,
@@ -93,6 +99,7 @@ export const OpenCodeDriver: ProviderDriver<OpenCodeSettings, OpenCodeDriverEnv>
       const adapter = yield* makeOpenCodeAdapter(effectiveConfig, {
         instanceId,
         environment: processEnv,
+        ...(yield* mcpHubAdapterOption),
         ...(eventLoggers.native ? { nativeEventLogger: eventLoggers.native } : {}),
       });
       const accountUsage = yield* makeProviderLimits({
@@ -148,6 +155,7 @@ export const OpenCodeDriver: ProviderDriver<OpenCodeSettings, OpenCodeDriverEnv>
         snapshot,
         adapter,
         accountUsage,
+        usageHistory,
         textGeneration,
       } satisfies ProviderInstance;
     }),

@@ -1,4 +1,3 @@
-import { DesktopAppActivationCoordinator } from "../components/DesktopAppActivationCoordinator";
 import { RunningThreadSync } from "../components/RunningThreadSync";
 import { createOrchestrationSyncController } from "../orchestration/syncController";
 export {
@@ -10,7 +9,7 @@ export {
 import { usePreviewArtifactRetentionSync } from "../hooks/usePreviewArtifactRetentionSync";
 import { useMigrateClientSettings } from "../hooks/useMigrateClientSettings";
 
-import { type ProviderInstanceId } from "@t3tools/contracts";
+import { type ProviderInstanceId, type ServerConfig } from "@t3tools/contracts";
 import {
   Outlet,
   Link,
@@ -19,7 +18,12 @@ import {
   useNavigate,
   useRouterState,
 } from "@tanstack/react-router";
-import { useEffect, useRef } from "react";
+import { lazy, Suspense, useEffect, useRef } from "react";
+const DesktopAppActivationCoordinator = lazy(() =>
+  import("../components/DesktopAppActivationCoordinator").then((module) => ({
+    default: module.DesktopAppActivationCoordinator,
+  })),
+);
 import { QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { APP_DISPLAY_NAME } from "../branding";
@@ -39,6 +43,7 @@ import { useRecoveryStateStore } from "../recoveryStateStore";
 import { useStore } from "../store";
 import { useTerminalStateStore } from "../terminalStateStore";
 
+import { AppIconEffects } from "../appIcon";
 import { type AppSettings, updateAppSettings, useAppSettingsSelector } from "../appSettings";
 import { HtmlPreviewHost } from "../components/HtmlPreviewHost";
 
@@ -50,6 +55,7 @@ import { type ThreadWarmProfile } from "../lib/threadPreload";
 import { startThreadDetailRetention } from "../lib/threadDetailRetention";
 
 import { startWorkspaceWatchSync } from "../lib/workspaceWatch";
+import { fetchStartupSnapshot, startupSnapshotCache } from "../orchestration/startupSnapshotCache";
 
 export const Route = createRootRouteWithContext<{
   queryClient: QueryClient;
@@ -105,6 +111,7 @@ function RootRouteView() {
         <ToastProvider position={toastPosition}>
           <AnchoredToastProvider>
             <EventRouter />
+            <AppIconEffects />
             <RunningThreadSync />
             <DesktopProjectBootstrap />
             <HtmlPreviewHost />
@@ -143,6 +150,11 @@ function selectRootSettings(settings: AppSettings) {
   };
 }
 
+/** Undefined while a config has no provider list yet, so advisories are not pruned early. */
+function selectRootProviders(config: ServerConfig): ServerConfig["providers"] | undefined {
+  return config.providers;
+}
+
 function EventRouter() {
   const applyDomainEvent = useStore((store) => store.applyDomainEvent);
   const applyDomainEventBatch = useStore((store) => store.applyDomainEventBatch);
@@ -156,7 +168,11 @@ function EventRouter() {
   const markRecoveryComplete = useRecoveryStateStore((store) => store.markRecoveryComplete);
   const syncThreadTailDetails = useStore((store) => store.syncThreadTailDetails);
   const queryClient = useQueryClient();
-  const serverConfigQuery = useQuery(serverConfigQueryOptions());
+  // Only the provider list: config pushes for settings or keybindings skip this router.
+  const { data: providers } = useQuery({
+    ...serverConfigQueryOptions(),
+    select: selectRootProviders,
+  });
   const navigate = useNavigate();
   const settings = useAppSettingsSelector(selectRootSettings);
   const updateSettings = updateAppSettings;
@@ -192,7 +208,6 @@ function EventRouter() {
   };
 
   useEffect(() => {
-    const providers = serverConfigQuery.data?.providers;
     if (!providers) return;
     const dismissed = settings.dismissedProviderUpdateAdvisories;
     const providerIds = new Set(providers.map((provider) => provider.instanceId));
@@ -205,11 +220,7 @@ function EventRouter() {
       return;
     }
     updateSettings({ dismissedProviderUpdateAdvisories: pruned });
-  }, [
-    serverConfigQuery.data?.providers,
-    settings.dismissedProviderUpdateAdvisories,
-    updateSettings,
-  ]);
+  }, [providers, settings.dismissedProviderUpdateAdvisories, updateSettings]);
 
   useEffect(() => {
     const api = readNativeApi();
@@ -228,6 +239,8 @@ function EventRouter() {
       navigate,
       updateSettings,
       queryClient,
+      ...(window.desktopBridge ? { startupCache: startupSnapshotCache } : {}),
+      readHttpStartupSnapshot: fetchStartupSnapshot,
       pathnameRef,
       visibleRouteMatchRef,
       handledBootstrapThreadIdRef,
@@ -274,5 +287,10 @@ function EventRouter() {
 
 function DesktopProjectBootstrap() {
   // Desktop hydration runs through EventRouter project + orchestration sync.
-  return <DesktopAppActivationCoordinator />;
+  if (typeof window === "undefined" || !window.desktopBridge?.takeAppActivations) return null;
+  return (
+    <Suspense fallback={null}>
+      <DesktopAppActivationCoordinator />
+    </Suspense>
+  );
 }

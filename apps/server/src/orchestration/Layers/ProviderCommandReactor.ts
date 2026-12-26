@@ -1,6 +1,12 @@
 import { timeOrderedUuid } from "@t3tools/shared/ids";
+import { readThreadAfterContextBoundary } from "../contextBoundary.ts";
 import { assertScheduledDeliveryAllowed } from "../../scheduledTasks/deliveryGate.ts";
-import { readMcpAppModelContext } from "../../mcpApps/McpAppContext.ts";
+import {
+  appContextSessionKey,
+  readPendingAppContext,
+  recordAppContextDelivered,
+  turnCarriesAppContext,
+} from "../../mcpApps/McpAppContext.ts";
 import { MCP_APP_PROVIDERS } from "@t3tools/shared/mcpApp";
 import { registerShutdown } from "../../shutdown.ts";
 import { ProviderControlTarget } from "../../provider/controlTarget.ts";
@@ -8,7 +14,7 @@ import { isControlEvent } from "../commandAdmission.ts";
 import { ServerConfig } from "../../config.ts";
 import { withRepositoryLifecycleLock } from "../../project/Layers/WorktreeLifecycleCoordinator.ts";
 import { dispatchVerifiedWorkspace } from "../../project/workspaceTransitionContext.ts";
-import { buildGeneratedWorktreeBranchName } from "../../git/worktreeBranchNames.ts";
+import { buildFinalBranchName } from "@t3tools/shared/branchNaming";
 import { WorktreePreparation } from "../../project/Services/WorktreePreparation.ts";
 import { deriveProviderInstanceConfigMap } from "../../provider/Layers/ProviderInstanceRegistryHydration.ts";
 import { makeOperationGate } from "../../provider/operationGate.ts";
@@ -26,7 +32,11 @@ import { readCodexMcpOAuthCallbackConfig } from "@t3tools/shared/mcpTranslation"
 import { readSubmissionSource } from "../../provider/submissionProvenance.ts";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { readProjectSettings } from "../../project/projectSettings";
-import { isTemporaryWorktreeBranch } from "../../git/worktreePaths.ts";
+import { isPlaceholderBranch } from "../../git/worktreePaths.ts";
+import {
+  implementationWorkspaceRoot,
+  verifyLocalWorkflowCheckout,
+} from "../localWorkflowCheckout.ts";
 import { ensureWorkspaceDirectory } from "../../provider/workspaceDirectory.ts";
 import {
   PROVIDER_CONTEXT_HANDOFF_ACTIVITY_KIND,
@@ -37,6 +47,7 @@ import {
   DEFAULT_NEW_THREAD_TITLE,
   defaultInstanceIdForDriver,
   EventId,
+  type ExpectedLocalCheckout,
   type ModelSelection,
   type McpApplyToLiveSessionsResult,
   type McpLiveSessionReloadFailure,
@@ -47,7 +58,6 @@ import {
   ProjectId,
   ProviderDriverKind,
   type ProviderInstanceId,
-  type ProjectMemory,
   type OrchestrationThread,
   type ProviderModelOptions,
   type ProviderKind,
@@ -56,10 +66,11 @@ import {
   ThreadId,
   type ProviderSession,
   type RuntimeMode,
+  type ShipPolicyMode,
   type TurnId,
   type WorkflowTurnExecutionProfile,
 } from "@t3tools/contracts";
-import { Cause, Effect, Layer, Option, Schema, Scope, Stream } from "effect";
+import { Cause, Data, Effect, Layer, Option, Schema, Scope, Stream } from "effect";
 import { makeBackgroundWorker } from "../../backgroundWorker.ts";
 import { estimateMessageContextCharacters, inferProviderForModel } from "@t3tools/shared/model";
 import { getProviderTurnInputLengthIssue } from "@t3tools/shared/providerInput";
@@ -136,14 +147,17 @@ import { estimateProviderInstructionTokens } from "../../provider/contextTokenEs
 import { resolveModelContextWindowTokens } from "../../provider/modelContextWindowMetadata.ts";
 import type { ProviderRuntimeBinding } from "../../provider/Services/ProviderSessionDirectory.ts";
 import { OrchestrationEngineService } from "../Services/OrchestrationEngine.ts";
-import { buildThreadResumeContext, buildThreadCompactionTranscript } from "../compactionService.ts";
+import { buildThreadCompactionTranscript } from "../compactionService.ts";
+import {
+  buildThreadInstructionContext,
+  deriveThreadTurnCount,
+} from "../threadSessionInstructions.ts";
 import { formatCompactSummary, getCompactPrompt } from "../compactionPrompts.ts";
 import { resolveOneOffPromptRoute } from "../oneOffPromptRouting.ts";
 import {
   ProviderCommandReactor,
   type ProviderCommandReactorShape,
 } from "../Services/ProviderCommandReactor.ts";
-import { toCodexProviderStartOptions } from "../../provider/codexProviderOptions.ts";
 import {
   readThreadPullRequestLinks,
   threadTitlePullRequestContext,
@@ -188,6 +202,16 @@ type ProviderIntentEvent = Extract<
       | "thread.archived";
   }
 >;
+
+/** Fixed messages for an MCP app reconnect; they reach the untrusted app document. */
+const APP_SESSION_UNAVAILABLE = "This thread is unavailable.";
+const APP_SESSION_OTHER_PROVIDER =
+  "This app belongs to an earlier provider session in this thread.";
+const APP_SESSION_RESUME_FAILED =
+  "The app's session could not be resumed. Send a message to reconnect.";
+class AppSessionResumeError extends Data.TaggedError("AppSessionResumeError")<{
+  readonly message: string;
+}> {}
 
 function toNonEmptyProviderInput(value: string | undefined): string | undefined {
   const normalized = value?.trim();
@@ -264,55 +288,11 @@ function hasEligibleFirstUserMessage(thread: OrchestrationThread, messageId: str
   );
 }
 
-function deriveThreadTurnCount(thread: OrchestrationThread): number {
-  const turnIds = new Set<string>();
-  if (thread.latestTurn) {
-    turnIds.add(thread.latestTurn.turnId);
-  }
-  for (const message of thread.messages) {
-    if (message.turnId) {
-      turnIds.add(message.turnId);
-    }
-  }
-  for (const activity of thread.activities) {
-    if (activity.turnId) {
-      turnIds.add(activity.turnId);
-    }
-  }
-  const checkpointTurnCount = thread.checkpoints.reduce(
-    (maxTurnCount, checkpoint) => Math.max(maxTurnCount, checkpoint.checkpointTurnCount),
-    0,
-  );
-  return Math.max(turnIds.size, checkpointTurnCount);
-}
-
 function hasPriorConversationContext(thread: OrchestrationThread): boolean {
   return (
     thread.messages.some((message) => message.role === "assistant") ||
     deriveThreadTurnCount(thread) > 1
   );
-}
-
-function buildThreadInstructionContext(input: {
-  readonly thread: OrchestrationThread;
-  readonly projectTitle?: string;
-  readonly projectMemories: ReadonlyArray<ProjectMemory>;
-  readonly cwd?: string;
-  readonly turnCount: number;
-  readonly workflowExecutionProfile?: WorkflowTurnExecutionProfile;
-}): Partial<SharedInstructionInput> {
-  return {
-    ...(input.projectTitle ? { projectTitle: input.projectTitle } : {}),
-    ...(input.projectMemories.length > 0 ? { projectMemories: input.projectMemories } : {}),
-    threadTitle: input.thread.title,
-    turnCount: input.turnCount,
-    ...(input.cwd ? { cwd: input.cwd } : {}),
-    runtimeMode: input.thread.runtimeMode,
-    ...(input.workflowExecutionProfile
-      ? { workflowExecutionProfile: input.workflowExecutionProfile }
-      : {}),
-    ...buildThreadResumeContext(input.thread),
-  };
 }
 
 function isUnknownPendingApprovalRequestError(cause: Cause.Cause<ProviderServiceError>): boolean {
@@ -406,6 +386,18 @@ export function toPreSendDeliveryError(error: unknown): ProviderTurnDeliveryErro
 /** Room the adapters' own per-turn runtime context takes next to the request. */
 const HANDOFF_RUNTIME_CONTEXT_CHARS = 2_000;
 
+interface AppContextForTurn {
+  readonly text: string;
+  /** Records the delivery; run only after the provider accepted the turn. */
+  readonly commit: Effect.Effect<void>;
+}
+const NO_APP_CONTEXT: AppContextForTurn = { text: "", commit: Effect.void };
+/**
+ * Providers whose turns carry app state. Pi has no MCP Apps, but it reads interactive page
+ * state; ACP providers have nowhere to put it yet.
+ */
+const APP_CONTEXT_PROVIDERS: ReadonlySet<string> = new Set([...MCP_APP_PROVIDERS, "pi"]);
+
 function providerSwitchRefused(detail: string, retryable = true): ProviderTurnDeliveryError {
   return new ProviderTurnDeliveryError({ certainty: "not_sent", retryable, detail });
 }
@@ -495,13 +487,63 @@ const make = Effect.gen(function* () {
   const deliveryRepository = yield* Effect.serviceOption(ProviderTurnDeliveryRepository);
   const instanceRegistry = yield* Effect.serviceOption(ProviderInstanceRegistry);
   const backgroundWork = yield* Effect.serviceOption(ThreadBackgroundWork);
-  const appContextForTurn = (threadId: ThreadId, provider: ProviderKind | undefined) =>
-    provider !== undefined && MCP_APP_PROVIDERS.has(provider) && Option.isSome(sqlOption)
-      ? readMcpAppModelContext(threadId, provider).pipe(
-          Effect.provideService(SqlClient.SqlClient, sqlOption.value),
-        )
-      : Effect.succeed("");
   const providerSessionDirectory = yield* ProviderSessionDirectory;
+  const appSessionKey = (threadId: ThreadId, provider: ProviderKind) =>
+    providerSessionDirectory.getBinding(threadId).pipe(
+      Effect.map((binding) =>
+        appContextSessionKey(provider, Option.getOrUndefined(binding)?.resumeCursor),
+      ),
+      Effect.orElseSucceed(() => appContextSessionKey(provider, null)),
+    );
+  /**
+   * The app state this turn carries: only what the provider session has not received. `commit`
+   * records it once the turn reached the provider; a turn that never did sends it again.
+   */
+  const appContextForTurn = (
+    threadId: ThreadId,
+    provider: ProviderKind | undefined,
+    text: string | undefined,
+  ) => {
+    if (
+      provider === undefined ||
+      !APP_CONTEXT_PROVIDERS.has(provider) ||
+      Option.isNone(sqlOption) ||
+      // A turn that drops the state must not record it as delivered.
+      !turnCarriesAppContext(provider, text)
+    )
+      return Effect.succeed<AppContextForTurn>(NO_APP_CONTEXT);
+    const sql = sqlOption.value;
+    return Effect.gen(function* () {
+      const thread = yield* resolveThread(threadId);
+      const pending = yield* readPendingAppContext({
+        threadId,
+        provider,
+        sessionKey: yield* appSessionKey(threadId, provider),
+        resetAfter: thread?.compaction?.createdAt,
+        includePages: yield* serverSettings.getSettings.pipe(
+          Effect.map((settings) => settings.htmlRenderInteractivity === true),
+          Effect.orElseSucceed(() => false),
+        ),
+      });
+      // The session's resume id can first appear once the turn starts, so it is read again.
+      const commit =
+        pending.entries.length === 0
+          ? Effect.void
+          : appSessionKey(threadId, provider).pipe(
+              Effect.flatMap((sessionKey) =>
+                recordAppContextDelivered({ threadId, sessionKey, entries: pending.entries }),
+              ),
+              Effect.provideService(SqlClient.SqlClient, sql),
+              Effect.catchCause((cause) =>
+                Effect.logWarning("failed to record app context delivery", {
+                  threadId,
+                  cause: Cause.pretty(cause),
+                }),
+              ),
+            );
+      return { text: pending.text, commit } satisfies AppContextForTurn;
+    }).pipe(Effect.provideService(SqlClient.SqlClient, sql));
+  };
   const projectMcpConfigService = yield* ProjectMcpConfigService;
   const git = yield* GitCore;
   const workspaceConfig = yield* ServerConfig;
@@ -519,6 +561,8 @@ const make = Effect.gen(function* () {
       return project ? (yield* readProjectSettings(global, project)).settings : global;
     });
   const threadModelOptions = new Map<string, ProviderModelOptions>();
+  /** The delivery policy mode each live session was started with. */
+  const sessionShipPolicyModes = new Map<ThreadId, ShipPolicyMode>();
   // Keep failed shutdowns until the adapter confirms success. Tombstones seed
   // this work again at startup, so a restart cannot forget a surviving runtime.
   const deletedSessionStops = new Map<ThreadId, { attempts: number; retryAt: number }>();
@@ -548,6 +592,7 @@ const make = Effect.gen(function* () {
           Effect.sync(() => {
             threadProviderOptions.delete(threadId);
             threadModelOptions.delete(threadId);
+            sessionShipPolicyModes.delete(threadId);
           }),
         ),
       ),
@@ -943,18 +988,26 @@ const make = Effect.gen(function* () {
     readonly threadId: ThreadId;
     readonly session: OrchestrationSession;
     readonly createdAt: string;
+    readonly rebindLiveSession?: boolean;
   }) =>
     orchestrationEngine.dispatch({
       type: "thread.session.set",
       commandId: serverCommandId("provider-session-set"),
       threadId: input.threadId,
       session: input.session,
+      ...(input.rebindLiveSession ? { rebindLiveSession: true } : {}),
       createdAt: input.createdAt,
     });
 
   const resolveThread = Effect.fnUntraced(function* (threadId: ThreadId) {
     const readModel = yield* orchestrationEngine.getReadModel();
     return readModel.threads.find((entry) => entry.id === threadId);
+  });
+  const resolveProviderThread = Effect.fnUntraced(function* (threadId: ThreadId) {
+    const thread = yield* resolveThread(threadId);
+    return thread
+      ? yield* readThreadAfterContextBoundary(thread, Option.getOrUndefined(sqlOption), true)
+      : thread;
   });
 
   const resolveActiveThread = Effect.fnUntraced(function* (threadId: ThreadId) {
@@ -968,7 +1021,7 @@ const make = Effect.gen(function* () {
     reportFailure = true,
   ) {
     const readModel = yield* orchestrationEngine.getReadModel();
-    const thread = readModel.threads.find((entry) => entry.id === threadId);
+    const thread = yield* resolveProviderThread(threadId);
     if (!thread) {
       return yield* new ProviderTurnDeliveryError({
         certainty: "not_sent",
@@ -1017,7 +1070,7 @@ const make = Effect.gen(function* () {
     workflowExecutionProfile?: WorkflowTurnExecutionProfile,
     reportWorkspaceFailure = true,
   ) {
-    const { thread, project, effectiveCwd, scratch } = yield* resolveThreadWorkspaceContext(
+    const { thread, project, effectiveCwd } = yield* resolveThreadWorkspaceContext(
       threadId,
       "start",
       reportWorkspaceFailure,
@@ -1028,18 +1081,26 @@ const make = Effect.gen(function* () {
       projectWorkspaceRoot: project?.workspaceRoot ?? null,
       effectiveCwd: effectiveCwd ?? null,
     });
-    const activeProjectMemories = (scratch ? [] : (project?.memories ?? [])).filter(
-      (memory) => memory.deletedAt === null,
+    const { branchNamePrefix, shipPolicyMode } = yield* settingsForThread(thread).pipe(
+      Effect.map((settings) => ({
+        branchNamePrefix: settings.sourceControlWriting.branchNamePrefix,
+        shipPolicyMode: settings.shipPolicy.mode,
+      })),
+      Effect.orElseSucceed(() => ({ branchNamePrefix: "", shipPolicyMode: undefined })),
     );
     const instructionContext = buildThreadInstructionContext({
       thread,
-      ...(!scratch && project?.title ? { projectTitle: project.title } : {}),
-      projectMemories: activeProjectMemories,
-      ...(effectiveCwd ? { cwd: effectiveCwd } : {}),
-      turnCount: deriveThreadTurnCount(thread),
-      ...(workflowExecutionProfile ? { workflowExecutionProfile } : {}),
+      project,
+      cwd: effectiveCwd,
+      workflowExecutionProfile,
+      branchNamePrefix,
+      shipPolicyMode,
     });
-    return { thread, instructionContext, effectiveCwd };
+    return {
+      thread,
+      instructionContext,
+      effectiveCwd,
+    };
   });
 
   const resolveThreadSessionStartContext = Effect.fnUntraced(function* (
@@ -1068,6 +1129,9 @@ const make = Effect.gen(function* () {
     readonly desiredRuntimeMode: RuntimeMode;
     readonly desiredModel?: string;
     readonly instructionContext: Partial<SharedInstructionInput>;
+    readonly freshCompactionLaunch?: boolean;
+    /** The session is the one the thread already runs, not a started or replaced one. */
+    readonly rebind?: boolean;
   }) =>
     Effect.promise(() =>
       estimateProviderInstructionTokens({
@@ -1079,12 +1143,20 @@ const make = Effect.gen(function* () {
     ).pipe(
       Effect.flatMap((instructionTokens) =>
         Effect.sync(() => {
-          const estimatedContextTokens =
-            instructionTokens + threadMessageContextCharacters(input.thread);
-          const modelContextWindowTokens = resolveModelContextWindowTokens({
-            provider: input.session.provider,
-            model: input.session.model ?? input.desiredModel ?? input.thread.model,
-          });
+          const estimatedContextTokens = input.freshCompactionLaunch
+            ? instructionTokens
+            : input.thread.compaction?.freshSessionRecordId &&
+                input.thread.estimatedContextTokens != null
+              ? input.thread.estimatedContextTokens
+              : instructionTokens + threadMessageContextCharacters(input.thread);
+          const modelContextWindowTokens =
+            (input.freshCompactionLaunch
+              ? input.thread.compaction?.modelContextWindowTokens
+              : undefined) ||
+            resolveModelContextWindowTokens({
+              provider: input.session.provider,
+              model: input.session.model ?? input.desiredModel ?? input.thread.model,
+            });
           const providerContextTokens =
             input.thread.session?.estimatedContextTokens ??
             input.thread.estimatedContextTokens ??
@@ -1094,6 +1166,7 @@ const make = Effect.gen(function* () {
             input.thread.modelContextWindowTokens ??
             undefined;
           const shouldPreserveProviderTokenUsage =
+            !input.freshCompactionLaunch &&
             input.thread.session?.tokenUsageSource === "provider" &&
             input.thread.session.providerName === input.session.provider &&
             providerContextTokens !== undefined;
@@ -1130,6 +1203,9 @@ const make = Effect.gen(function* () {
           Effect.flatMap((tokenUsage) =>
             setThreadSession({
               threadId: input.thread.id,
+              // Only a re-bind of the live session may keep its running turn;
+              // the decider checks current state at write time.
+              ...(input.rebind ? { rebindLiveSession: true } : {}),
               session: {
                 threadId: input.thread.id,
                 status: mapProviderSessionStatusToOrchestrationStatus(input.session.status),
@@ -1168,6 +1244,7 @@ const make = Effect.gen(function* () {
       readonly reportWorkspaceFailure?: boolean;
       /** For an automation's turn: a new session asks no consent, and none restarts for one. */
       readonly unattended?: boolean;
+      readonly freshContext?: boolean;
       /**
        * Set only for an ordinary turn. A switch to another provider instance then
        * hands this conversation off instead of resetting the agent's context.
@@ -1371,6 +1448,7 @@ const make = Effect.gen(function* () {
          * never restore the compaction summary and transcripts next to it.
          */
         readonly carriesHandoff?: boolean;
+        readonly discardResumeCursor?: boolean;
       }) => {
         const providerForStart = input?.provider ?? preferredProvider;
         const startInstructionContext = input?.carriesHandoff
@@ -1470,6 +1548,7 @@ const make = Effect.gen(function* () {
               ? withoutTranscriptIncomplete(input?.resumeCursor)
               : input?.resumeCursor;
           const startInput = {
+            ...(input?.discardResumeCursor ? { discardResumeCursor: true } : {}),
             threadId,
             projectId: thread.projectId,
             ...(providerForStart ? { provider: providerForStart } : {}),
@@ -1498,6 +1577,7 @@ const make = Effect.gen(function* () {
           };
           yield* requireDeliverableThread(threadId);
           const started = yield* providerService.startSession(threadId, startInput);
+          sessionShipPolicyModes.set(threadId, instructionContext.shipPolicyMode ?? "off");
           const expectedIdentity = nativeSessionIdentity(started.provider, input?.resumeCursor);
           if (
             needsNativeRecovery &&
@@ -1529,12 +1609,22 @@ const make = Effect.gen(function* () {
         }).pipe(Effect.withSpan("provider.start-session"));
       };
 
-      const bindSessionToThread = (session: ProviderSession) =>
+      /**
+       * `start`: a started or replaced session. `fresh-compaction`: a session
+       * launched to continue from a compaction. `rebind`: the live session the
+       * thread already runs, which may keep its running turn.
+       */
+      const bindSessionToThread = (
+        session: ProviderSession,
+        mode: "start" | "fresh-compaction" | "rebind" = "start",
+      ) =>
         bindSessionToThreadWithContext({
           thread,
           session,
           createdAt,
           desiredRuntimeMode,
+          freshCompactionLaunch: mode === "fresh-compaction",
+          rebind: mode === "rebind",
           ...(desiredModel ? { desiredModel } : {}),
           instructionContext: {
             ...instructionContext,
@@ -1543,6 +1633,55 @@ const make = Effect.gen(function* () {
         });
 
       const activeSession = yield* resolveActiveSession(threadId);
+      if (Option.isSome(sqlOption)) {
+        const boundary = yield* sqlOption.value.unsafe<{ prepared: number; messageId: string }>(
+          "SELECT prepared, message_id AS messageId FROM thread_context_boundaries WHERE thread_id = ?",
+          [threadId],
+        );
+        if (boundary[0]?.prepared === 0) {
+          if (activeSession) yield* providerService.stopSession({ threadId });
+          if (Option.isSome(handoffStates)) {
+            const state = yield* handoffStates.value.get(threadId);
+            if (state) {
+              const updated = yield* handoffStates.value.compareAndSet({
+                threadId,
+                expectedRevision: state.revision,
+                pending: null,
+                parked: {},
+              });
+              if (!updated)
+                return yield* Effect.fail(
+                  new Error("Session context changed. Retry the fresh send."),
+                );
+            }
+          }
+          const started = yield* startProviderSession({
+            carriesHandoff: true,
+            discardResumeCursor: true,
+          });
+          yield* bindSessionToThread(started, "fresh-compaction");
+          yield* sqlOption.value.unsafe(
+            "UPDATE thread_context_boundaries SET prepared = 1 WHERE thread_id = ?",
+            [threadId],
+          );
+          yield* orchestrationEngine.dispatch({
+            type: "thread.activity.append",
+            commandId: serverCommandId("fresh-context"),
+            threadId,
+            createdAt,
+            activity: {
+              id: EventId.makeUnsafe("fresh-context:" + threadId + ":" + createdAt),
+              kind: "session.context-reset",
+              tone: "info",
+              summary: "New session",
+              payload: { freshContext: true, messageId: boundary[0].messageId },
+              turnId: null,
+              createdAt,
+            },
+          });
+          return threadId;
+        }
+      }
       const computerPolicy = yield* resolveAgentBrowserPolicy(threadId);
       const supportsComputer = preferredProvider === "claudeAgent" || preferredProvider === "codex";
       const computerSelection = (yield* resolveProviderComputerBackendSelection(preferredProvider, {
@@ -1929,6 +2068,12 @@ const make = Effect.gen(function* () {
           currentSessionCwd !== desiredSessionCwd;
         const shouldRestartForWorkflowExecutionProfileChange =
           activeWorkflowExecutionProfile !== desiredWorkflowExecutionProfile;
+        // The delivery policy lives in the session's instructions: turning it on or off must reach
+        // a running session, so restart it (keeping the conversation) when the mode changed.
+        const startedShipPolicyMode = sessionShipPolicyModes.get(threadId);
+        const shouldRestartForShipPolicyChange =
+          startedShipPolicyMode !== undefined &&
+          startedShipPolicyMode !== (instructionContext.shipPolicyMode ?? "off");
 
         if (
           !runtimeModeChanged &&
@@ -1941,10 +2086,11 @@ const make = Effect.gen(function* () {
           !shouldRestartForComputerUseChange &&
           !shouldRestartForChromeLaunchChange &&
           !shouldRestartForCwdChange &&
-          !shouldRestartForWorkflowExecutionProfileChange
+          !shouldRestartForWorkflowExecutionProfileChange &&
+          !shouldRestartForShipPolicyChange
         ) {
           if (activeSession) {
-            yield* bindSessionToThread(activeSession);
+            yield* bindSessionToThread(activeSession, "rebind");
           }
           yield* recordEffectiveStartConfig();
           yield* Effect.annotateCurrentSpan({
@@ -1978,6 +2124,7 @@ const make = Effect.gen(function* () {
           ...(shouldRestartForWorkflowExecutionProfileChange
             ? ["workflow-execution-profile-changed"]
             : []),
+          ...(shouldRestartForShipPolicyChange ? ["ship-policy-changed"] : []),
         ];
         yield* Effect.annotateCurrentSpan({
           "provider.session_decision": "restart",
@@ -2067,6 +2214,20 @@ const make = Effect.gen(function* () {
         persistedBinding.resumeCursor !== null
           ? persistedBinding.resumeCursor
           : undefined;
+      const retiredGeneration = thread.compaction?.retiredSessionGeneration;
+      const freshCompactionLaunch = Boolean(
+        thread.compaction?.freshSessionRecordId &&
+        resumeCursorForStoppedSession === undefined &&
+        !startCarriesHandoff &&
+        (retiredGeneration === undefined
+          ? persistedBinding === undefined
+          : persistedProviderMatches &&
+            persistedInstanceMatches &&
+            persistedCwdMatches &&
+            persistedBinding?.status === "stopped" &&
+            readPersistedSessionGeneration(persistedBinding.runtimePayload) ===
+              retiredGeneration + 1),
+      );
       yield* Effect.annotateCurrentSpan({
         "provider.session_decision":
           resumeCursorForStoppedSession !== undefined ? "resume-stopped" : "start",
@@ -2083,10 +2244,14 @@ const make = Effect.gen(function* () {
           : {}),
         ...(startCarriesHandoff ? { carriesHandoff: true } : {}),
       });
-      yield* bindSessionToThread(startedSession);
+      yield* bindSessionToThread(
+        startedSession,
+        freshCompactionLaunch ? "fresh-compaction" : "start",
+      );
       yield* recordEffectiveStartConfig();
       if (
         resumeCursorForStoppedSession === undefined &&
+        !freshCompactionLaunch &&
         !startCarriesHandoff &&
         persistedBinding !== undefined &&
         hasPriorConversationContext(thread)
@@ -2110,6 +2275,8 @@ const make = Effect.gen(function* () {
   });
 
   interface SendTurnForThreadInput {
+    readonly expectedLocalCheckout?: ExpectedLocalCheckout;
+    readonly freshContext?: boolean;
     readonly threadId: ThreadId;
     /** The user message being delivered; required for a context handoff. */
     readonly messageId?: string;
@@ -2141,11 +2308,11 @@ const make = Effect.gen(function* () {
       const live = (yield* providerService.listSessions()).find(
         (session) => session.threadId === input.threadId && session.status !== "closed",
       );
+      // A native wake belongs to an existing session. Its adapter validates the
+      // request's generation, while the thread model may be a pick for a later turn.
       if (
         !live ||
         live.runtimeMode !== thread.runtimeMode ||
-        (live.model !== undefined &&
-          live.model !== (thread.modelSelection?.model ?? thread.model)) ||
         (thread.modelSelection && thread.modelSelection.instanceId !== live.providerInstanceId)
       )
         return yield* new ProviderTurnDeliveryError({
@@ -2159,8 +2326,6 @@ const make = Effect.gen(function* () {
         input: input.providerInput,
         ...(input.deliveryId ? { deliveryId: input.deliveryId } : {}),
         submissionSource: "automation",
-        ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
-        ...(input.model ? { model: input.model } : {}),
         ...(input.interactionMode ? { interactionMode: input.interactionMode } : {}),
         ...(input.workflowExecutionProfile
           ? { workflowExecutionProfile: input.workflowExecutionProfile }
@@ -2169,10 +2334,54 @@ const make = Effect.gen(function* () {
     }
     // Nothing reaches the provider before sendTurn, so an earlier failure,
     // such as a session that cannot resume, is certainly not sent.
-    const { request, handoff, consumedWithReceipt } = yield* prepareTurnForThread(
-      input,
-      thread,
-    ).pipe(Effect.mapError(toPreSendDeliveryError));
+    const { request, handoff, consumedWithReceipt, workspace, appContextCommit } =
+      yield* prepareTurnForThread(input, thread).pipe(Effect.mapError(toPreSendDeliveryError));
+    let expectedCheckout = input.expectedLocalCheckout;
+    let expectedWorktreePath: string | null = null;
+    // Worktree deliveries and older local deliveries carry checkout identity through
+    // the workflow record associated with their durable command ID.
+    if (!expectedCheckout && input.deliveryId?.startsWith("workflow:apply-reviews:")) {
+      const model = yield* orchestrationEngine.getReadModel();
+      const workflow = model.planningWorkflows.find(
+        (workflow) =>
+          workflow.implementation?.threadId === thread.id &&
+          workflow.implementation.revisionDispatchCommandId === input.deliveryId,
+      );
+      const implementation = workflow?.implementation;
+      if (!implementation || (implementation.worktreePath ?? null) !== thread.worktreePath)
+        return yield* providerSwitchRefused(
+          "The pending Apply Reviews checkout could not be verified. Inspect the saved reviews before retrying.",
+        );
+      if (thread.worktreePath) {
+        expectedWorktreePath = thread.worktreePath;
+        expectedCheckout = {
+          cwd: thread.worktreePath,
+          ...(implementation.branch != null ? { branch: implementation.branch } : {}),
+        };
+      } else {
+        const cwd = yield* implementationWorkspaceRoot(workflow, model, orchestrationEngine).pipe(
+          Effect.mapError((error) => providerSwitchRefused(error.message)),
+        );
+        expectedCheckout = { cwd, branch: implementation.branch ?? null };
+      }
+    }
+    if (expectedCheckout) {
+      const current = yield* resolveThreadWorkspaceContext(input.threadId);
+      if (
+        !workspace ||
+        workspace !== expectedCheckout.cwd ||
+        !current.project ||
+        current.effectiveCwd !== workspace ||
+        current.thread.worktreePath !== expectedWorktreePath
+      )
+        return yield* providerSwitchRefused(
+          "The implementation folder changed. Restore it before retrying this workflow step.",
+        );
+      if (expectedCheckout.branch !== undefined)
+        yield* verifyLocalWorkflowCheckout(git, workspace, expectedCheckout.branch).pipe(
+          Effect.mapError((error) => providerSwitchRefused(error.message)),
+        );
+    }
     const result = yield* providerService
       .sendTurn(request)
       .pipe(
@@ -2182,6 +2391,7 @@ const make = Effect.gen(function* () {
             : Effect.fail(error),
         ),
       );
+    yield* appContextCommit;
     if (handoff?.disposition === "consumed")
       yield* recordHandoffDelivered({
         threadId: input.threadId,
@@ -2335,13 +2545,15 @@ const make = Effect.gen(function* () {
         Option.isSome(sqlOption)
           ? yield* readFirstUserMessage(threadId)
           : null;
-      const source = selectHandoffSource({
-        thread,
-        mode: requestedMode,
-        sinceMessageId: pending.sinceMessageId,
-        excludeMessageId: input.messageId,
-        evictedFirstUserMessage,
-      });
+      const source =
+        pending.sourceContext ??
+        selectHandoffSource({
+          thread,
+          mode: requestedMode,
+          sinceMessageId: pending.sinceMessageId,
+          excludeMessageId: input.messageId,
+          evictedFirstUserMessage,
+        });
       const images = input.attachments.filter((attachment) => attachment.type === "image").length;
       const rendered = renderProviderHandoff({
         source,
@@ -2415,6 +2627,9 @@ const make = Effect.gen(function* () {
           createdAt: string;
         }>`SELECT message_id AS "id", role, text, is_streaming AS "streaming", created_at AS "createdAt"
           FROM projection_thread_messages WHERE thread_id = ${threadId} AND role = 'user'
+          AND created_at >= COALESCE(
+            (SELECT created_at FROM thread_context_boundaries WHERE thread_id = ${threadId} AND prepared = 1), ''
+          )
           ORDER BY created_at, message_id LIMIT 1`.pipe(
           Effect.map((rows) => {
             const row = rows[0];
@@ -2440,6 +2655,15 @@ const make = Effect.gen(function* () {
     input: SendTurnForThreadInput,
     thread: OrchestrationThread,
   ) {
+    if (input.freshContext) {
+      if (Option.isNone(sqlOption) || !input.messageId)
+        return yield* Effect.fail(new Error("Fresh sessions require durable context boundaries."));
+      yield* sqlOption.value.unsafe(
+        "INSERT INTO thread_context_boundaries(thread_id,message_id,created_at,prepared) VALUES(?,?,?,0) ON CONFLICT(thread_id) DO UPDATE SET message_id=excluded.message_id,created_at=excluded.created_at,prepared=0 WHERE thread_context_boundaries.message_id != excluded.message_id",
+        [input.threadId, input.messageId, input.createdAt],
+      );
+      thread = (yield* resolveThread(input.threadId)) ?? thread;
+    }
     const resolvedContext = yield* resolveThreadInstructionContext(
       thread.id,
       input.workflowExecutionProfile,
@@ -2468,6 +2692,7 @@ const make = Effect.gen(function* () {
     if (workspace) yield* ensureWorkspaceDirectory(workspace);
     yield* requireDeliverableThread(input.threadId);
     yield* ensureSessionForThread(input.threadId, input.createdAt, {
+      ...(input.freshContext ? { freshContext: true } : {}),
       resolvedContext,
       ...(input.provider !== undefined ? { provider: input.provider } : {}),
       ...(input.model !== undefined ? { model: input.model } : {}),
@@ -2509,10 +2734,12 @@ const make = Effect.gen(function* () {
       input.provider ??
       inferProviderForModel(thread.model, "codex");
 
-    const mcpAppContext = yield* appContextForTurn(
+    const appContext = yield* appContextForTurn(
       input.threadId,
       input.submissionSource !== "automation" ? recoveryProvider : undefined,
+      normalizedInput,
     );
+    const mcpAppContext = appContext.text;
     yield* providerSessionDirectory.upsert({
       threadId: input.threadId,
       provider: recoveryProvider,
@@ -2551,7 +2778,9 @@ const make = Effect.gen(function* () {
       input.messageId !== undefined &&
       activeSession !== undefined &&
       (normalizedInput !== undefined || normalizedAttachments.length > 0);
-    const handoffThread = handoffEligible ? yield* resolveThread(input.threadId) : undefined;
+    const handoffThread = handoffEligible
+      ? yield* resolveProviderThread(input.threadId)
+      : undefined;
     const prepared =
       handoffThread && input.messageId !== undefined && activeSession
         ? yield* prepareHandoffForTurn({
@@ -2587,6 +2816,8 @@ const make = Effect.gen(function* () {
       request,
       handoff: prepared?.handoff,
       consumedWithReceipt: prepared?.durable !== undefined,
+      workspace,
+      appContextCommit: appContext.commit,
     };
   });
 
@@ -2599,9 +2830,6 @@ const make = Effect.gen(function* () {
     readonly attachments?: ReadonlyArray<ChatAttachment>;
   }) {
     if (!input.branch || !input.worktreePath) {
-      return;
-    }
-    if (!isTemporaryWorktreeBranch(input.branch)) {
       return;
     }
 
@@ -2622,6 +2850,11 @@ const make = Effect.gen(function* () {
     const attachments = input.attachments ?? [];
     const settings = yield* settingsForThread(thread);
     const writingPreferences = settings.sourceControlWriting;
+    if (!isPlaceholderBranch(oldBranch, writingPreferences.branchNamePrefix)) return;
+    // Only a branch F5 created as this worktree's placeholder is renamed, never one
+    // the user picked that merely looks like one.
+    const receipt = yield* git.readWorktreePreparation(cwd).pipe(Effect.orElseSucceed(() => null));
+    if (receipt?.namingIntent !== "temporary" || receipt.branch !== oldBranch) return;
     yield* textGeneration
       .generateBranchName({
         cwd,
@@ -2641,10 +2874,11 @@ const make = Effect.gen(function* () {
         Effect.flatMap((generated) => {
           if (!generated) return Effect.void;
 
-          const targetBranch = buildGeneratedWorktreeBranchName(
-            generated.branch,
-            writingPreferences.branchNamePrefix,
-          );
+          const targetBranch = buildFinalBranchName({
+            prefix: writingPreferences.branchNamePrefix,
+            type: generated.type,
+            slug: generated.branch,
+          });
           if (targetBranch === oldBranch) return Effect.void;
 
           return Effect.gen(function* () {
@@ -2659,7 +2893,7 @@ const make = Effect.gen(function* () {
                   if (current?.worktreePath !== cwd || current.branch !== oldBranch) return;
                   if (
                     Option.isSome(sqlOption) &&
-                    (yield* sqlOption.value`SELECT 1 FROM workspace_transitions WHERE thread_id = ${input.threadId} AND phase IN ('reserved','stopping','applying','applied','needs_recovery') LIMIT 1`)
+                    (yield* sqlOption.value`SELECT 1 FROM workspace_transitions WHERE thread_id = ${input.threadId} AND phase IN ('reserved','stopping','applying','applied') LIMIT 1`)
                       .length
                   )
                     return;
@@ -2985,9 +3219,7 @@ const make = Effect.gen(function* () {
           retryable: false,
           detail: "Unknown project",
         });
-      // A thread without a project has no checkout to be ready. sendTurn rejects the
-      // steer unless `expectedTurnId` is still the live turn, which keeps running in
-      // its checkout even if that switched branches.
+      // A thread without a project has no checkout to be ready.
       if (!isScratchProject(project))
         yield* assertWorktreeReady(
           git,
@@ -2997,16 +3229,17 @@ const make = Effect.gen(function* () {
             branch: thread.branch,
           },
           false,
-          { allowBranchDrift: true },
         ).pipe(Effect.mapError(toProviderTurnDeliveryError));
-      const mcpAppContext = yield* appContextForTurn(
+      const appContext = yield* appContextForTurn(
         thread.id,
         submissionSource !== "automation"
           ? providerFromSessionName(thread.session?.providerName)
           : undefined,
+        providerInput,
       );
+      const mcpAppContext = appContext.text;
       yield* requireDeliverableThread(thread.id);
-      return yield* providerService.sendTurn({
+      const steered = yield* providerService.sendTurn({
         threadId: thread.id,
         ...(mcpAppContext ? { mcpAppContext } : {}),
         ...(event.commandId ? { deliveryId: event.commandId } : {}),
@@ -3019,6 +3252,8 @@ const make = Effect.gen(function* () {
         attachments: message.attachments ?? [],
         interactionMode: event.payload.interactionMode,
       });
+      yield* appContext.commit;
+      return steered;
     }
 
     // The reference reserve is enforced where people send; here only the final input counts.
@@ -3077,6 +3312,10 @@ const make = Effect.gen(function* () {
     );
 
     return yield* sendTurnForThread({
+      ...(event.payload.expectedLocalCheckout
+        ? { expectedLocalCheckout: event.payload.expectedLocalCheckout }
+        : {}),
+      ...(event.payload.freshContext ? { freshContext: true } : {}),
       ...(event.payload.continuationRequestId
         ? { continuationRequestId: event.payload.continuationRequestId }
         : {}),
@@ -3349,6 +3588,7 @@ const make = Effect.gen(function* () {
     }
     threadProviderOptions.delete(thread.id);
     threadModelOptions.delete(thread.id);
+    sessionShipPolicyModes.delete(thread.id);
 
     yield* setThreadSession({
       threadId: thread.id,
@@ -3482,6 +3722,57 @@ const make = Effect.gen(function* () {
     return true;
   });
 
+  const resumeSessionForApps: ProviderCommandReactorShape["resumeSessionForApps"] = ({
+    threadId,
+    provider,
+  }) => {
+    // Checked again inside the gate: an archive, delete or handoff that wins the gate first
+    // must not be undone by a queued reconnect.
+    const requireEligible = Effect.gen(function* () {
+      const thread = yield* resolveThread(threadId);
+      if (!thread || thread.deletedAt !== null || thread.archivedAt !== null)
+        return yield* new AppSessionResumeError({ message: APP_SESSION_UNAVAILABLE });
+      if (!MCP_APP_PROVIDERS.has(provider) || thread.session?.providerName !== provider)
+        return yield* new AppSessionResumeError({ message: APP_SESSION_OTHER_PROVIDER });
+    });
+    // The live registry decides, not the projected status: a saved `ready` session whose
+    // provider process is gone after a restart must still be resumed.
+    const isLive = providerService
+      .listSessions()
+      .pipe(
+        Effect.map((sessions) =>
+          sessions.some((session) => session.threadId === threadId && session.status !== "closed"),
+        ),
+      );
+    return Effect.gen(function* () {
+      yield* requireEligible;
+      if (yield* isLive) return;
+      // Same session start as turn delivery: the thread's own workspace and worktree, with the
+      // binding's resume cursor, and no turn.
+      yield* withThreadTurnGate(
+        threadId,
+        Effect.gen(function* () {
+          yield* requireEligible;
+          if (yield* isLive) return;
+          yield* ensureSessionForThread(threadId, new Date().toISOString(), {
+            keepWorkflowExecutionProfile: true,
+            reportWorkspaceFailure: false,
+          });
+        }),
+      );
+    }).pipe(
+      // The message reaches an untrusted app document: details stay in the server log.
+      Effect.catch((cause) =>
+        cause instanceof AppSessionResumeError
+          ? Effect.fail(new Error(cause.message))
+          : Effect.logWarning("could not resume a provider session for MCP apps", {
+              threadId,
+              cause,
+            }).pipe(Effect.andThen(Effect.fail(new Error(APP_SESSION_RESUME_FAILED)))),
+      ),
+    );
+  };
+
   const applyMcpConfigToLiveSessions: ProviderCommandReactorShape["applyMcpConfigToLiveSessions"] =
     (input) =>
       Effect.gen(function* () {
@@ -3511,10 +3802,6 @@ const make = Effect.gen(function* () {
             message: "Select an enabled Codex or Claude instance for MCP Apply.",
           });
         }
-        const codexProviderOptions = toCodexProviderStartOptions({
-          binaryPath: input.binaryPath,
-          homePath: input.homePath,
-        });
         const bindings =
           projectScopeProjectId !== null
             ? yield* providerSessionDirectory.listBindingsByProject(projectScopeProjectId)
@@ -3684,17 +3971,7 @@ const make = Effect.gen(function* () {
           }
 
           if (binding.provider === "codex") {
-            const persistedProviderOptions = readPersistedProviderOptions(binding.runtimePayload);
-            if (
-              codexProviderOptions &&
-              getProviderEnvironmentKey("codex", persistedProviderOptions) !==
-                getProviderEnvironmentKey("codex", codexProviderOptions)
-            ) {
-              skipped += 1;
-              continue;
-            }
-
-            const providerOptions = codexProviderOptions ?? persistedProviderOptions;
+            const providerOptions = readPersistedProviderOptions(binding.runtimePayload);
             const groupKey = `${binding.projectId}\u0000${resolveBindingInstanceId(binding)}\u0000${getProviderEnvironmentKey("codex", providerOptions)}`;
             const existingGroup = codexGroups.get(groupKey);
             if (existingGroup) {
@@ -3911,10 +4188,20 @@ const make = Effect.gen(function* () {
                 .pipe(Effect.catch(() => Effect.succeed(undefined)))
             : undefined;
 
+        // A common-scope Apply spans projects; each conversation names its own, so a retry
+        // can target it.
+        const projectByThread = new Map(
+          bindings.flatMap((binding) =>
+            binding.projectId ? [[binding.threadId, binding.projectId] as const] : [],
+          ),
+        );
         return {
           scope: input.scope,
           ...(responseProjectId !== undefined ? { projectId: responseProjectId } : {}),
-          sessions: sessionOutcomes,
+          sessions: sessionOutcomes.map((outcome) => {
+            const projectId = projectByThread.get(outcome.threadId);
+            return projectId ? { ...outcome, projectId } : outcome;
+          }),
           codexReloaded,
           claudeRestarted,
           claudeReconciled,
@@ -4084,9 +4371,9 @@ const make = Effect.gen(function* () {
           // Titles and observed checkout branches do not change the provider
           // launch context. Re-reading its stale session would erase turn errors.
           if (
-            event.payload.model === undefined &&
-            event.payload.modelSelection === undefined &&
-            event.payload.worktreePath === undefined
+            event.payload.worktreePath === undefined &&
+            (event.payload.deferModelSwitch ||
+              (event.payload.model === undefined && event.payload.modelSelection === undefined))
           )
             return;
           if (!thread?.session || thread.session.status === "stopped") {
@@ -4342,6 +4629,7 @@ const make = Effect.gen(function* () {
     deliverTurnStart,
     recordTurnStartFailure,
     applyMcpConfigToLiveSessions,
+    resumeSessionForApps,
   } satisfies ProviderCommandReactorShape;
 });
 

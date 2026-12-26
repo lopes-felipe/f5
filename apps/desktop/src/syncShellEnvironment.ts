@@ -1,5 +1,11 @@
-import { readEnvironmentFromLoginShellAsync, ShellEnvironmentReader } from "@t3tools/shared/shell";
 import {
+  applyLoginShellPath,
+  LOGIN_SHELL_PATH_ENV_NAMES,
+  readEnvironmentFromLoginShellAsync,
+  type ShellEnvironmentReader,
+} from "@t3tools/shared/shell";
+import {
+  applySavedWindowsDoNotTrack,
   ensureWindowsPathHydration,
   type WindowsRegistryPathReader,
 } from "@t3tools/shared/windowsPath";
@@ -7,6 +13,12 @@ import {
 const CA_TRUST_NAMES = ["SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS"] as const;
 
 const LOCALE_NAMES = ["LANG", "LC_ALL", "LC_CTYPE"] as const;
+
+/** The SSH environments switch (see apps/server/src/remoteEnvironments/enabled.ts). */
+const REMOTE_ENVIRONMENT_FLAG_NAMES = [
+  "F5_REMOTE_ENVIRONMENTS",
+  "F5_EXPERIMENTAL_REMOTE_ENVIRONMENTS",
+] as const;
 
 /**
  * Resolves true only when the backend can skip its own probe: the Windows
@@ -26,24 +38,38 @@ export async function syncShellEnvironment(
 ): Promise<boolean> {
   const platform = options.platform ?? process.platform;
   if (platform === "win32") {
-    return ensureWindowsPathHydration(env, {
+    const result = await ensureWindowsPathHydration(env, {
       platform,
       ...(options.readWindowsRegistryPaths
         ? { readRegistryPaths: options.readWindowsRegistryPaths }
         : {}),
       ...(options.windowsPathExists ? { pathExists: options.windowsPathExists } : {}),
       warn: options.warn ?? ((message) => console.warn(`[environment] ${message}`)),
-    }).then((result) => result.registryRead);
+    });
+    applySavedWindowsDoNotTrack(env, result.savedDoNotTrack);
+    return result.registryRead;
   }
   if (platform !== "darwin") return Promise.resolve(false);
 
   let prepared = false;
   try {
     const shell = env.SHELL ?? "/bin/zsh";
+    const inheritedMultishell = env.FNM_MULTISHELL_PATH;
     const shellEnvironment = await (options.readEnvironment ?? readEnvironmentFromLoginShellAsync)(
       shell,
-      ["PATH", "__MISE_DIFF", "SSH_AUTH_SOCK", ...LOCALE_NAMES, ...CA_TRUST_NAMES],
+      [
+        ...LOGIN_SHELL_PATH_ENV_NAMES,
+        "SSH_AUTH_SOCK",
+        ...LOCALE_NAMES,
+        ...CA_TRUST_NAMES,
+        "DO_NOT_TRACK",
+        ...REMOTE_ENVIRONMENT_FLAG_NAMES,
+      ],
     );
+
+    // An app launched from Finder misses an opt-out exported from the shell profile.
+    for (const name of ["DO_NOT_TRACK", ...REMOTE_ENVIRONMENT_FLAG_NAMES])
+      if (!env[name]?.trim() && shellEnvironment[name]?.trim()) env[name] = shellEnvironment[name];
 
     for (const name of CA_TRUST_NAMES)
       if (!env[name]?.trim() && shellEnvironment[name]?.trim()) env[name] = shellEnvironment[name];
@@ -55,14 +81,7 @@ export async function syncShellEnvironment(
       }
     }
 
-    if (shellEnvironment.PATH?.trim()) {
-      prepared = true;
-      env.PATH = shellEnvironment.PATH;
-      // mise's record of the PATH entries it added. It must travel with the
-      // shell's PATH, or `mise x` can rebuild PATH behind a same-named wrapper
-      // (`exec mise x claude -- claude`) that then re-runs itself forever.
-      if (shellEnvironment.__MISE_DIFF) env.__MISE_DIFF = shellEnvironment.__MISE_DIFF;
-    }
+    prepared = await applyLoginShellPath(env, shellEnvironment, inheritedMultishell);
 
     if (!env.SSH_AUTH_SOCK && shellEnvironment.SSH_AUTH_SOCK) {
       env.SSH_AUTH_SOCK = shellEnvironment.SSH_AUTH_SOCK;

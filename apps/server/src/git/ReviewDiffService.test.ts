@@ -123,7 +123,7 @@ function terminalDiffRunner(
   terminalResult: Pick<ProcessRunResult, "aborted" | "timedOut">,
 ): NonNullable<ReviewDiffExecutionOptions["processRunner"]> {
   return async (command, args, options) => {
-    if (args[0] === "diff" && args.includes("--binary")) {
+    if (args.includes("--binary")) {
       return {
         stdout: "",
         stderr: "",
@@ -153,8 +153,12 @@ describe("getReviewPreviewDiff", () => {
       git(cwd, ["config", "diff.external", "false"]);
       git(cwd, ["config", "color.ui", "always"]);
       git(cwd, ["config", "diff.test.textconv", "false"]);
+      git(cwd, ["config", "diff.suppressBlankEmpty", "true"]);
+      write(cwd, "README.md", "original\n\n");
+      git(cwd, ["add", "README.md"]);
+      git(cwd, ["commit", "-m", "Add blank context"]);
       write(cwd, ".gitattributes", "*.md diff=test\n");
-      write(cwd, "README.md", "changed\n");
+      write(cwd, "README.md", "changed\n\n");
       write(cwd, "untracked.md", "new\n");
       if (source === "branch-range") {
         git(cwd, ["switch", "-c", "feature"]);
@@ -164,7 +168,7 @@ describe("getReviewPreviewDiff", () => {
       const result = await preview(cwd, source, source === "branch-range" ? "main" : undefined);
       expect(result.kind).toBe("success");
       if (result.kind !== "success") return;
-      expect(result.patch).toContain("+changed");
+      expect(result.patch).toContain("+changed\n \n");
       expect(result.patch).toContain("+new");
       expect(result.patch).not.toContain("\u001b[");
     },
@@ -226,8 +230,9 @@ describe("getReviewPreviewDiff", () => {
 
   it("previews deletion metadata over the byte limit without needless index updates", async () => {
     const cwd = makeRepository();
-    for (let index = 0; index < 4200; index += 1) {
-      write(cwd, "vendor/" + String(index).padStart(5, "0") + "-".repeat(60) + ".txt", "old\n");
+    // Cross the metadata byte budget with long names and fewer filesystem operations.
+    for (let index = 0; index < 1600; index += 1) {
+      write(cwd, "vendor/" + String(index).padStart(5, "0") + "-".repeat(160) + ".txt", "old\n");
     }
     git(cwd, ["add", "vendor"]);
     git(cwd, ["commit", "-m", "add vendor files"]);
@@ -513,6 +518,26 @@ describe("getReviewPreviewDiff", () => {
     expect(result.patch).toContain("GIT binary patch");
     expect(result.patch).toContain("untracked.txt");
   });
+
+  it.each(["working-tree", "branch-range"] as const)(
+    "retains a smaller later file and names the omitted file in %s previews",
+    async (mode) => {
+      const cwd = makeRepository();
+      write(cwd, "a-source.txt", "s".repeat(100 * 1024) + "\n");
+      write(cwd, "z-generated.txt", "g".repeat(30 * 1024) + "\n");
+      if (mode === "branch-range") {
+        git(cwd, ["switch", "-c", "feature"]);
+        git(cwd, ["add", "."]);
+        git(cwd, ["commit", "-m", "changes"]);
+      }
+      const result = await preview(cwd, mode, mode === "branch-range" ? "main" : undefined);
+      expect(result.kind).toBe("success");
+      if (result.kind !== "success") return;
+      expect(result.patch).toContain("z-generated.txt");
+      expect(result.patch).not.toContain("a-source.txt");
+      expect(result.truncationReason).toContain("a-source.txt");
+    },
+  );
 
   it("truncates at a complete file boundary and hashes the returned patch", async () => {
     const cwd = makeRepository();

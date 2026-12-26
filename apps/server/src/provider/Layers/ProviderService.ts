@@ -1,3 +1,11 @@
+import * as NodeOs from "node:os";
+import { runtimeBuildTarget } from "@t3tools/shared/workflowProviders";
+import {
+  READ_ONLY_ENFORCEMENT_CONFIG_KEY,
+  READ_ONLY_ENFORCEMENT_SUMMARY_CONFIG_KEY,
+  readOnlyEnforcementSummary,
+  resolveReadOnlyEnforcement,
+} from "@t3tools/shared/readOnlyEnforcement";
 import { timeOrderedUuid } from "@t3tools/shared/ids";
 import { threadWorkspaceCwd } from "@t3tools/shared/threadWorkspace";
 import { MCP_APP_PROVIDERS } from "@t3tools/shared/mcpApp";
@@ -18,11 +26,13 @@ import { GitCore } from "../../git/Services/GitCore.ts";
 import { assertMcpRuntimeConfig, mcpConfigErrorMessage } from "@t3tools/shared/mcpValidation";
 import { readCodexMcpOAuthCallbackConfig } from "@t3tools/shared/mcpTranslation";
 import { resolveClaudeLaunchAppendSystemPrompt } from "../claudeAppendSystemPrompt.ts";
-import { DeliveryAttemptContext } from "../deliveryAttemptContext";
+import { DeliveryAttemptContext, TurnAcceptanceSignal } from "../deliveryAttemptContext";
 import { automationEventSanitizer } from "@t3tools/shared/automationActivitySanitizer";
 import { ComputerAutomationBroker } from "../../computer/ComputerAutomationBroker";
+import { McpHubGovernanceService } from "../../mcp/hub/McpHubGovernanceLive.ts";
 import { CheckpointStore } from "../../checkpointing/Services/CheckpointStore.ts";
 import { redactProviderRuntimeFailure } from "../failureText.ts";
+import { makeProviderRetryWatch } from "../providerRetryWatch.ts";
 import {
   makeNativeOperationCoordinator,
   nativeOperationSqlRepository,
@@ -78,6 +88,9 @@ import {
   type ProviderRuntimeEvent,
   type ProviderSession,
   type ProviderSessionAction,
+  type ReadOnlyEnforcement,
+  type ServerProvider,
+  type ProviderTurnStartResult,
   type McpReloadResult,
   type McpSessionReloadOutcome,
   type McpSessionSummary,
@@ -87,11 +100,15 @@ import {
 import { describeMcpReloadFailure, MCP_RELOAD_RETRY_DELAYS_MS } from "../mcpReconcile.ts";
 import { getProviderEnvironmentKey } from "@t3tools/shared/providerOptions";
 import { getProviderTurnInputLengthIssue } from "@t3tools/shared/providerInput";
-import { runtimeModeUnsupportedReason } from "@t3tools/shared/runtimeMode";
+import {
+  runtimeModeUnsupportedReason,
+  savedRuntimeModeUnsupportedReason,
+} from "@t3tools/shared/runtimeMode";
 import {
   Duration,
   Deferred,
   Effect,
+  Exit,
   Fiber,
   Layer,
   Option,
@@ -147,7 +164,6 @@ import {
   type EventNdjsonLogger,
   makeEventNdjsonLogger,
 } from "./EventNdjsonLogger.ts";
-import { AnalyticsService } from "../../telemetry/Services/AnalyticsService.ts";
 import {
   ProjectMcpConfigService,
   ProjectMcpConfigServiceError,
@@ -169,6 +185,7 @@ import {
 import { computeProviderLaunchFingerprint } from "../providerLaunchFingerprint.ts";
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import { ServerConfig } from "../../config.ts";
+import { nestedSandboxAvailable } from "../nestedSandboxProbe.ts";
 import { PreviewAutomationBroker } from "../../mcp/PreviewAutomationBroker.ts";
 import {
   isProviderTerminalRuntimeEvent,
@@ -176,6 +193,7 @@ import {
   type ProviderTerminalRuntimeEvent,
 } from "../../persistence/Services/ProviderTerminalEvents.ts";
 import {
+  isOrphanedSessionExitEvent,
   makeOrphanedSessionExitedEvent,
   readPersistedActiveTurnId,
 } from "../orphanedTurnRecovery.ts";
@@ -186,6 +204,8 @@ export interface ProviderServiceLiveOptions {
   readonly recordTerminalEvent?: (
     event: ProviderTerminalRuntimeEvent,
   ) => Effect.Effect<void, ProviderTerminalEventRepositoryError>;
+  /** Test seam for `nestedSandboxAvailable`: whether provider OS sandboxes can start here. */
+  readonly nestedSandboxAvailable?: () => boolean;
 }
 
 const PROVIDER_RUNTIME_EVENT_QUEUE_CAPACITY = 2_048;
@@ -363,6 +383,8 @@ function toInstructionContextFromSessionStartInput(
   return {
     ...(input.projectTitle !== undefined ? { projectTitle: input.projectTitle } : {}),
     ...(input.threadTitle !== undefined ? { threadTitle: input.threadTitle } : {}),
+    ...(input.branchNamePrefix !== undefined ? { branchNamePrefix: input.branchNamePrefix } : {}),
+    ...(input.shipPolicyMode !== undefined ? { shipPolicyMode: input.shipPolicyMode } : {}),
     ...(input.turnCount !== undefined ? { turnCount: input.turnCount } : {}),
     ...(input.priorWorkSummary !== undefined ? { priorWorkSummary: input.priorWorkSummary } : {}),
     ...(input.preservedTranscriptBefore !== undefined
@@ -442,19 +464,15 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
     );
     const workspaceGit = yield* Effect.serviceOption(GitCore);
     const workspaceSql = yield* Effect.serviceOption(SqlClient.SqlClient);
-    const checkWorkspace = (
-      threadId: ThreadId,
-      sessionCwd?: string,
-      options: { readonly allowBranchDrift?: boolean } = {},
-    ) =>
+    const checkWorkspace = (threadId: ThreadId, sessionCwd?: string) =>
       Effect.gen(function* () {
         if (Option.isNone(workspaceSql)) return;
         const switching =
           yield* workspaceSql.value`SELECT 1 FROM workspace_transitions WHERE thread_id = ${threadId}
-          AND phase IN ('reserved','stopping','applying','applied','needs_recovery') LIMIT 1`;
+          AND phase IN ('reserved','stopping','applying','applied') LIMIT 1`;
         if (switching.length)
           return yield* Effect.fail(
-            new Error("A workspace transition must be resolved before provider delivery."),
+            new Error("Wait for the workspace switch to finish before provider delivery."),
           );
         const rows = yield* workspaceSql.value<{
           worktreePath: string | null;
@@ -515,7 +533,6 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
             branch: row.branch,
           },
           false,
-          options,
         );
       }).pipe(
         Effect.mapError(
@@ -534,7 +551,6 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
       done: Deferred.Deferred<void, import("../Errors").ProviderServiceError>;
     }
     const submissionCompletions = new Map<symbol, SubmissionCompletion>();
-    const analytics = yield* Effect.service(AnalyticsService);
     const canonicalEventLogger =
       options?.canonicalEventLogger ??
       (options?.canonicalEventLogPath !== undefined
@@ -673,6 +689,54 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
           );
         yield* PubSub.publish(runtimeEventPubSub, event);
       });
+    // F5's MCP hub asks before Ask-policy and changed tools run; its approval cards
+    // join the conversation's runtime events, and answers come back below.
+    const mcpHubGovernance = Option.getOrUndefined(
+      yield* Effect.serviceOption(McpHubGovernanceService),
+    );
+    if (mcpHubGovernance)
+      yield* Stream.runForEach(mcpHubGovernance.approvalEvents, publishRuntimeEvent).pipe(
+        Effect.forkScoped,
+      );
+
+    /**
+     * What each thread's "Read-only stage: …" line last said, so a recovered stage repeats the
+     * line only when its mode changed. Kept in memory: after a restart the comparison falls back
+     * to the requested mode, which is what the line says unless the adapter ended up stricter.
+     */
+    const publishedReadOnlyEnforcement = new Map<ThreadId, ReadOnlyEnforcement>();
+
+    /** The thread's "Read-only stage: …" line, through `session.configured`. */
+    const publishReadOnlyEnforcement = (
+      session: ProviderSession,
+      providerInstanceId: ProviderInstanceId,
+      enforcement: ReadOnlyEnforcement,
+    ) =>
+      Effect.sync(() => publishedReadOnlyEnforcement.set(session.threadId, enforcement)).pipe(
+        Effect.andThen(publishReadOnlyEnforcementEvent(session, providerInstanceId, enforcement)),
+      );
+    const publishReadOnlyEnforcementEvent = (
+      session: ProviderSession,
+      providerInstanceId: ProviderInstanceId,
+      enforcement: ReadOnlyEnforcement,
+    ) =>
+      publishRuntimeEvent({
+        type: "session.configured",
+        eventId: EventId.makeUnsafe(timeOrderedUuid()),
+        provider: session.provider,
+        providerInstanceId,
+        threadId: session.threadId,
+        createdAt: new Date().toISOString(),
+        payload: {
+          config: {
+            [READ_ONLY_ENFORCEMENT_CONFIG_KEY]: enforcement,
+            [READ_ONLY_ENFORCEMENT_SUMMARY_CONFIG_KEY]: readOnlyEnforcementSummary(
+              enforcement,
+              PROVIDER_DISPLAY_NAMES[session.provider],
+            ),
+          },
+        },
+      });
 
     const upsertSessionBinding = (
       session: ProviderSession,
@@ -725,15 +789,82 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
           ),
         );
 
-    const readExecutableVersion = (instanceId: ProviderInstanceId) =>
+    const readProviderSnapshot = (instanceId: ProviderInstanceId) =>
       Option.match(providerRegistry, {
-        onNone: () => Effect.succeed<string | undefined>(undefined),
+        onNone: () => Effect.succeed<ServerProvider | undefined>(undefined),
+        onSome: (service) =>
+          service.getProviders.pipe(
+            Effect.map((providers) =>
+              providers.find((provider) => provider.instanceId === instanceId),
+            ),
+          ),
+      });
+
+    /**
+     * How a read-only workflow stage on this instance is kept read-only, or a validation error
+     * when it can't be. Grok and Muse never can; Antigravity can only on a certified runtime.
+     *
+     * Unattended stages resolve exactly like attended ones. F5's command policy fails closed
+     * (a command it can't prove read-only is refused, never escalated to a person), so it
+     * protects a stage nobody watches as well as one somebody does. Requiring an OS sandbox
+     * instead refused every Claude, Cursor, OpenCode and Pi stage, and every stage in the
+     * macOS desktop app, where provider sandboxes can't start inside the backend's.
+     */
+    const resolveStageReadOnlyEnforcement = (
+      operation: string,
+      provider: ProviderKind,
+      instanceId: ProviderInstanceId,
+      profile: string | undefined,
+    ) =>
+      Effect.gen(function* () {
+        if (!profile?.endsWith("readonly")) return undefined;
+        const version = (yield* readProviderSnapshot(instanceId))?.version ?? undefined;
+        const enforcement = resolveReadOnlyEnforcement(provider, version, {
+          target: runtimeBuildTarget(),
+          osRelease: NodeOs.release(),
+          nestedSandbox: (options?.nestedSandboxAvailable ?? nestedSandboxAvailable)(),
+        });
+        if (enforcement !== undefined) return enforcement;
+        return yield* toValidationError(
+          operation,
+          `${PROVIDER_DISPLAY_NAMES[provider]} cannot enforce read-only workflow turns.`,
+        );
+      });
+    const isSandboxEnforcement = (enforcement: ReadOnlyEnforcement | undefined) =>
+      enforcement === "sandbox" || enforcement === "f5-sandbox";
+
+    /**
+     * Refuses an unattended read-only session that came up weaker than F5 requested: a sandbox
+     * was resolved but the provider reports policy. An adapter that reports nothing runs the
+     * stage as requested, and one that ends up stricter is fine.
+     */
+    const verifyReadOnlyEnforcement = (
+      operation: string,
+      profile: string | undefined,
+      requested: ReadOnlyEnforcement | undefined,
+      session: ProviderSession | undefined,
+    ): Effect.Effect<void, ProviderValidationError> =>
+      profile !== "unattended-readonly" ||
+      !isSandboxEnforcement(requested) ||
+      isSandboxEnforcement(session?.readOnlyEnforcement ?? requested)
+        ? Effect.void
+        : Effect.fail(
+            toValidationError(
+              operation,
+              "The provider did not establish the read-only sandbox F5 requested for this unattended workflow.",
+            ),
+          );
+
+    /** Per-instance runtime-mode support from the status snapshot, when it narrows the default. */
+    const readAvailableRuntimeModes = (instanceId: ProviderInstanceId) =>
+      Option.match(providerRegistry, {
+        onNone: () => Effect.succeed<ReadonlyArray<RuntimeMode> | undefined>(undefined),
         onSome: (service) =>
           service.getProviders.pipe(
             Effect.map(
               (providers) =>
-                providers.find((provider) => provider.instanceId === instanceId)?.version ??
-                undefined,
+                providers.find((provider) => provider.instanceId === instanceId)
+                  ?.availableRuntimeModes,
             ),
           ),
       });
@@ -753,11 +884,13 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
         const instanceInfo = yield* registry
           .getInstanceInfo(input.instanceId)
           .pipe(Effect.option, Effect.map(Option.getOrUndefined));
+        const providerSnapshot = yield* readProviderSnapshot(input.instanceId);
         return buildProviderSessionCapabilities({
           generation: input.generation,
           driver: instanceInfo?.driverKind ?? input.adapter.provider,
           providerInstanceId: input.instanceId,
-          executableVersion: yield* readExecutableVersion(input.instanceId),
+          executableVersion: providerSnapshot?.version ?? undefined,
+          harnessVariant: providerSnapshot?.harnessVariant,
           adapterCapabilities: input.adapter.capabilities,
           hasSteer: input.adapter.steerTurn !== undefined,
           hasMcpReload: input.adapter.reloadMcpConfig !== undefined,
@@ -930,6 +1063,65 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
         if (persisted && incompleteHistoryFallbacks.get(event.threadId)?.eventId === event.eventId)
           incompleteHistoryFallbacks.delete(event.threadId);
       });
+    const userInterrupts = new Map<
+      ThreadId,
+      Set<{ readonly turnId: TurnId | undefined; readonly done: Deferred.Deferred<boolean> }>
+    >();
+    const trackProviderRetry = makeProviderRetryWatch(
+      nativeScope,
+      (target, beginInterrupt, stillInterrupting) =>
+        Effect.gen(function* () {
+          const isCurrent = () => {
+            const identity = currentMcpIdentity(target.threadId);
+            return (
+              identity?.instanceId === target.instanceId &&
+              identity.generation === target.generation
+            );
+          };
+          if (!isCurrent()) return;
+          const adapter = yield* registry.getByInstance(target.instanceId);
+          const hasTurn = adapter
+            .listSessions()
+            .pipe(
+              Effect.map(
+                (sessions) =>
+                  isCurrent() &&
+                  sessions.some(
+                    (session) =>
+                      session.threadId === target.threadId &&
+                      session.activeTurnId === target.turnId,
+                  ),
+              ),
+            );
+          while (true) {
+            if (!(yield* hasTurn)) return;
+            const userInterrupt = [...(userInterrupts.get(target.threadId) ?? [])].find(
+              (request) => request.turnId === undefined || request.turnId === target.turnId,
+            );
+            if (!userInterrupt) {
+              if (!beginInterrupt()) return;
+              break;
+            }
+            // A successful Stop owns the terminal. If it fails, revalidate
+            // the turn before resuming the watchdog.
+            if (yield* Deferred.await(userInterrupt.done)) return;
+          }
+          const interrupted = yield* adapter
+            .interruptTurn(target.threadId, target.turnId)
+            .pipe(Effect.timeout("10 seconds"), Effect.exit);
+          // Some runtimes acknowledge interrupt before it takes effect. If the
+          // same turn is still live, retire its session so it cannot wait forever.
+          if (Exit.isSuccess(interrupted) && stillInterrupting()) yield* Effect.sleep("10 seconds");
+          if (!stillInterrupting()) return;
+          yield* withSessionOperation(
+            target.threadId,
+            Effect.gen(function* () {
+              if ((yield* hasTurn) && stillInterrupting())
+                yield* stopSessionUnlocked({ threadId: target.threadId });
+            }),
+          );
+        }),
+    );
     const processRuntimeEvent = (item: {
       readonly source: {
         readonly instanceId: ProviderInstanceId;
@@ -969,6 +1161,20 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
           }
           return;
         }
+        const identity = currentMcpIdentity(event.threadId);
+        if (
+          event.providerRetry?.status !== "running" ||
+          (event.providerInstanceId === identity?.instanceId &&
+            event.sessionGeneration === identity?.generation)
+        ) {
+          const tracked = yield* trackProviderRetry(event);
+          if (event.type === "session.exited" && tracked.type === "turn.completed") {
+            // Record failure first so the exit does not settle the turn as a normal stop.
+            yield* processRuntimeEvent({ ...item, event: tracked });
+          } else {
+            event = tracked;
+          }
+        }
         const terminalGeneration =
           event.type === "turn.completed" ||
           event.type === "turn.aborted" ||
@@ -1005,12 +1211,18 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
           }
         }
         if (event.type === "session.exited") {
+          // A settlement for a turn whose provider is gone resolves only that
+          // turn's handle; its generation is the current one, which may already
+          // belong to a replacement session running another turn.
+          const orphanedTurnId = isOrphanedSessionExitEvent(event) ? event.turnId : undefined;
           for (const [id, completion] of submissionCompletions) {
             if (
               completion.threadId !== event.threadId ||
               completion.instanceId !== item.source.instanceId ||
               completion.instanceId !== event.providerInstanceId ||
-              completion.generation !== terminalGeneration
+              (orphanedTurnId !== undefined
+                ? completion.turnId !== orphanedTurnId
+                : completion.generation !== terminalGeneration)
             )
               continue;
             yield* Deferred.succeed(completion.done, undefined);
@@ -1087,6 +1299,18 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
             yield* processRuntimeEvent(next).pipe(
               Effect.catchCause((cause) => {
                 if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
+                // F5's own settlement for a retired turn carries no provider
+                // output, so failing to persist it loses no native history. It
+                // has no generation of its own: fencing would block whichever
+                // session is current now. The persisted turn stays, so the next
+                // stop, interrupt, recovery or startup scan settles it again.
+                if (isOrphanedSessionExitEvent(next.event))
+                  return Effect.logError("orphaned turn settlement failed; will retry later", {
+                    threadId,
+                    eventId: next.event.eventId,
+                    turnId: next.event.turnId,
+                    cause: Cause.pretty(cause),
+                  });
                 return Effect.gen(function* () {
                   const generation =
                     next.event.sessionGeneration ??
@@ -1200,7 +1424,12 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
     // Lock order: reactor turn gate, then this service gate. Never enter the reactor here.
     const withSessionOperation = makeOperationGate<ThreadId>();
 
-    const assertControlTarget = (threadId: ThreadId) =>
+    /**
+     * `settlesInactiveTurn`: Stop/Interrupt may proceed when no provider
+     * session is live for the thread, so they can settle the captured turn
+     * that nothing else will ever end. A live session must still hold it.
+     */
+    const assertControlTarget = (threadId: ThreadId, settlesInactiveTurn = false) =>
       Effect.gen(function* () {
         const expected = yield* ProviderControlTarget;
         if (!expected) return;
@@ -1214,10 +1443,10 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
         if (matches && binding && expected.activeTurnId !== null) {
           const adapter = yield* registry.getByInstance(resolveBindingInstanceId(binding));
           const sessions = yield* adapter.listSessions();
-          matches = sessions.some(
-            (session) =>
-              session.threadId === threadId && session.activeTurnId === expected.activeTurnId,
-          );
+          const live = sessions.find((session) => session.threadId === threadId);
+          matches = live
+            ? live.activeTurnId === expected.activeTurnId
+            : settlesInactiveTurn && !(yield* adapter.hasSession(threadId));
         }
         if (!matches)
           return yield* toValidationError(
@@ -1225,10 +1454,14 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
             "The provider session or turn changed before this action ran. The action was not sent.",
           );
       });
-    const withControlTarget = <A, E, R>(threadId: ThreadId, effect: Effect.Effect<A, E, R>) =>
+    const withControlTarget = <A, E, R>(
+      threadId: ThreadId,
+      effect: Effect.Effect<A, E, R>,
+      settlesInactiveTurn = false,
+    ) =>
       withProviderThreadAccess(
         threadId,
-        assertControlTarget(threadId).pipe(Effect.andThen(effect)),
+        assertControlTarget(threadId, settlesInactiveTurn).pipe(Effect.andThen(effect)),
       );
 
     const recoverSessionForThread = (input: {
@@ -1280,7 +1513,20 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
         const persistedInstructionContext = readPersistedInstructionContext(
           input.binding.runtimePayload,
         );
-        const recoveredInstructionContext = persistedInstructionContext;
+        const unattendedProfile =
+          persistedInstructionContext?.workflowExecutionProfile === "unattended-readonly"
+            ? persistedInstructionContext.workflowExecutionProfile
+            : undefined;
+        const recoveryEnforcement = yield* resolveStageReadOnlyEnforcement(
+          input.operation,
+          input.binding.provider,
+          bindingInstanceId,
+          unattendedProfile,
+        );
+        const recoveredInstructionContext =
+          recoveryEnforcement === undefined
+            ? persistedInstructionContext
+            : { ...persistedInstructionContext, readOnlyEnforcement: recoveryEnforcement };
         const resolvedProjectMcp =
           input.binding.projectId !== undefined && input.binding.projectId !== null
             ? yield* projectMcpConfigService
@@ -1314,9 +1560,11 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
         });
 
         const recoveredRuntimeMode = input.binding.runtimeMode ?? DEFAULT_RUNTIME_MODE;
-        const unsupportedRuntimeMode = runtimeModeUnsupportedReason(
+        // A saved selection: the adapter's own fallback handles a mode the session lost.
+        const unsupportedRuntimeMode = savedRuntimeModeUnsupportedReason(
           input.binding.provider,
           recoveredRuntimeMode,
+          yield* readAvailableRuntimeModes(bindingInstanceId),
         );
         if (unsupportedRuntimeMode) {
           return yield* toValidationError(input.operation, unsupportedRuntimeMode);
@@ -1344,6 +1592,12 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
             (session) => session.threadId === input.binding.threadId,
           );
           if (existing) {
+            yield* verifyReadOnlyEnforcement(
+              input.operation,
+              unattendedProfile,
+              recoveryEnforcement,
+              existing,
+            );
             yield* upsertSessionBinding(
               { ...existing, providerInstanceId: bindingInstanceId },
               input.binding.threadId,
@@ -1363,11 +1617,6 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
               threadId: input.binding.threadId,
               provider: existing.provider,
               bindingStatus: input.binding.status ?? null,
-              hasResumeCursor: existing.resumeCursor !== undefined,
-            });
-            yield* analytics.record("provider.session.recovered", {
-              provider: existing.provider,
-              strategy: "adopt-existing",
               hasResumeCursor: existing.resumeCursor !== undefined,
             });
             return { adapter, session: adopted, orphanedTurnId: undefined } as const;
@@ -1462,6 +1711,16 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                 `Adapter/provider mismatch while recovering thread '${input.binding.threadId}'. Expected '${adapter.provider}', received '${resumed.provider}'.`,
               );
             }
+            yield* verifyReadOnlyEnforcement(
+              input.operation,
+              unattendedProfile,
+              recoveryEnforcement,
+              resumed,
+            ).pipe(
+              Effect.tapError(() =>
+                adapter.stopSession(input.binding.threadId).pipe(Effect.ignore),
+              ),
+            );
             yield* upsertSessionBinding(
               { ...resumed, providerInstanceId: bindingInstanceId },
               input.binding.threadId,
@@ -1490,16 +1749,25 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
             generation: resumedGeneration,
           }),
         };
+        // A recovered stage keeps the line it has when it still runs that way. When the mode
+        // differs from what the line last said, the line is written again: the adapter can end
+        // up stricter than requested (Codex requirements), and can stop being stricter when the
+        // requirements change, which would leave "sandboxed" over a stage that no longer is.
+        const requestedEnforcement = recoveredInstructionContext?.readOnlyEnforcement;
+        // An adapter that reports nothing runs the stage as requested.
+        const recoveredEnforcement = resumed.readOnlyEnforcement ?? requestedEnforcement;
+        if (
+          requestedEnforcement !== undefined &&
+          recoveredEnforcement !== undefined &&
+          recoveredEnforcement !==
+            (publishedReadOnlyEnforcement.get(input.binding.threadId) ?? requestedEnforcement)
+        )
+          yield* publishReadOnlyEnforcement(resumed, bindingInstanceId, recoveredEnforcement);
         yield* Effect.logInfo("provider service resumed provider session from persisted binding", {
           operation: input.operation,
           threadId: input.binding.threadId,
           provider: resumed.provider,
           bindingStatus: input.binding.status ?? null,
-          hasResumeCursor: resumed.resumeCursor !== undefined,
-        });
-        yield* analytics.record("provider.session.recovered", {
-          provider: resumed.provider,
-          strategy: "resume-thread",
           hasResumeCursor: resumed.resumeCursor !== undefined,
         });
         return { adapter, session: resumedWithCapabilities, orphanedTurnId } as const;
@@ -1626,11 +1894,6 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                 }
 
                 yield* adapter.stopSession(input.threadId).pipe(
-                  Effect.tap(() =>
-                    analytics.record("provider.session.stopped", {
-                      provider: adapter.provider,
-                    }),
-                  ),
                   Effect.tapError((cause) =>
                     Effect.logWarning("provider.session.stop-stale-failed", {
                       threadId: input.threadId,
@@ -1652,8 +1915,8 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
           let installKey: string | undefined;
           if (hasProviderUpdate(stateDir) && instanceId) {
             const info = yield* registry.getInstanceInfo(ProviderInstanceId.make(instanceId));
-            const target = yield* Effect.try({
-              try: () => info.resolveInstallTarget?.(),
+            const target = yield* Effect.tryPromise({
+              try: async () => info.resolveInstallTarget?.(),
               catch: () =>
                 toValidationError(
                   operation,
@@ -1703,17 +1966,12 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
           const instanceInfo = yield* registry.getInstanceInfo(requestedInstanceId);
           const resolvedProvider = instanceInfo.driverKind as ProviderKind;
           metricProvider = resolvedProvider;
-          if (
-            (resolvedProvider === "grok" ||
-              resolvedProvider === "antigravity" ||
-              resolvedProvider === "muse") &&
-            parsed.workflowExecutionProfile?.endsWith("readonly")
-          ) {
-            return yield* toValidationError(
-              "ProviderService.startSession",
-              `${PROVIDER_DISPLAY_NAMES[resolvedProvider]} cannot enforce read-only workflow turns.`,
-            );
-          }
+          const readOnlyEnforcement = yield* resolveStageReadOnlyEnforcement(
+            "ProviderService.startSession",
+            resolvedProvider,
+            requestedInstanceId,
+            parsed.workflowExecutionProfile,
+          );
           if (parsed.provider !== undefined && parsed.provider !== resolvedProvider) {
             return yield* toValidationError(
               "ProviderService.startSession",
@@ -1743,6 +2001,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
           const unsupportedRuntimeMode = runtimeModeUnsupportedReason(
             resolvedProvider,
             parsed.runtimeMode,
+            yield* readAvailableRuntimeModes(requestedInstanceId),
           );
           if (unsupportedRuntimeMode) {
             return yield* toValidationError("ProviderService.startSession", unsupportedRuntimeMode);
@@ -1754,6 +2013,15 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
             providerInstanceId: requestedInstanceId,
           };
           const adapter = yield* registry.getByInstance(requestedInstanceId);
+          if (
+            parsed.workflowExecutionProfile?.endsWith("readonly") &&
+            adapter.capabilities.enforcesReadOnlyWorkflow !== true
+          ) {
+            return yield* toValidationError(
+              "ProviderService.startSession",
+              `${PROVIDER_DISPLAY_NAMES[resolvedProvider]} cannot enforce read-only workflow turns.`,
+            );
+          }
           const previousBinding = yield* directory
             .getBinding(threadId)
             .pipe(Effect.map(Option.getOrUndefined));
@@ -1816,6 +2084,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
               : undefined;
           const adapterInput = {
             ...input,
+            ...(readOnlyEnforcement !== undefined ? { readOnlyEnforcement } : {}),
             providerOptions: mergeResolvedMcpProviderOptions({
               providerOptions: input.providerOptions,
               projectMcpServers: resolvedProjectMcp?.servers,
@@ -1884,6 +2153,12 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                   `Adapter/provider mismatch: requested '${adapter.provider}', received '${session.provider}'.`,
                 );
               }
+              yield* verifyReadOnlyEnforcement(
+                "ProviderService.startSession",
+                parsed.workflowExecutionProfile,
+                readOnlyEnforcement,
+                session,
+              ).pipe(Effect.tapError(() => adapter.stopSession(threadId).pipe(Effect.ignore)));
               yield* upsertSessionBinding(
                 { ...session, providerInstanceId: requestedInstanceId },
                 threadId,
@@ -1892,8 +2167,11 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                   mcpEffectiveConfigVersion: resolvedProjectMcp?.effectiveVersion ?? null,
                   launchFingerprint,
                   startConfig: persistedStartConfig,
-                  instructionContext: toInstructionContextFromSessionStartInput(input),
-                  clearMissingResumeCursor: !sameProvenance,
+                  instructionContext: {
+                    ...toInstructionContextFromSessionStartInput(input),
+                    ...(readOnlyEnforcement !== undefined ? { readOnlyEnforcement } : {}),
+                  },
+                  clearMissingResumeCursor: input.discardResumeCursor === true || !sameProvenance,
                   sessionGeneration,
                 },
               );
@@ -1919,13 +2197,15 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
             inputCwd: input.cwd ?? null,
             sessionCwd: sessionWithInstance.cwd ?? null,
           });
-          yield* analytics.record("provider.session.started", {
-            provider: sessionWithInstance.provider,
-            runtimeMode: input.runtimeMode,
-            hasResumeCursor: sessionWithInstance.resumeCursor !== undefined,
-            hasCwd: typeof input.cwd === "string" && input.cwd.trim().length > 0,
-            hasModel: typeof input.model === "string" && input.model.trim().length > 0,
-          });
+          // One line, after the start succeeded, with what the stage actually runs under (an
+          // adapter can end up stricter than requested). The binding keeps the requested value,
+          // so a later start asks for it again.
+          if (readOnlyEnforcement !== undefined)
+            yield* publishReadOnlyEnforcement(
+              sessionWithInstance,
+              requestedInstanceId,
+              sessionWithInstance.readOnlyEnforcement ?? readOnlyEnforcement,
+            );
 
           return sessionWithInstance;
         }).pipe(
@@ -2309,6 +2589,16 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
           "provider.attachment_count": input.attachments.length,
         });
         const binding = yield* directory.getBinding(input.threadId);
+        if (
+          input.workflowExecutionProfile === "unattended-readonly" &&
+          (Option.isNone(binding) ||
+            readPersistedInstructionContext(binding.value.runtimePayload)
+              ?.workflowExecutionProfile !== "unattended-readonly")
+        )
+          return yield* toValidationError(
+            "ProviderService.sendTurn",
+            "Start an unattended workflow session before sending this turn.",
+          );
         if (Option.isSome(binding)) yield* requireProjectProvider(binding.value);
         const instanceId = Option.isSome(binding) ? resolveBindingInstanceId(binding.value) : "";
         let metricProvider = "unknown";
@@ -2332,11 +2622,26 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                   ),
                 );
                 metricProvider = routed.adapter.provider;
+                const requestedEnforcement = yield* resolveStageReadOnlyEnforcement(
+                  "ProviderService.sendTurn",
+                  routed.adapter.provider,
+                  routed.instanceId,
+                  input.workflowExecutionProfile,
+                );
+                if (input.workflowExecutionProfile === "unattended-readonly") {
+                  const live = (yield* routed.adapter.listSessions()).find(
+                    (session) => session.threadId === input.threadId,
+                  );
+                  yield* verifyReadOnlyEnforcement(
+                    "ProviderService.sendTurn",
+                    input.workflowExecutionProfile,
+                    requestedEnforcement,
+                    live,
+                  );
+                }
                 if (
-                  (routed.adapter.provider === "grok" ||
-                    routed.adapter.provider === "antigravity" ||
-                    routed.adapter.provider === "muse") &&
-                  input.workflowExecutionProfile?.endsWith("readonly")
+                  input.workflowExecutionProfile?.endsWith("readonly") &&
+                  routed.adapter.capabilities.enforcesReadOnlyWorkflow !== true
                 ) {
                   return yield* toValidationError(
                     "ProviderService.sendTurn",
@@ -2503,9 +2808,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                 "Provider output is incomplete. Review history recovery before starting another turn.",
             });
           const sessionCwd = readPersistedCwd(deliveryBinding.value.runtimePayload);
-          const admit = checkWorkspace(input.threadId, sessionCwd, {
-            allowBranchDrift: input.expectedTurnId !== undefined,
-          }).pipe(
+          const admit = checkWorkspace(input.threadId, sessionCwd).pipe(
             Effect.mapError(
               (error) =>
                 new ProviderTurnDeliveryError({
@@ -2534,10 +2837,98 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                 ),
               )
             : admit;
+          // Adapters whose send lasts the whole turn report acceptance early through this.
+          // The write runs on its own fiber so the agent's event stream never waits on it,
+          // and is joined once the send settles: the call after a successful send is the
+          // fallback whenever the early write did not commit, and a late write can never
+          // land after the send's outcome was decided.
+          let acceptanceClosed = false;
+          let earlyAcceptance:
+            | {
+                readonly receipt: ProviderTurnStartResult;
+                readonly write: Fiber.Fiber<void, unknown>;
+              }
+            | undefined;
+          const acceptanceSignal = deliveryAttempt
+            ? {
+                accept: (receipt: ProviderTurnStartResult) =>
+                  Effect.suspend(() => {
+                    if (acceptanceClosed || earlyAcceptance) return Effect.void;
+                    return deliveryAttempt
+                      .accepted(receipt, { runtimeGeneration: generation, nativeHistoryIdentity })
+                      .pipe(
+                        Effect.forkDetach,
+                        Effect.flatMap((write) =>
+                          Effect.sync(() => {
+                            earlyAcceptance = { receipt, write };
+                          }),
+                        ),
+                      );
+                  }),
+              }
+            : null;
+          /** Whether the early acceptance write committed. Closes the signal first. */
+          const settleEarlyAcceptance = Effect.suspend(() => {
+            acceptanceClosed = true;
+            const early = earlyAcceptance;
+            if (!early) return Effect.succeed(false);
+            return Fiber.await(early.write).pipe(
+              Effect.flatMap((exit) =>
+                Exit.isSuccess(exit)
+                  ? Effect.succeed(true)
+                  : Effect.logWarning("early turn acceptance failed", {
+                      threadId: input.threadId,
+                      cause: Cause.pretty(exit.cause),
+                    }).pipe(Effect.as(false)),
+              ),
+            );
+          });
+          /**
+           * A send that fails after its delivery was accepted is a failed turn, not a
+           * rejected delivery: the agent already started on the message, so it must not be
+           * sent again. The turn is settled here, with its usage limit, as any provider
+           * reports a turn that fails mid-way.
+           */
+          const failAcceptedTurn = (
+            receipt: ProviderTurnStartResult,
+            cause: Cause.Cause<unknown>,
+          ) =>
+            Effect.gen(function* () {
+              if (Cause.hasInterruptsOnly(cause)) return;
+              const error = Cause.squash(cause);
+              const usageLimit =
+                (Schema.is(ProviderTurnDeliveryError)(error) && error.usageLimit) ||
+                (Schema.is(ProviderAdapterRequestError)(error) && error.usageLimit) ||
+                undefined;
+              const message =
+                (error instanceof Error && error.message.trim()) ||
+                "The provider stopped this turn with an error.";
+              const stamp = () => ({
+                eventId: EventId.makeUnsafe(timeOrderedUuid()),
+                provider: routed.adapter.provider,
+                threadId: input.threadId,
+                turnId: receipt.turnId,
+                createdAt: new Date().toISOString(),
+              });
+              yield* publishRuntimeEvent({
+                ...stamp(),
+                type: "runtime.error",
+                payload: {
+                  class: "provider_error",
+                  message,
+                  ...(usageLimit ? { usageLimit } : {}),
+                },
+              });
+              yield* publishRuntimeEvent({
+                ...stamp(),
+                type: "turn.completed",
+                payload: { state: "failed", errorMessage: message, stopReason: null },
+              });
+            });
           const send = Effect.gen(function* () {
             yield* requireProjectProvider(deliveryBinding.value);
             yield* ensureAccepting;
-            const turn = yield* (
+            const sent = yield* (
               input.expectedTurnId !== undefined
                 ? routed.adapter.steerTurn!({
                     ...input,
@@ -2562,14 +2953,29 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                     })
                   : error,
               ),
+              Effect.provideService(TurnAcceptanceSignal, acceptanceSignal),
+              Effect.exit,
             );
-            if (deliveryAttempt)
+            const earlyCommitted = yield* settleEarlyAcceptance;
+            if (Exit.isFailure(sent)) {
+              if (earlyCommitted && earlyAcceptance)
+                yield* failAcceptedTurn(earlyAcceptance.receipt, sent.cause);
+              return yield* Effect.failCause(sent.cause);
+            }
+            const turn = sent.value;
+            if (deliveryAttempt && !earlyCommitted)
               yield* deliveryAttempt.accepted(turn, {
                 runtimeGeneration: generation,
                 nativeHistoryIdentity,
               });
             return turn;
-          });
+          }).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                acceptanceClosed = true;
+              }),
+            ),
+          );
           const turn = yield* send;
           return yield* withProviderThreadAccess(
             input.threadId,
@@ -2640,13 +3046,6 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                   firstTurnSent: true,
                 },
               });
-              yield* analytics.record("provider.turn.sent", {
-                provider: routed.adapter.provider,
-                model: input.model,
-                interactionMode: input.interactionMode,
-                attachmentCount: input.attachments.length,
-                hasInput: typeof input.input === "string" && input.input.trim().length > 0,
-              });
               return turn;
             }),
           );
@@ -2673,6 +3072,54 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
         );
       });
 
+    /**
+     * With no live provider, nothing will ever emit the terminal event for a
+     * turn the projection still holds active. Settle it through the same
+     * ordered, durable path recovery uses, so stop/interrupt cannot leave a
+     * phantom active turn that blocks the queue forever. The event id is
+     * deterministic per turn, so repeated stops settle it once.
+     *
+     * Like the recovery settlement, the event carries no session generation:
+     * ingestion then applies it only while the projection still holds this
+     * exact turn. That keeps it correct when a replacement session bumps the
+     * binding generation before ingestion runs, and means a turn id that names
+     * a different projected turn can never settle it.
+     */
+    const queueOrphanedTurnSettlement = (input: {
+      readonly operation: string;
+      readonly binding: ProviderRuntimeBinding;
+      readonly instanceId: ProviderInstanceId;
+      readonly turnId: TurnId;
+    }) =>
+      Effect.gen(function* () {
+        if (startingSessions.has(input.binding.threadId) || input.binding.status === "starting")
+          return;
+        const event = makeOrphanedSessionExitedEvent({
+          threadId: input.binding.threadId,
+          turnId: input.turnId,
+          provider: input.binding.provider,
+          providerInstanceId: input.instanceId,
+          createdAt: new Date().toISOString(),
+        });
+        const queued = {
+          source: { instanceId: input.instanceId, provider: input.binding.provider },
+          event,
+        };
+        // Callers hold the thread gate, and a full queue drains only through
+        // lanes that may need that gate, so never wait for capacity here. The
+        // usual immediate offer keeps it ahead of a replacement's events; if
+        // the queue is full, the forked offer may land later, which is still
+        // safe because ingestion applies it only to its exact projected turn.
+        if (!Queue.offerUnsafe(runtimeEventQueue, queued))
+          yield* Queue.offer(runtimeEventQueue, queued).pipe(Effect.forkIn(nativeScope));
+        yield* Effect.logInfo("provider service queued orphaned turn settlement", {
+          operation: input.operation,
+          threadId: input.binding.threadId,
+          turnId: input.turnId,
+          provider: input.binding.provider,
+        });
+      });
+
     const interruptTurn: ProviderServiceShape["interruptTurn"] = (rawInput) =>
       Effect.gen(function* () {
         const input = yield* decodeInputOrValidationError({
@@ -2681,7 +3128,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
           payload: rawInput,
         });
         let metricProvider = "unknown";
-        return yield* Effect.gen(function* () {
+        const interrupt = Effect.gen(function* () {
           const binding = Option.getOrUndefined(yield* directory.getBinding(input.threadId));
           const routed = yield* resolveRoutableSession({
             threadId: input.threadId,
@@ -2701,10 +3148,20 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
           });
           if (routed.isActive && routed.orphanedTurnId === undefined) {
             yield* routed.adapter.interruptTurn(routed.threadId, input.turnId);
+          } else if (!routed.isActive && binding) {
+            const persistedTurnId = readPersistedActiveTurnId(binding.runtimePayload);
+            const turnId = input.turnId ?? persistedTurnId;
+            if (
+              turnId !== undefined &&
+              (persistedTurnId === undefined || persistedTurnId === turnId)
+            )
+              yield* queueOrphanedTurnSettlement({
+                operation: "ProviderService.interruptTurn",
+                binding,
+                instanceId: routed.instanceId,
+                turnId,
+              });
           }
-          yield* analytics.record("provider.turn.interrupted", {
-            provider: routed.adapter.provider,
-          });
         }).pipe(
           withMetrics({
             counter: providerTurnsTotal,
@@ -2713,6 +3170,22 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                 operation: "interrupt",
               }),
           }),
+        );
+        return yield* Effect.acquireUseRelease(
+          Effect.gen(function* () {
+            const request = { turnId: input.turnId, done: yield* Deferred.make<boolean>() };
+            const pending = userInterrupts.get(input.threadId) ?? new Set();
+            pending.add(request);
+            userInterrupts.set(input.threadId, pending);
+            return { request, pending };
+          }),
+          () => interrupt,
+          ({ request, pending }, exit) =>
+            Effect.gen(function* () {
+              pending.delete(request);
+              if (pending.size === 0) userInterrupts.delete(input.threadId);
+              yield* Deferred.succeed(request.done, Exit.isSuccess(exit));
+            }),
         );
       });
 
@@ -2723,6 +3196,19 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
           schema: ProviderRespondToRequestInput,
           payload: rawInput,
         });
+        if (mcpHubGovernance?.isHubRequest(input.requestId)) {
+          if (input.decision === "acceptAlways")
+            return yield* toValidationError(
+              "ProviderService.respondToRequest",
+              "F5 can allow this tool once or for this conversation. To always allow it, set it to Allow in MCP settings.",
+            );
+          if (!mcpHubGovernance.respondToApproval(input.threadId, input.requestId, input.decision))
+            return yield* toValidationError(
+              "ProviderService.respondToRequest",
+              "This MCP tool call is no longer waiting for an answer.",
+            );
+          return;
+        }
         if (input.decision === "acceptAlways") {
           const binding = Option.getOrUndefined(yield* directory.getBinding(input.threadId));
           if (binding?.provider !== "codex")
@@ -2751,10 +3237,6 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
             "provider.request_id": input.requestId,
           });
           yield* routed.adapter.respondToRequest(routed.threadId, input.requestId, input.decision);
-          yield* analytics.record("provider.request.responded", {
-            provider: routed.adapter.provider,
-            decision: input.decision,
-          });
         }).pipe(
           withMetrics({
             counter: providerTurnsTotal,
@@ -2934,7 +3416,19 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
             yield* routed.adapter
               .stopSession(routed.threadId)
               .pipe(Effect.ensuring(releaseControls));
-          else yield* releaseControls;
+          else {
+            yield* releaseControls;
+            const persistedTurnId = Option.isSome(binding)
+              ? readPersistedActiveTurnId(binding.value.runtimePayload)
+              : undefined;
+            if (Option.isSome(binding) && persistedTurnId !== undefined)
+              yield* queueOrphanedTurnSettlement({
+                operation: "ProviderService.stopSession",
+                binding: binding.value,
+                instanceId: routed.instanceId,
+                turnId: persistedTurnId,
+              });
+          }
           submissionTokens.delete(input.threadId);
           yield* directory.upsert({
             threadId: input.threadId,
@@ -2961,9 +3455,6 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
               submissionCompletions.delete(id);
             }
           sessionEventIdentities.delete(input.threadId);
-          yield* analytics.record("provider.session.stopped", {
-            provider: routed.adapter.provider,
-          });
         }).pipe(
           withMetrics({
             counter: providerSessionsTotal,
@@ -2977,6 +3468,72 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
 
     const stopSession: ProviderServiceShape["stopSession"] = (input) =>
       withSessionOperation(input.threadId, stopSessionUnlocked(input));
+
+    const stopSessionIf: ProviderServiceShape["stopSessionIf"] = (threadId, check) =>
+      withProviderThreadAccess(
+        threadId,
+        withSessionOperation(
+          threadId,
+          Effect.gen(function* () {
+            const current = yield* directory.getBinding(threadId);
+            if (
+              startingSessions.has(threadId) ||
+              Option.isNone(current) ||
+              current.value.status === "stopped"
+            )
+              return false;
+            if (readPersistedActiveTurnId(current.value.runtimePayload) !== undefined) {
+              const adapter = yield* registry.getByInstance(
+                resolveBindingInstanceId(current.value),
+              );
+              const live = (yield* adapter.listSessions()).find(
+                (session) => session.threadId === threadId,
+              );
+              if (live?.activeTurnId) return false;
+            }
+            if (!(yield* check(current.value))) return false;
+            yield* stopSessionUnlocked({ threadId });
+            return true;
+          }),
+        ),
+      );
+
+    const withStoppedSessionForCompaction: NonNullable<
+      ProviderServiceShape["withStoppedSessionForCompaction"]
+    > = (input) =>
+      withProviderThreadAccess(
+        input.threadId,
+        withSessionOperation(
+          input.threadId,
+          Effect.gen(function* () {
+            const binding = Option.getOrNull(yield* directory.getBinding(input.threadId));
+            const expected = input.expected;
+            if (
+              startingSessions.has(input.threadId) ||
+              (binding && expected
+                ? binding.provider !== expected.provider ||
+                  resolveBindingInstanceId(binding) !== expected.instanceId ||
+                  readPersistedSessionGeneration(binding.runtimePayload) !== expected.generation
+                : binding !== expected) ||
+              (binding?.status !== "stopped" &&
+                binding?.runtimePayload &&
+                typeof binding.runtimePayload === "object" &&
+                "activeTurnId" in binding.runtimePayload &&
+                binding.runtimePayload.activeTurnId)
+            ) {
+              return yield* toValidationError(
+                "ProviderService.withStoppedSessionForCompaction",
+                "The provider session changed or became active during compaction.",
+              );
+            }
+            yield* input.validate;
+            if (binding) {
+              yield* stopSessionUnlocked({ threadId: input.threadId });
+            }
+            yield* input.commit;
+          }),
+        ),
+      );
 
     const replaceSession: ProviderServiceShape["replaceSession"] = (threadId, input, expected) =>
       withProviderThreadAccess(
@@ -3264,10 +3821,6 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
               resumeCursor: session.resumeCursor,
               runtimePayload: toRuntimePayloadFromSession(session),
             });
-          yield* analytics.record("provider.conversation.rolled_back", {
-            provider: routed.adapter.provider,
-            turns: input.numTurns,
-          });
         }).pipe(
           withMetrics({
             counter: providerTurnsTotal,
@@ -3363,13 +3916,6 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
             "ProviderService.runOneOffPrompt",
           ),
         );
-        yield* analytics.record("provider.one_off_prompt.ran", {
-          provider,
-          model: input.modelSelection?.model ?? input.model,
-          hasCwd: input.cwd !== undefined,
-          hasProviderOptions:
-            input.providerOptions !== undefined || persistedProviderOptions !== undefined,
-        });
         return result;
       });
 
@@ -3992,10 +4538,6 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
         for (const completion of submissionCompletions.values())
           yield* Deferred.succeed(completion.done, undefined);
         submissionCompletions.clear();
-        yield* analytics.record("provider.sessions.stopped_all", {
-          sessionCount: bindings.length,
-        });
-        yield* analytics.flush;
         if (stopFailures.length > 0)
           return yield* new ProviderValidationError({
             operation: "ProviderService.stopAll",
@@ -4206,7 +4748,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
         ),
       submitTurn,
       sendTurn: (input) => submitTurn(input).pipe(Effect.flatMap((handle) => handle.acceptance)),
-      interruptTurn: (input) => withControlTarget(input.threadId, interruptTurn(input)),
+      interruptTurn: (input) => withControlTarget(input.threadId, interruptTurn(input), true),
       respondToRequest: (input) => withControlTarget(input.threadId, respondToRequest(input)),
       respondToUserInput: (input) => withControlTarget(input.threadId, respondToUserInput(input)),
       respondToElicitation: (input) =>
@@ -4218,7 +4760,9 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
             ? respondToStartingElicitation(input, starting.adapter)
             : withProviderThreadAccess(input.threadId, respondToElicitation(input));
         }),
-      stopSession: (input) => withControlTarget(input.threadId, stopSession(input)),
+      stopSession: (input) => withControlTarget(input.threadId, stopSession(input), true),
+      stopSessionIf,
+      withStoppedSessionForCompaction,
       listStartingWorkspaces: () =>
         Effect.sync(() =>
           Array.from(startingSessions, ([threadId, { session }]) => ({

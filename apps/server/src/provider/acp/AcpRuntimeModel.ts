@@ -43,6 +43,13 @@ export interface AcpPermissionRequest {
 }
 
 export type AcpParsedSessionEvent =
+  | {
+      readonly _tag: "NoticeReceived";
+      readonly severity: string;
+      readonly title: string;
+      readonly description?: string;
+      readonly rawPayload: unknown;
+    }
   | { readonly _tag: "TransportTerminated"; readonly message: string }
   | {
       readonly _tag: "SlashCommandsUpdated";
@@ -55,6 +62,12 @@ export type AcpParsedSessionEvent =
   | {
       readonly _tag: "ModeChanged";
       readonly modeId: string;
+    }
+  | {
+      /** Context-window sample (`usage_update`); not a billable fact. */
+      readonly _tag: "UsageUpdated";
+      readonly used: number;
+      readonly size: number;
     }
   | {
       readonly _tag: "AssistantItemStarted";
@@ -72,6 +85,12 @@ export type AcpParsedSessionEvent =
   | {
       readonly _tag: "ToolCallUpdated";
       readonly toolCall: AcpToolCallState;
+      readonly rawPayload: unknown;
+    }
+  | {
+      /** `session_info_update`: the agent's own title for the session. */
+      readonly _tag: "SessionInfoUpdated";
+      readonly title: string;
       readonly rawPayload: unknown;
     }
   | {
@@ -230,22 +249,27 @@ function extractCommandFromTitle(title: string | undefined): string | undefined 
   return match?.[1]?.trim() || undefined;
 }
 
-function extractToolCallCommand(rawInput: unknown, title: string | undefined): string | undefined {
-  if (isRecord(rawInput)) {
-    const directCommand = normalizeCommandValue(rawInput.command);
-    if (directCommand) {
-      return directCommand;
-    }
-    const executable = typeof rawInput.executable === "string" ? rawInput.executable.trim() : "";
-    const args = normalizeCommandValue(rawInput.args);
-    if (executable && args) {
-      return `${executable} ${args}`;
-    }
-    if (executable) {
-      return executable;
-    }
+/** The command a tool call's raw input carries, by the fields every ACP adapter recognises. */
+export function toolCallRawInputCommand(rawInput: unknown): string | undefined {
+  if (!isRecord(rawInput)) return undefined;
+  // Antigravity sends `CommandLine` with a generic `run_command` title, so without it an
+  // approval card would show the tool name instead of the command being approved.
+  const directCommand = normalizeCommandValue(
+    rawInput.command ?? rawInput.CommandLine ?? rawInput.command_line ?? rawInput.commandLine,
+  );
+  if (directCommand) {
+    return directCommand;
   }
-  return extractCommandFromTitle(title);
+  const executable = typeof rawInput.executable === "string" ? rawInput.executable.trim() : "";
+  const args = normalizeCommandValue(rawInput.args);
+  if (executable && args) {
+    return `${executable} ${args}`;
+  }
+  return executable || undefined;
+}
+
+function extractToolCallCommand(rawInput: unknown, title: string | undefined): string | undefined {
+  return toolCallRawInputCommand(rawInput) ?? extractCommandFromTitle(title);
 }
 
 // Some ACP agents (observed with Grok's CLI) resend the ENTIRE accumulated tool-call
@@ -395,7 +419,16 @@ function makeToolCallState(
     return undefined;
   }
   const title = input.title?.trim() || undefined;
-  const command = extractToolCallCommand(input.rawInput, title);
+  const monitor =
+    isRecord(input.rawInput) &&
+    typeof input.rawInput.variant === "string" &&
+    input.rawInput.variant.trim().toLowerCase() === "monitor";
+  const kind = monitor ? "execute" : normalizeToolKind(input.kind);
+  const command =
+    extractToolCallCommand(input.rawInput, monitor ? undefined : title) ??
+    (kind === "execute" && isRecord(input.rawOutput)
+      ? normalizeCommandValue(input.rawOutput.command)
+      : undefined);
   const extractedContent = extractTextContentFromToolCallContent(input.content);
   const textContent = extractedContent.text;
   const normalizedTitle =
@@ -404,7 +437,6 @@ function makeToolCallState(
       : undefined;
   const data: Record<string, unknown> = { toolCallId };
   if (title) data.title = title;
-  const kind = normalizeToolKind(input.kind);
   if (kind) {
     data.kind = kind;
   }
@@ -480,7 +512,11 @@ export function mergeToolCallState(
   const kind = nextKind ?? previous?.kind;
   const title = next.title ?? previous?.title;
   const status = next.status ?? previous?.status;
-  const command = next.command ?? previous?.command;
+  const output = next.data.rawOutput;
+  const command =
+    next.command ??
+    (kind === "execute" && isRecord(output) ? normalizeCommandValue(output.command) : undefined) ??
+    previous?.command;
   const detail = next.detail ?? previous?.detail;
   return {
     toolCallId: next.toolCallId,
@@ -492,6 +528,7 @@ export function mergeToolCallState(
     data: {
       ...previous?.data,
       ...next.data,
+      ...(command ? { command } : {}),
     },
   };
 }
@@ -668,6 +705,32 @@ function boundToolCallRawPayload(
   };
 }
 
+/**
+ * A permission request with its `rawOutput` and text `content` bounded like tool-call updates,
+ * for logging and publishing. Decide on the original request; persist this one.
+ */
+export function boundPermissionRequestPayload(
+  params: EffectAcpSchema.RequestPermissionRequest,
+): EffectAcpSchema.RequestPermissionRequest {
+  const toolCall = params.toolCall;
+  const rawOutput =
+    toolCall.rawOutput === undefined ? undefined : boundToolCallRawOutput(toolCall.rawOutput);
+  const content = Array.isArray(toolCall.content)
+    ? (extractTextContentFromToolCallContent(toolCall.content).content ?? toolCall.content)
+    : toolCall.content;
+  const rawOutputBounded = rawOutput !== toolCall.rawOutput;
+  const contentBounded = content !== toolCall.content;
+  if (!rawOutputBounded && !contentBounded) return params;
+  return {
+    ...params,
+    toolCall: {
+      ...toolCall,
+      ...(rawOutputBounded ? { rawOutput } : {}),
+      ...(contentBounded ? { content } : {}),
+    },
+  };
+}
+
 export function parseSessionUpdateEvent(params: EffectAcpSchema.SessionNotification): {
   readonly modeId?: string;
   readonly events: ReadonlyArray<AcpParsedSessionEvent>;
@@ -677,6 +740,19 @@ export function parseSessionUpdateEvent(params: EffectAcpSchema.SessionNotificat
   let modeId: string | undefined;
 
   switch (upd.sessionUpdate) {
+    case "notice": {
+      const title = upd.title.trim().slice(0, 1024);
+      const description = upd.description?.trim().slice(0, 4096);
+      if (title)
+        events.push({
+          _tag: "NoticeReceived",
+          severity: upd.severity.trim().slice(0, 64) || "info",
+          title,
+          ...(description ? { description } : {}),
+          rawPayload: params,
+        });
+      break;
+    }
     case "current_mode_update": {
       modeId = upd.currentModeId.trim();
       if (modeId) {
@@ -727,6 +803,21 @@ export function parseSessionUpdateEvent(params: EffectAcpSchema.SessionNotificat
       }
       break;
     }
+    case "usage_update": {
+      // Decoded tolerantly: finite nonnegative usage and a positive window, else ignored.
+      const used: unknown = (upd as { used?: unknown }).used;
+      const size: unknown = (upd as { size?: unknown }).size;
+      if (
+        typeof used === "number" &&
+        typeof size === "number" &&
+        Number.isFinite(used) &&
+        Number.isFinite(size) &&
+        used >= 0 &&
+        size > 0
+      )
+        events.push({ _tag: "UsageUpdated", used: Math.round(used), size: Math.round(size) });
+      break;
+    }
     case "available_commands_update": {
       events.push({
         _tag: "SlashCommandsUpdated",
@@ -736,6 +827,11 @@ export function parseSessionUpdateEvent(params: EffectAcpSchema.SessionNotificat
           ...(command.input?.hint ? { argumentHint: command.input.hint } : {}),
         })),
       });
+      break;
+    }
+    case "session_info_update": {
+      const title = upd.title?.trim().slice(0, 256);
+      if (title) events.push({ _tag: "SessionInfoUpdated", title, rawPayload: params });
       break;
     }
     case "agent_thought_chunk":

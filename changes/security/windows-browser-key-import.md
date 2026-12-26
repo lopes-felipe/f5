@@ -1,0 +1,1 @@
+- Send Windows browser key material to PowerShell over stdin and clear imported browser encryption keys after use.

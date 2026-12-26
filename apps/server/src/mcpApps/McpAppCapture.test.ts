@@ -128,3 +128,74 @@ it.live("interrupts a pending capture when the adapter scope closes", () =>
     }),
   ).pipe(Effect.provide(layer)),
 );
+it.effect(
+  "keeps the app for a failed call that returned structured content, marking it an error",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,default_model,scripts_json,created_at,updated_at,deleted_at) VALUES('project','P','/tmp',NULL,'[]',${at},${at},NULL)`;
+        yield* sql`INSERT INTO projection_threads(thread_id,project_id,title,model,branch,worktree_path,latest_turn_id,archived_at,created_at,last_interaction_at,updated_at,deleted_at) VALUES(${threadId},'project','T','gpt-5',NULL,NULL,NULL,NULL,${at},${at},${at},NULL)`;
+        const manager = new CaptureManager();
+        const adapter = yield* makeCodexAdapter({ manager });
+        const collecting = yield* adapter.streamEvents.pipe(
+          Stream.take(2),
+          Stream.runCollect,
+          Effect.forkChild,
+        );
+        const failedItem = (id: string, result: unknown) =>
+          event(
+            "item/completed",
+            {
+              item: {
+                id,
+                type: "mcpToolCall",
+                status: "failed",
+                server: "forms",
+                tool: "write",
+                arguments: {},
+                result,
+                error: null,
+                mcpAppUi: { resourceUri: "ui://forms/write" },
+              },
+            },
+            `failed-${id}`,
+          );
+        const first = manager.fire(
+          failedItem("form-item", {
+            content: [{ type: "text", text: "Complete the form" }],
+            structuredContent: { form: "write" },
+          }),
+        );
+        yield* Effect.promise(() => manager.reading);
+        manager.finish?.({
+          contents: [
+            { uri: "ui://forms/write", mimeType: MCP_APP_MIME_TYPE, text: "<form></form>" },
+          ],
+        });
+        yield* Effect.promise(() => first);
+        // A plain-text error has nothing for the app to show: it stays a plain failed row.
+        yield* Effect.promise(() =>
+          manager.fire(
+            failedItem("plain-item", {
+              content: [{ type: "text", text: "500 Internal Server Error" }],
+            }),
+          ),
+        );
+        const [kept, plain] = Array.from(yield* Fiber.join(collecting));
+        const data = (kept!.payload as { data?: Record<string, unknown> }).data;
+        assert.deepStrictEqual(data?.mcpAppBootstrap, {
+          arguments: {},
+          result: {
+            content: [{ type: "text", text: "Complete the form" }],
+            structuredContent: { form: "write" },
+            isError: true,
+          },
+        });
+        assert.isDefined(
+          runtimeEventToActivities(kept!).find((activity) => activity.kind === "mcpApp"),
+        );
+        assert.isUndefined((plain!.payload as { data?: Record<string, unknown> }).data?.mcpApp);
+      }),
+    ).pipe(Effect.provide(layer)),
+);

@@ -1,9 +1,20 @@
-import { PullRequestKey, type PrHubChanged } from "@t3tools/contracts";
+import {
+  CommandId,
+  EventId,
+  ProjectId,
+  PullRequestKey,
+  ThreadId,
+  type OrchestrationEvent,
+  type PrHubChanged,
+} from "@t3tools/contracts";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
 
 import {
   createPrHubChangeSequence,
   EMPTY_PR_HUB_CHANGE_BATCH,
+  invalidatePrHubThreadLinks,
+  refreshPrHubThreadLinks,
   isPrHubQueryStale,
   mergePrHubChange,
 } from "./prHubInvalidation";
@@ -22,6 +33,111 @@ const event = (overrides: Partial<PrHubChanged> = {}): PrHubChanged => ({
 
 const batchOf = (...events: PrHubChanged[]) =>
   events.reduce(mergePrHubChange, EMPTY_PR_HUB_CHANGE_BATCH);
+
+it("refreshes cached queries for linked-thread changes", async () => {
+  const queryClient = new QueryClient();
+  const list = ["prHub", "list", "account"];
+  const linkedThreads = ["prHub", "threadsForPr", "account", key(1)];
+  const unrelated = ["prHub", "threadsForPr", "account", key(2)];
+  const checks = ["prHub", "checks", "account", key(1)];
+  for (const queryKey of [list, linkedThreads, unrelated, checks])
+    queryClient.setQueryData(queryKey, {});
+  const threadId = ThreadId.makeUnsafe("linked");
+  const now = "2026-04-01T09:00:00.000Z";
+  const metadata: OrchestrationEvent = {
+    type: "thread.meta-updated",
+    sequence: 1,
+    eventId: EventId.makeUnsafe("event"),
+    aggregateKind: "thread",
+    aggregateId: threadId,
+    occurredAt: now,
+    commandId: CommandId.makeUnsafe("command"),
+    causationEventId: null,
+    correlationId: null,
+    metadata: {},
+    payload: { threadId, updatedAt: now },
+  };
+  await invalidatePrHubThreadLinks(queryClient, [
+    { ...metadata, payload: { ...metadata.payload, title: "Unlinked thread" } },
+    { ...metadata, type: "thread.deleted", payload: { threadId, deletedAt: now } },
+  ]);
+  expect(queryClient.getQueryState(list)?.isInvalidated).toBe(false);
+  const ref = {
+    provider: "github" as const,
+    host: "github.com",
+    repository: "octo/repo",
+    number: 1,
+  };
+  const pullRequest = { ...ref, title: "PR", url: "https://github.com/octo/repo/pull/1" };
+  const projectId = ProjectId.makeUnsafe("project");
+  const changes: OrchestrationEvent[] = [
+    { ...metadata, payload: { ...metadata.payload, pullRequestUnlinked: ref } },
+    { ...metadata, payload: { ...metadata.payload, pullRequest } },
+    { ...metadata, payload: { ...metadata.payload, title: "Linked thread renamed" } },
+    { ...metadata, type: "thread.deleted", payload: { threadId, deletedAt: now } },
+    {
+      ...metadata,
+      aggregateId: projectId,
+      aggregateKind: "project",
+      type: "project.deleted",
+      payload: { projectId, deletedAt: now },
+    },
+    {
+      ...metadata,
+      type: "thread.created",
+      payload: {
+        threadId,
+        projectId,
+        pullRequest,
+        title: "New thread",
+        model: "claude",
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        scratchPath: null,
+        threadReferences: [],
+        titleSource: "legacy",
+        titleRevision: 0,
+        titleUpdatedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+    },
+  ];
+  for (const event of changes) {
+    for (const queryKey of [list, linkedThreads, unrelated, checks])
+      queryClient.setQueryData(queryKey, {});
+    await invalidatePrHubThreadLinks(
+      queryClient,
+      [event],
+      [{ id: threadId, projectId, pullRequests: [pullRequest] }],
+    );
+    expect(queryClient.getQueryState(list)?.isInvalidated, event.type).toBe(true);
+    expect(queryClient.getQueryState(linkedThreads)?.isInvalidated, event.type).toBe(true);
+    expect(queryClient.getQueryState(unrelated)?.isInvalidated, event.type).toBe(false);
+    expect(queryClient.getQueryState(checks)?.isInvalidated, event.type).toBe(false);
+  }
+});
+
+it("restarts an in-flight first read when link data changes", async () => {
+  const queryClient = new QueryClient();
+  const queryKey = ["prHub", "threadsForPr", "account", key(1)];
+  let reads = 0;
+  const observer = new QueryObserver(queryClient, {
+    queryKey,
+    queryFn: () => (++reads === 1 ? new Promise<string>(() => {}) : Promise.resolve("fresh")),
+  });
+  const unsubscribe = observer.subscribe(() => {});
+  try {
+    expect(reads).toBe(1);
+    await refreshPrHubThreadLinks(queryClient, new Set([key(1)]));
+    expect(reads).toBe(2);
+    expect(queryClient.getQueryData(queryKey)).toBe("fresh");
+  } finally {
+    unsubscribe();
+  }
+});
 
 describe("PR Hub change batches", () => {
   it("collects changed and removed keys across a burst", () => {

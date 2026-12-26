@@ -16,8 +16,10 @@ const settings = vi.hoisted(() => ({
     usageModelAliases: {} as Record<string, string>,
     usageMonthlyBudget: null as Record<string, unknown> | null,
   },
-  updateSettings: vi.fn(async (_patch: Record<string, unknown>) => {}),
+  updateSettings: vi.fn(async (_patch: Record<string, unknown>, _options?: object) => {}),
 }));
+// The panel reports save failures itself, so it opts out of the hook's error toast.
+const SAVE_OPTIONS = { reportErrors: false };
 vi.mock("../../hooks/useSettings", () => ({
   useSettings: (select: (value: typeof settings.current) => unknown) => select(settings.current),
   useUpdateSettings: () => ({ updateSettings: settings.updateSettings }),
@@ -89,18 +91,21 @@ it("lists unpriced models first and saves a price from the dialog", async () => 
     await dialog.getByLabelText("Output price").fill("10");
     await dialog.getByRole("button", { name: "Save price" }).click();
     await vi.waitFor(() =>
-      expect(settings.updateSettings).toHaveBeenLastCalledWith({
-        usagePriceOverrides: [
-          {
-            provider: "codex",
-            model: "gpt-5.6-preview",
-            inputUsdPerMillion: 1.25,
-            outputUsdPerMillion: 10,
-            cacheReadUsdPerMillion: null,
-            cacheWriteUsdPerMillion: null,
-          },
-        ],
-      }),
+      expect(settings.updateSettings).toHaveBeenLastCalledWith(
+        {
+          usagePriceOverrides: [
+            {
+              provider: "codex",
+              model: "gpt-5.6-preview",
+              inputUsdPerMillion: 1.25,
+              outputUsdPerMillion: 10,
+              cacheReadUsdPerMillion: null,
+              cacheWriteUsdPerMillion: null,
+            },
+          ],
+        },
+        SAVE_OPTIONS,
+      ),
     );
     await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
   } finally {
@@ -134,16 +139,22 @@ it("replaces an override when editing renames its model, and removes one", async
     await dialog.getByRole("button", { name: "Save price" }).click();
     await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
     await vi.waitFor(() =>
-      expect(settings.updateSettings).toHaveBeenLastCalledWith({
-        usagePriceOverrides: [other, { ...existing, model: "gpt-new" }],
-      }),
+      expect(settings.updateSettings).toHaveBeenLastCalledWith(
+        {
+          usagePriceOverrides: [other, { ...existing, model: "gpt-new" }],
+        },
+        SAVE_OPTIONS,
+      ),
     );
 
     await page.getByRole("button", { name: "Remove price for gpt-other" }).click();
     await vi.waitFor(() =>
-      expect(settings.updateSettings).toHaveBeenLastCalledWith({
-        usagePriceOverrides: [existing],
-      }),
+      expect(settings.updateSettings).toHaveBeenLastCalledWith(
+        {
+          usagePriceOverrides: [existing],
+        },
+        SAVE_OPTIONS,
+      ),
     );
   } finally {
     await screen.unmount();
@@ -165,15 +176,21 @@ it("adds and removes a model mapping without touching prices", async () => {
     await page.getByLabelText("Map to").fill("gpt-5.6");
     await mappings.getByRole("button", { name: "Add mapping" }).click();
     await vi.waitFor(() =>
-      expect(settings.updateSettings).toHaveBeenLastCalledWith({
-        usageModelAliases: { "claude-preview": "claude-opus", "gpt-5.6-preview": "gpt-5.6" },
-      }),
+      expect(settings.updateSettings).toHaveBeenLastCalledWith(
+        {
+          usageModelAliases: { "claude-preview": "claude-opus", "gpt-5.6-preview": "gpt-5.6" },
+        },
+        SAVE_OPTIONS,
+      ),
     );
     await expect.element(page.getByLabelText("Map to")).toHaveValue("");
 
     await page.getByRole("button", { name: "Remove mapping for claude-preview" }).click();
     await vi.waitFor(() =>
-      expect(settings.updateSettings).toHaveBeenLastCalledWith({ usageModelAliases: {} }),
+      expect(settings.updateSettings).toHaveBeenLastCalledWith(
+        { usageModelAliases: {} },
+        SAVE_OPTIONS,
+      ),
     );
   } finally {
     await screen.unmount();
@@ -197,9 +214,12 @@ it("validates, saves and clears the monthly budget", async () => {
     await budget.getByLabelText("Cost budget").fill("100");
     await budget.getByRole("button", { name: "Save budget" }).click();
     await vi.waitFor(() =>
-      expect(settings.updateSettings).toHaveBeenLastCalledWith({
-        usageMonthlyBudget: { costUsd: 100, tokens: 250_000_000 },
-      }),
+      expect(settings.updateSettings).toHaveBeenLastCalledWith(
+        {
+          usageMonthlyBudget: { costUsd: 100, tokens: 250_000_000 },
+        },
+        SAVE_OPTIONS,
+      ),
     );
   } finally {
     await screen.unmount();

@@ -13,10 +13,12 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Kbd } from "../ui/kbd";
 import { useSettingsRouteContext } from "./SettingsRouteContext";
+import { useSettingsKeybindings } from "./useSettingsKeybindings";
 
 /** Settings → Project card for adding, editing, and removing a project's actions. */
 export function ProjectActionsSettings() {
-  const { selectedProject, keybindings } = useSettingsRouteContext();
+  const { selectedProject } = useSettingsRouteContext();
+  const { keybindings } = useSettingsKeybindings();
   const { addScript, updateScript, deleteScript } = useProjectScriptMutations(selectedProject);
   const [editingScript, setEditingScript] = useState<ProjectScript | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -29,11 +31,12 @@ export function ProjectActionsSettings() {
     queryFn: async () => {
       const api = ensureNativeApi();
       const cwd = selectedProject!.cwd;
+      const environmentId = selectedProject!.environmentId ?? "local";
       const file = await api.projects
-        .readFile({ cwd, relativePath: "f5.json" })
+        .readFile({ cwd, relativePath: "f5.json", environmentId })
         .catch((error: unknown) => {
           if (!/\bENOENT\b|file not found|no such file/i.test(String(error))) throw error;
-          return api.projects.readFile({ cwd, relativePath: "t3.json" });
+          return api.projects.readFile({ cwd, relativePath: "t3.json", environmentId });
         });
       if (file.truncated) throw new Error("Project configuration is too large to inspect.");
       return { name: file.relativePath, scripts: parseProjectFileScripts(file.contents) };
@@ -90,6 +93,11 @@ export function ProjectActionsSettings() {
                         Setup
                       </Badge>
                     ) : null}
+                    {script.worktreeLayout && (
+                      <Badge size="sm" variant="secondary">
+                        {script.worktreeLayout === "create" ? "Layout creation" : "Layout removal"}
+                      </Badge>
+                    )}
                     {script.runOnWorktreeSettle ? (
                       <Badge size="sm" variant="secondary">
                         On settle
@@ -134,8 +142,9 @@ export function ProjectActionsSettings() {
       <div className="mt-5 space-y-2 border-t border-border pt-4">
         <h3 className="text-sm font-medium">Repository action templates</h3>
         <p className="text-xs text-muted-foreground">
-          Review each command before importing it. Imported actions have automatic execution turned
-          off.
+          Review each command before importing or approving it. For Git projects, F5 creates the
+          primary checkout before running the create command. Use the command to prepare files or
+          additional checkouts in that workspace.
         </p>
         {fileScripts.isPending ? (
           <p className="text-xs">Checking f5.json and t3.json…</p>
@@ -151,7 +160,10 @@ export function ProjectActionsSettings() {
         ) : (
           fileScripts.data.scripts.map((script, index) => {
             const imported = scripts.some(
-              (entry) => entry.name === script.name && entry.command === script.command,
+              (entry) =>
+                entry.name === script.name &&
+                entry.command === script.command &&
+                entry.worktreeLayout === script.worktreeLayout,
             );
             return (
               <div key={index} className="rounded-md border border-border p-3">
@@ -178,7 +190,13 @@ export function ProjectActionsSettings() {
                       .finally(() => setImporting(false));
                   }}
                 >
-                  {imported ? "Imported" : "Import action"}
+                  {imported
+                    ? script.worktreeLayout
+                      ? "Approved"
+                      : "Imported"
+                    : script.worktreeLayout
+                      ? "Approve layout command"
+                      : "Import action"}
                 </Button>
               </div>
             );

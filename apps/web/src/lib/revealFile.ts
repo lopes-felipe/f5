@@ -1,8 +1,11 @@
 import { readNativeApi } from "../nativeApi";
+import { isHomeRelativePath } from "@t3tools/shared/path";
 import { toastManager } from "../components/ui/toast";
 import { desktopIpcErrorMessage } from "./desktopIpcError";
 import { resolveFilePreviewTarget } from "./filePreviewTarget";
 import type { ProjectId, ThreadId } from "@t3tools/contracts";
+import { useStore } from "../store";
+import { localPathBridge } from "../localPathBridge";
 
 export async function revealFile(
   filePath: string,
@@ -14,10 +17,19 @@ export async function revealFile(
     if (!api) throw new Error("File manager is unavailable.");
     const target = resolveFilePreviewTarget(filePath, workspaceRoot);
     if (!target) throw new Error("Unable to resolve the local file path.");
-    if (typeof window !== "undefined" && window.desktopBridge?.revealFile) {
-      await window.desktopBridge.revealFile(
-        `${target.cwd.replace(/[\\/]$/u, "")}/${target.relativePath}`,
-      );
+    const environmentId =
+      useStore.getState().projects.find((project) => project.id === context.projectId)
+        ?.environmentId ?? "local";
+    const localPath = localPathBridge(
+      { environmentId, path: `${target.cwd.replace(/[\\/]$/u, "")}/${target.relativePath}` },
+      (path) => path,
+    );
+    if (
+      !isHomeRelativePath(filePath) &&
+      typeof window !== "undefined" &&
+      window.desktopBridge?.revealFile
+    ) {
+      await window.desktopBridge.revealFile(localPath);
       return;
     }
     await api.shell.revealInFileManager({

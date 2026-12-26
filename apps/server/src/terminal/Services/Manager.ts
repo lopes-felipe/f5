@@ -48,6 +48,7 @@ export interface TerminalSessionState {
   process: PtyProcess | null;
   unsubscribeData: (() => void) | null;
   unsubscribeExit: (() => void) | null;
+  unregisterOwner?: (() => void) | undefined;
   hasRunningSubprocess: boolean;
   runtimeEnv: Record<string, string> | null;
   stopOnSettle: boolean;

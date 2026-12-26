@@ -1,0 +1,1 @@
+- Settings opens faster: each page loads the first time you open it instead of all at once, and server-backed switches change immediately instead of waiting for the server to answer.

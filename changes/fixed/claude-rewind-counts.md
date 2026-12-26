@@ -1,0 +1,1 @@
+- Count files skipped after a failed Claude backup only once in rewind warnings.

@@ -1,0 +1,2 @@
+- Each Settings page shows its common settings first, with a "Show advanced" switch for the rest. Search, the command palette and links to an advanced setting turn it on for that page.
+- Git status and PR Hub refresh are each a single choice with Off and preset intervals.

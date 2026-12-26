@@ -6,6 +6,7 @@ import { resolveMarkdownFileEditorTarget, type MarkdownFileLinkMeta } from "../m
 import { readNativeApi } from "../nativeApi";
 import { toastManager } from "../components/ui/toast";
 import { findWorkspaceBasenameFile } from "./workspaceBasename";
+import { visibleEnvironmentId } from "../environmentCapabilities";
 
 /** Resolve actual entry kinds on demand; an extensionless name is not a directory. */
 export async function openMarkdownFileLink(
@@ -17,6 +18,14 @@ export async function openMarkdownFileLink(
   try {
     const api = readNativeApi();
     if (!api) throw new Error("Local file actions are unavailable.");
+    const environmentId = visibleEnvironmentId();
+    if (environmentId !== "local") {
+      const target = await resolveMarkdownFileEditorTarget(meta, cwd, (name) =>
+        cwd ? findWorkspaceBasenameFile(api, cwd, name, environmentId) : Promise.resolve(null),
+      );
+      if (navigateFile(target)) return;
+      throw new Error("Open this path inside its remote project.");
+    }
     // Capture the gesture before filesystem/config lookups. Unused grants are released.
     await withEditorOpenAuthorization(undefined, async (authorization) => {
       const path = meta.filePath.replace(/[\\/]+$/, "");
@@ -26,7 +35,7 @@ export async function openMarkdownFileLink(
         const parent = path.slice(0, separator + 1);
         const name = path.slice(separator + 1);
         const entries = await api.projects
-          .listDirectory({ cwd: parent, relativePath: "", includeIgnored: true })
+          .listDirectory({ cwd: parent, relativePath: "", includeIgnored: true, environmentId })
           .catch(() => null);
         directory =
           entries?.entries.some(

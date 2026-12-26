@@ -34,6 +34,7 @@ import {
   type PreviewRecentLocation,
   type PreviewSessionSnapshot,
   type ThreadId,
+  LOCAL_ENVIRONMENT_ID,
 } from "@t3tools/contracts";
 import {
   ArrowLeftIcon,
@@ -53,14 +54,20 @@ import {
   XIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 
 import { useComposerDraftStore } from "../composerDraftStore";
+import { useObservedEnvironmentRow } from "../environmentConnections";
+import { useThreadEnvironmentId } from "../environmentCapabilities";
 import { cn, randomUUID } from "../lib/utils";
 import { ensureNativeApi } from "../nativeApi";
+import { closeRemoteForward, forwardedPortOf, resolvePreviewUrl } from "../remotePreview";
 import { usePreviewPresentationStore } from "../previewPresentationStore";
 import {
   readReadyWebContentsId,
   readReadyWebviewValue,
+  resolvePreviewAutomationOpen,
+  resolvePreviewAutomationUrl,
   type PreviewWebviewReaderElement,
 } from "./PreviewPanel.logic";
 import { PreviewAutomationResponseCache } from "./PreviewAutomationResponseCache";
@@ -103,6 +110,7 @@ const PREVIEW_RECORDING_MAX_DURATION_MS = 5 * 60 * 1000;
 const MAX_PREVIEW_RECENT_LOCATIONS = 20;
 
 interface ActivePreviewRecording {
+  readonly agent: boolean;
   readonly recordingId: string;
   readonly tabId: string;
   readonly bridge: NonNullable<DesktopPreviewBridge["recording"]>;
@@ -350,27 +358,10 @@ function withPreviewAutomationTimeout<T>(
   });
 }
 
-function resolveAutomationNavigateUrl(input: PreviewAutomationNavigateInput): string {
-  if (input.url) return input.url;
-  const target = input.target;
-  if (!target) {
-    throw makePreviewAutomationError(
-      "PreviewAutomationExecutionError",
-      "Preview navigation target is missing.",
-    );
-  }
-  if (target.kind === "url") {
-    return target.url;
-  }
-  const protocol = target.protocol ?? "http";
-  const targetPath = target.path && target.path.length > 0 ? target.path : "/";
-  const normalizedPath = targetPath.startsWith("/") ? targetPath : `/${targetPath}`;
-  return `${protocol}://127.0.0.1:${target.port}${normalizedPath}`;
-}
-
 function PreviewBrowserWebview(props: {
   readonly session: PreviewSessionSnapshot;
   readonly visible: boolean;
+  readonly awake: boolean;
   readonly config: DesktopPreviewWebviewConfig;
   readonly desktopPreview: DesktopPreviewBridge;
   readonly dimensions: PreviewViewportDimensions | null;
@@ -552,7 +543,7 @@ function PreviewBrowserWebview(props: {
           partition={tabConfig?.partition ?? props.config.partition}
           webpreferences={tabConfig?.webPreferences ?? props.config.webPreferences}
           preload={tabConfig?.preload ?? props.config.preload}
-          className="h-full w-full bg-background"
+          className={cn("h-full w-full bg-background", !props.awake && "invisible")}
         />
       ) : null}
       {props.visible ? props.overlay : null}
@@ -597,6 +588,11 @@ function PreviewUnavailable(props: { onClose: () => void }) {
 export default function PreviewPanel({ threadId, onClose, visible = true }: PreviewPanelProps) {
   const desktopPreview = window.desktopBridge?.preview;
   const api = useMemo(() => ensureNativeApi(), []);
+  // Remote threads list servers on their host; opening one forwards its port over SSH.
+  // Subscribed, so a thread or draft that hydrates after the first render switches the panel.
+  const environmentId = useThreadEnvironmentId(threadId);
+  const remoteId = environmentId === LOCAL_ENVIRONMENT_ID ? undefined : environmentId;
+  const remoteEnvironment = useObservedEnvironmentRow(remoteId);
   const automationClientIdRef = useRef(`preview-${randomUUID()}`);
   const automationConnectionIdRef = useRef<string | null>(null);
   const automationOwnerReportTailRef = useRef<Promise<void>>(Promise.resolve());
@@ -649,6 +645,7 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
   const [localServersLoading, setLocalServersLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
+  const activePickRef = useRef<{ tabId: string } | null>(null);
   const [viewportBounds, setViewportBounds] = useState<PreviewViewportDimensions>({
     width: 1280,
     height: 720,
@@ -661,10 +658,58 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
   >({});
   const [viewportLinkedByTabId, setViewportLinkedByTabId] = useState<Record<string, boolean>>({});
   const [recordingTabId, setRecordingTabId] = useState<string | null>(null);
+  const [awakeTabIds, setAwakeTabIds] = useState<ReadonlySet<string>>(() => new Set());
+  const wakeCounts = useRef(new Map<string, number>());
+  const wakePreviewTab = useCallback(async (tabId: string) => {
+    // Thumbnail polling can start in an effect. Let React finish that commit
+    // before exposing the guest to Electron's capture or automation call.
+    await Promise.resolve();
+    const counts = wakeCounts.current;
+    const count = counts.get(tabId) ?? 0;
+    counts.set(tabId, count + 1);
+    if (count === 0) {
+      flushSync(() => setAwakeTabIds((current) => new Set([...current, tabId])));
+    }
+    return () => {
+      const remaining = counts.get(tabId)! - 1;
+      if (remaining > 0) {
+        counts.set(tabId, remaining);
+        return;
+      }
+      counts.delete(tabId);
+      setAwakeTabIds((current) => new Set([...current].filter((id) => id !== tabId)));
+    };
+  }, []);
 
   const activeSession =
     sessions.find((session) => session.tabId === activeTabId) ?? sessions.at(-1) ?? null;
   const activeUrl = activeSession ? navStatusUrl(activeSession.navStatus) : "";
+  // A forward lives while a preview tab here still shows it: closing or navigating away the
+  // last such tab releases it. Forwards opened in the system browser stay until closed below.
+  const forwardedKey = remoteId
+    ? [
+        ...new Set(
+          sessions.flatMap((session) => {
+            const port = forwardedPortOf(remoteId, navStatusUrl(session.navStatus));
+            return port === undefined ? [] : [port];
+          }),
+        ),
+      ]
+        .toSorted((a, b) => a - b)
+        .join(",")
+    : "";
+  const previousForwards = useRef<{ remoteId: string | undefined; ports: ReadonlySet<number> }>({
+    remoteId,
+    ports: new Set(),
+  });
+  useEffect(() => {
+    const ports = new Set(forwardedKey ? forwardedKey.split(",").map(Number) : []);
+    const previous = previousForwards.current;
+    previousForwards.current = { remoteId, ports };
+    if (!remoteId || previous.remoteId !== remoteId) return;
+    for (const port of previous.ports)
+      if (!ports.has(port)) void closeRemoteForward(remoteId, port).catch(() => undefined);
+  }, [forwardedKey, remoteId]);
   const activeDesktopState = activeSession ? desktopStateByTabId[activeSession.tabId] : undefined;
   const loading = activeSession?.navStatus._tag === "Loading";
   const canGoBack = activeSession?.canGoBack ?? false;
@@ -742,7 +787,14 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
     const capture = () => {
       const activity = useAgentBrowserActivityStore.getState().byThreadId[String(threadId)];
       if (!isAgentBrowserActive(activity, Date.now())) return;
-      void captureThumbnail(activeTabIdForThumbnail)
+      void wakePreviewTab(activeTabIdForThumbnail)
+        .then(async (release) => {
+          try {
+            return stopped ? null : await captureThumbnail(activeTabIdForThumbnail);
+          } finally {
+            release();
+          }
+        })
         .then((thumbnail) => {
           if (!stopped) useAgentBrowserActivityStore.getState().setThumbnail(threadId, thumbnail);
         })
@@ -754,7 +806,14 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
       stopped = true;
       window.clearInterval(timer);
     };
-  }, [activeTabIdForThumbnail, agentActivitySeen, previewAutomation, threadId, visible]);
+  }, [
+    activeTabIdForThumbnail,
+    agentActivitySeen,
+    previewAutomation,
+    threadId,
+    visible,
+    wakePreviewTab,
+  ]);
 
   const automationOwnerStateRef = useRef({
     tabId: null as string | null,
@@ -939,14 +998,14 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
   const refreshLocalServers = useCallback(async () => {
     setLocalServersLoading(true);
     try {
-      const result = await api.preview.listLocalServers({});
+      const result = await api.preview.listLocalServers({}, remoteId);
       setLocalServers(result.servers);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setLocalServersLoading(false);
     }
-  }, [api]);
+  }, [api, remoteId]);
 
   useEffect(() => {
     if (!desktopPreview) {
@@ -1003,10 +1062,12 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
   useEffect(() => {
     if (!desktopPreview) return;
     void refreshLocalServers();
+    // This computer's push lists its own servers; a remote thread refreshes from its host.
+    if (remoteId) return;
     return api.preview.onLocalServersUpdated((event) => {
       setLocalServers(event.servers);
     });
-  }, [api, desktopPreview, refreshLocalServers]);
+  }, [api, desktopPreview, refreshLocalServers, remoteId]);
 
   useEffect(() => {
     if (!desktopPreview) return;
@@ -1101,7 +1162,7 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
         const snapshot = await api.preview.navigate({
           threadId,
           tabId: activeSession.tabId,
-          url: rawUrl,
+          url: await resolvePreviewUrl(remoteId, rawUrl),
         });
         setSessions((current) =>
           applyPreviewEvent(current, {
@@ -1120,13 +1181,13 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
         setError(cause instanceof Error ? cause.message : String(cause));
       }
     },
-    [activeSession, api, desktopPreview, threadId],
+    [activeSession, api, desktopPreview, remoteId, threadId],
   );
 
   const captureScreenshot = useCallback(
-    async (tabId: string): Promise<PreviewArtifact> => {
+    async (tabId: string, agent = false): Promise<PreviewArtifact> => {
       if (!desktopPreview) throw new Error("Preview screenshots are unavailable.");
-      const artifact = await desktopPreview.captureScreenshot(tabId);
+      const artifact = await desktopPreview.captureScreenshot(tabId, agent);
       toastManager.add({
         type: "success",
         title: "Preview screenshot saved",
@@ -1183,12 +1244,12 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
   );
 
   const startPreviewRecording = useCallback(
-    async (tabId: string) => {
+    async (tabId: string, agent = false) => {
       const bridge = desktopPreview?.recording;
       if (!bridge) throw new Error("Preview recording is unavailable.");
       const current = activeRecordingRef.current;
       if (current) {
-        if (current.tabId === tabId && current.phase !== "stopping") {
+        if (current.tabId === tabId && current.phase !== "stopping" && (!agent || current.agent)) {
           return { recordingId: current.recordingId, tabId, startedAt: new Date().toISOString() };
         }
         throw new Error(`Preview tab ${current.tabId} is already recording.`);
@@ -1234,10 +1295,11 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
       });
 
       try {
-        const started = await bridge.start(tabId);
+        const started = await bridge.start(tabId, agent);
         recordingId = started.recordingId;
         recording = {
           recordingId,
+          agent,
           tabId,
           bridge,
           recorder,
@@ -1326,6 +1388,15 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
       // This callback may predate the initial load's render; fall back to the tab it settled on.
       const currentSession = activeSession ?? (await initialSessionLoadRef.current);
 
+      const isClosedTab = async (tabId: string) => {
+        const { sessions } = await api.preview.list({ threadId });
+        return !sessions.some((session) => session.tabId === tabId);
+      };
+      const closedTabError = () =>
+        makePreviewAutomationError(
+          "PreviewAutomationTabNotFoundError",
+          "The preview tab was closed. Call preview_open first.",
+        );
       const statusForTab = (tabId: string | null | undefined) =>
         tabId
           ? previewAutomation.status(tabId)
@@ -1363,49 +1434,48 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
         return tabId;
       };
 
-      switch (request.operation) {
-        case "status":
-          return statusForTab(request.tabId ?? currentSession?.tabId);
-
-        case "open": {
-          const input = request.input as PreviewAutomationOpenInput;
-          let session = currentSession;
-          let createdSession = false;
-          if (!session || input.reuseExistingTab === false) {
-            const openedSession = await api.preview.open({
+      if (request.operation === "status") {
+        const tabId = request.tabId ?? currentSession?.tabId;
+        const status = await statusForTab(tabId);
+        if (tabId && status.tabId === null && (await isClosedTab(tabId))) throw closedTabError();
+        return status;
+      }
+      if (request.operation === "open") {
+        const input = request.input as PreviewAutomationOpenInput;
+        const { url, createTab } = resolvePreviewAutomationOpen(input, currentSession != null);
+        let session = currentSession;
+        let createdSession = false;
+        if (!session || createTab) {
+          const openedSession = await api.preview.open({
+            threadId,
+            colorScheme: previewSettings.previewDefaults.colorScheme,
+            ...(url ? { url } : {}),
+          });
+          session = openedSession;
+          createdSession = true;
+          automationOwnedTabs.current.add(openedSession.tabId);
+          await desktopPreview.createTab(openedSession.tabId);
+          setSessions((current) =>
+            applyPreviewEvent(current, {
+              type: "opened",
               threadId,
-              colorScheme: previewSettings.previewDefaults.colorScheme,
-              ...(input.url ? { url: input.url } : {}),
-            });
-            session = openedSession;
-            createdSession = true;
-            automationOwnedTabs.current.add(openedSession.tabId);
-            await desktopPreview.createTab(openedSession.tabId);
-            setSessions((current) =>
-              applyPreviewEvent(current, {
-                type: "opened",
-                threadId,
-                tabId: openedSession.tabId,
-                createdAt: openedSession.updatedAt,
-                snapshot: openedSession,
-              }),
-            );
-            setActiveTabId(openedSession.tabId);
-          }
-          if (!session) {
-            throw makePreviewAutomationError(
-              "PreviewAutomationTabNotFoundError",
-              "The preview does not have an active tab.",
-            );
-          }
+              tabId: openedSession.tabId,
+              createdAt: openedSession.updatedAt,
+              snapshot: openedSession,
+            }),
+          );
+          setActiveTabId(openedSession.tabId);
+        }
+        const release = await wakePreviewTab(session.tabId);
+        try {
           // A reused tab may come straight from the initial load, before its webview mounts.
           if (!createdSession) await waitForAttachedTab(session.tabId);
 
-          if (input.url) {
+          if (url) {
             const snapshot = await api.preview.navigate({
               threadId,
               tabId: session.tabId,
-              url: input.url,
+              url,
             });
             setSessions((current) =>
               applyPreviewEvent(current, {
@@ -1428,102 +1498,139 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
               await desktopPreview.navigate(session.tabId, sessionUrl, { agent: true });
             }
           }
-
-          return createdSession ? waitForAttachedTab(session.tabId) : statusForTab(session.tabId);
+          return await (createdSession
+            ? waitForAttachedTab(session.tabId)
+            : statusForTab(session.tabId));
+        } finally {
+          release();
         }
+      }
 
-        case "navigate": {
-          const tabId = requireTabId();
-          const input = request.input as PreviewAutomationNavigateInput;
-          const url = resolveAutomationNavigateUrl(input);
-          const snapshot = await api.preview.navigate({ threadId, tabId, url });
-          setSessions((current) =>
-            applyPreviewEvent(current, {
-              type: "navigated",
-              threadId,
-              tabId: snapshot.tabId,
-              createdAt: snapshot.updatedAt,
-              snapshot,
-            }),
-          );
-          const normalizedUrl = navStatusUrl(snapshot.navStatus);
-          if (normalizedUrl) {
-            await applyNavigationPolicy(tabId);
-            await desktopPreview.navigate(tabId, normalizedUrl, { agent: true });
-          }
-          return statusForTab(tabId);
-        }
-
-        case "snapshot":
-          return previewAutomation.snapshot(
-            requireTabId(),
-            (request.input as { save?: boolean })?.save === true,
-          );
-        case "click":
-          return (
-            (await previewAutomation.click(
-              requireTabId(),
-              request.input as PreviewAutomationClickInput,
-            )) ?? null
-          );
-        case "type":
-          return (
-            (await previewAutomation.type(
-              requireTabId(),
-              request.input as PreviewAutomationTypeInput,
-            )) ?? null
-          );
-        case "press":
-          await previewAutomation.press(
-            requireTabId(),
-            request.input as PreviewAutomationPressInput,
-          );
-          return null;
-        case "scroll":
-          await previewAutomation.scroll(
-            requireTabId(),
-            request.input as PreviewAutomationScrollInput,
-          );
-          return null;
-        case "evaluate": {
-          try {
-            return await withPreviewAutomationTimeout(
-              previewAutomation.evaluate(
-                requireTabId(),
-                request.input as PreviewAutomationEvaluateInput,
-              ),
-              request.timeoutMs,
-              `Preview evaluation timed out after ${request.timeoutMs}ms.`,
-            );
-          } catch (cause) {
-            const message = cause instanceof Error ? cause.message : String(cause);
-            if (/Preview evaluation timed out after \d+ms\./.test(message)) {
-              throw makePreviewAutomationError("PreviewAutomationTimeoutError", message);
+      if (request.operation === "recordingStop") {
+        if (activeRecordingRef.current && !activeRecordingRef.current.agent)
+          throw new Error("Only the user can stop this preview recording.");
+        return stopPreviewRecording(request.tabId ?? activeRecordingRef.current?.tabId);
+      }
+      const targetTabId = requireTabId();
+      const release = await wakePreviewTab(targetTabId);
+      try {
+        switch (request.operation) {
+          case "navigate": {
+            const tabId = requireTabId();
+            const input = request.input as PreviewAutomationNavigateInput;
+            const url = resolvePreviewAutomationUrl(input);
+            if (!url) {
+              throw makePreviewAutomationError(
+                "PreviewAutomationExecutionError",
+                "Preview navigation target is missing.",
+              );
             }
-            throw cause;
+            if (!(await statusForTab(tabId)).available)
+              throw new Error(
+                "Attach the preview and enable agent access for this browser profile before navigating.",
+              );
+            const snapshot = await api.preview.navigate({ threadId, tabId, url });
+            setSessions((current) =>
+              applyPreviewEvent(current, {
+                type: "navigated",
+                threadId,
+                tabId: snapshot.tabId,
+                createdAt: snapshot.updatedAt,
+                snapshot,
+              }),
+            );
+            const normalizedUrl = navStatusUrl(snapshot.navStatus);
+            if (normalizedUrl) {
+              await applyNavigationPolicy(tabId);
+              await desktopPreview.navigate(tabId, normalizedUrl, { agent: true });
+            }
+            return statusForTab(tabId);
           }
+
+          case "snapshot":
+            return await previewAutomation.snapshot(
+              requireTabId(),
+              (request.input as { save?: boolean })?.save === true,
+            );
+          case "click":
+            return (
+              (await previewAutomation.click(
+                requireTabId(),
+                request.input as PreviewAutomationClickInput,
+              )) ?? null
+            );
+          case "type":
+            return (
+              (await previewAutomation.type(
+                requireTabId(),
+                request.input as PreviewAutomationTypeInput,
+              )) ?? null
+            );
+          case "press":
+            await previewAutomation.press(
+              requireTabId(),
+              request.input as PreviewAutomationPressInput,
+            );
+            return null;
+          case "scroll":
+            await previewAutomation.scroll(
+              requireTabId(),
+              request.input as PreviewAutomationScrollInput,
+            );
+            return null;
+          case "evaluate": {
+            try {
+              return await withPreviewAutomationTimeout(
+                previewAutomation.evaluate(
+                  requireTabId(),
+                  request.input as PreviewAutomationEvaluateInput,
+                ),
+                request.timeoutMs,
+                `Preview evaluation timed out after ${request.timeoutMs}ms.`,
+              );
+            } catch (cause) {
+              const message = cause instanceof Error ? cause.message : String(cause);
+              if (/Preview evaluation timed out after \d+ms\./.test(message)) {
+                throw makePreviewAutomationError("PreviewAutomationTimeoutError", message);
+              }
+              throw cause;
+            }
+          }
+          case "waitFor":
+            await previewAutomation.waitFor(
+              requireTabId(),
+              request.input as PreviewAutomationWaitForInput,
+            );
+            return null;
+          case "viewport": {
+            const tabId = requireTabId();
+            if (await isClosedTab(tabId)) throw closedTabError();
+            const input = request.input as PreviewAutomationViewportInput;
+            const dimensions = clampPreviewViewport({ requested: input, bounds: viewportBounds });
+            setRequestedViewportByTabId((current) => ({ ...current, [tabId]: dimensions }));
+            setViewportPresetByTabId((current) => ({ ...current, [tabId]: "custom" }));
+            persistViewport(tabId, dimensions, true);
+            return dimensions;
+          }
+          case "screenshot":
+            return await captureScreenshot(requireTabId(), true);
+          case "recordingStart":
+            return await startPreviewRecording(requireTabId(), true);
         }
-        case "waitFor":
-          await previewAutomation.waitFor(
-            requireTabId(),
-            request.input as PreviewAutomationWaitForInput,
-          );
-          return null;
-        case "viewport": {
-          const tabId = requireTabId();
-          const input = request.input as PreviewAutomationViewportInput;
-          const dimensions = clampPreviewViewport({ requested: input, bounds: viewportBounds });
-          setRequestedViewportByTabId((current) => ({ ...current, [tabId]: dimensions }));
-          setViewportPresetByTabId((current) => ({ ...current, [tabId]: "custom" }));
-          persistViewport(tabId, dimensions, true);
-          return dimensions;
+      } catch (cause) {
+        // A transport or attachment failure only invalidates the tab if the server
+        // confirms it is gone. Preserve typed automation errors from the desktop.
+        if (
+          request.operation !== "viewport" &&
+          previewAutomationErrorResponse(request, cause).error?._tag ===
+            "PreviewAutomationExecutionError" &&
+          (await isClosedTab(targetTabId).catch(() => false))
+        ) {
+          throw closedTabError();
         }
-        case "screenshot":
-          return captureScreenshot(requireTabId());
-        case "recordingStart":
-          return startPreviewRecording(requireTabId());
-        case "recordingStop":
-          return stopPreviewRecording(request.tabId ?? activeRecordingRef.current?.tabId);
+        throw cause;
+      } finally {
+        release();
       }
     },
     [
@@ -1538,6 +1645,7 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
       stopPreviewRecording,
       threadId,
       viewportBounds,
+      wakePreviewTab,
     ],
   );
 
@@ -1623,21 +1731,37 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
     onClose();
   }, [activeSession, api, desktopPreview, onClose, stopPreviewRecording, threadId]);
 
+  const pickTabId = activeSession?.tabId;
+  useEffect(() => {
+    setPicking(false);
+    return () => {
+      if (!desktopPreview || !pickTabId || activePickRef.current?.tabId !== pickTabId) return;
+      activePickRef.current = null;
+      void desktopPreview.cancelPickElement(pickTabId).catch(() => undefined);
+    };
+  }, [desktopPreview, pickTabId, threadId, visible]);
+
   const pickElement = useCallback(async () => {
-    if (!activeSession || !desktopPreview) return;
+    if (!activeSession || !desktopPreview || !visible) return;
+    const pick = { tabId: activeSession.tabId };
+    activePickRef.current = pick;
     setPicking(true);
     setError(null);
     try {
       const annotation = await desktopPreview.pickElement(activeSession.tabId);
-      if (annotation) {
+      if (annotation && activePickRef.current === pick) {
         await appendAnnotationToComposer(threadId, annotation);
       }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (activePickRef.current === pick)
+        setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
-      setPicking(false);
+      if (activePickRef.current === pick) {
+        activePickRef.current = null;
+        setPicking(false);
+      }
     }
-  }, [activeSession, desktopPreview, threadId]);
+  }, [activeSession, desktopPreview, threadId, visible]);
 
   if (!desktopPreview) {
     return <PreviewUnavailable onClose={onClose} />;
@@ -1997,6 +2121,11 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
                     key={session.tabId}
                     session={session}
                     visible={isActive}
+                    awake={
+                      (visible && isActive) ||
+                      session.tabId === recordingTabId ||
+                      awakeTabIds.has(session.tabId)
+                    }
                     config={webviewConfig}
                     desktopPreview={desktopPreview}
                     dimensions={dimensions}
@@ -2005,7 +2134,7 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
                     isAgentTab={() => automationOwnedTabs.current.has(session.tabId)}
                     applyNavigationPolicy={applyNavigationPolicy}
                     overlay={
-                      isActive ? (
+                      visible && isActive ? (
                         <PreviewAgentOverlay
                           threadId={threadId}
                           zoomFactor={desktopStateByTabId[session.tabId]?.zoomFactor ?? 1}
@@ -2100,7 +2229,11 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
                 </div>
               ) : null}
               <div className="flex items-center justify-between pt-1">
-                <p className="text-sm font-medium text-foreground">Local servers</p>
+                <p className="text-sm font-medium text-foreground">
+                  {remoteId
+                    ? `Servers on ${remoteEnvironment?.name ?? "the remote host"}`
+                    : "Local servers"}
+                </p>
                 <Button
                   size="sm"
                   variant="ghost"
@@ -2135,11 +2268,47 @@ export default function PreviewPanel({ threadId, onClose, visible = true }: Prev
                 ))}
                 {!localServersLoading && localServers.length === 0 && (
                   <div className="rounded-md border border-border/80 bg-card/40 px-3 py-6 text-center text-sm text-muted-foreground">
-                    No server URLs detected in this F5 session. Start a server in an F5 terminal or
-                    enter its URL above.
+                    {remoteId
+                      ? `No server URLs detected on ${remoteEnvironment?.name ?? "the remote host"}. Start a server in an F5 terminal there or enter its localhost URL above; F5 forwards it to this computer.`
+                      : "No server URLs detected in this F5 session. Start a server in an F5 terminal or enter its URL above."}
                   </div>
                 )}
               </div>
+              {remoteId && remoteEnvironment?.forwards?.length ? (
+                <div className="space-y-2" data-testid="remote-forwards">
+                  <p className="text-sm font-medium text-foreground">Forwarded to this computer</p>
+                  {remoteEnvironment.forwards.map((forward) => (
+                    <div
+                      key={forward.remotePort}
+                      className="flex items-center justify-between gap-3 rounded-md border border-border/80 bg-card/40 px-3 py-2 text-sm"
+                    >
+                      <span className="truncate">
+                        localhost:{forward.remotePort} on {remoteEnvironment.name}
+                        <span className="text-muted-foreground">
+                          {" "}
+                          → 127.0.0.1:{forward.localPort}
+                        </span>
+                      </span>
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        onClick={() =>
+                          void closeRemoteForward(remoteId, forward.remotePort).catch(
+                            (cause: unknown) =>
+                              setError(
+                                cause instanceof Error
+                                  ? cause.message
+                                  : "The forward could not be closed.",
+                              ),
+                          )
+                        }
+                      >
+                        Close
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
             </div>
           </div>
         )}

@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { reportPath, type SuiteIdentity } from "./lib/ci-test-reports.ts";
 import { classifyReport, type SuiteSummary } from "./lib/ci-test-report-validation.ts";
 import { readFlakyRecords, type FlakyRecord } from "./lib/ci-flaky-records.ts";
+import { escapeData, escapeProperty } from "./lib/workflow-commands.ts";
 
 export {
   classifyReport,
@@ -18,6 +19,7 @@ const workspaces: SuiteIdentity[] = [
   "@t3tools/scripts",
   "@t3tools/web",
   "@t3tools/desktop",
+  "@t3tools/mobile",
   "@t3tools/marketing",
 ].map((packageName) => ({ packageName, event: "test" }));
 const suite = (event: string): SuiteIdentity => ({ packageName: "suites", event });
@@ -30,9 +32,32 @@ export const inventories: Record<string, SuiteIdentity[]> = {
   "server-unit-1": [suite("server-unit-1")],
   "server-unit-2": [suite("server-unit-2")],
   "server-unit-3": [suite("server-unit-3")],
-  browser: [suite("web-browser")],
+  "server-unit-4": [suite("server-unit-4")],
+  "browser-1": [suite("web-browser-1")],
+  "browser-2": [suite("web-browser-2")],
   "macos-profiles": [suite("macos-profiles")],
 };
+
+/**
+ * The suites a pull request's change detection selected (scripts/ci-changes.ts): workspace
+ * suites of `packages` ("*" for all) and the server suites only when `server` is "true".
+ * Unset values keep the whole inventory, so a skipped suite never hides a missing report.
+ */
+export function selectInventory(
+  expected: readonly SuiteIdentity[],
+  packages: string | undefined,
+  server: string | undefined,
+): SuiteIdentity[] {
+  const selected =
+    packages === undefined || packages.trim() === "*"
+      ? null
+      : new Set(packages.split(/\s+/).filter(Boolean));
+  return expected.filter((identity) =>
+    identity.packageName === "suites"
+      ? server !== "false"
+      : selected === null || selected.has(identity.packageName),
+  );
+}
 
 export function summarize(directory: string, expected: SuiteIdentity[]): SuiteSummary[] {
   const reports: string[] = [];
@@ -86,11 +111,6 @@ const escapeCell = (text: string) =>
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;");
-// GitHub workflow-command data and property escapes.
-const escapeData = (text: string) =>
-  text.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
-const escapeProperty = (text: string) =>
-  escapeData(text).replaceAll(":", "%3A").replaceAll(",", "%2C");
 
 /** Records keep absolute test paths; show them relative to the checkout. */
 export const displayPath = (file: string, workspace = process.env.GITHUB_WORKSPACE) => {
@@ -144,8 +164,17 @@ function main() {
     mkdirSync(directory, { recursive: true });
     return;
   }
-  const expected = inventories[process.argv[2] ?? ""];
-  if (!expected?.length) throw new Error("Unknown or empty suite inventory");
+  const inventory = inventories[process.argv[2] ?? ""];
+  if (!inventory?.length) throw new Error("Unknown or empty suite inventory");
+  const expected = selectInventory(
+    inventory,
+    process.env.F5_CI_TEST_PACKAGES,
+    process.env.F5_CI_SERVER_SUITES,
+  );
+  if (expected.length === 0) {
+    console.log("Change detection selected no suites in this inventory.");
+    return;
+  }
   const results = summarize(directory, expected);
   const flaky = renderFlaky(readFlakyRecords(directory));
   const markdown =

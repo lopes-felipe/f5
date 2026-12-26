@@ -148,13 +148,13 @@ function updateThread(
 }
 
 function decodeForEvent<A>(
-  schema: Schema.Schema<A>,
+  schema: Schema.Decoder<A, never>,
   value: unknown,
   eventType: OrchestrationEvent["type"],
   field: string,
 ): Effect.Effect<A, OrchestrationProjectorDecodeError> {
   return Effect.try({
-    try: () => Schema.decodeUnknownSync(schema as any)(value),
+    try: () => Schema.decodeUnknownSync(schema)(value),
     catch: (error) => toProjectorDecodeError(`${eventType}:${field}`)(error as Schema.SchemaError),
   });
 }
@@ -323,6 +323,8 @@ export function projectEvent(
               ? {
                   ...project,
                   ...(payload.title !== undefined ? { title: payload.title } : {}),
+                  ...(payload.pinned !== undefined ? { pinned: payload.pinned } : {}),
+                  ...(payload.archived !== undefined ? { archived: payload.archived } : {}),
                   ...(payload.workspaceRoot !== undefined
                     ? { workspaceRoot: payload.workspaceRoot }
                     : {}),
@@ -682,6 +684,7 @@ export function projectEvent(
             branch: payload.branch,
             worktreePath: payload.worktreePath,
             scratchPath: payload.scratchPath,
+            ...(payload.sideChatOf ? { sideChatOf: payload.sideChatOf } : {}),
             latestTurn: null,
             archivedAt: null,
             pinnedAt: null,
@@ -1014,6 +1017,23 @@ export function projectEvent(
         })),
       );
 
+    case "thread.imported-messages-removed": {
+      const { threadId, messageIds, estimatedContextTokens } = event.payload;
+      const thread = nextBase.threads.find((entry) => entry.id === threadId);
+      if (!thread) return Effect.succeed(nextBase);
+      const removed = new Set(messageIds);
+      const messages = thread.messages.filter((message) => !removed.has(message.id));
+      return Effect.succeed({
+        ...nextBase,
+        threads: updateThread(nextBase.threads, threadId, {
+          messages,
+          estimatedContextTokens,
+          lastInteractionAt: event.occurredAt,
+          updatedAt: event.occurredAt,
+        }),
+      });
+    }
+
     case "thread.message-sent":
       return Effect.gen(function* () {
         const payload = yield* decodeForEvent(
@@ -1052,16 +1072,23 @@ export function projectEvent(
               entry.id === message.id
                 ? {
                     ...entry,
-                    text: message.streaming
-                      ? `${entry.text}${message.text}`
-                      : message.text.length > 0
-                        ? message.text
-                        : entry.text,
-                    reasoningText: message.streaming
-                      ? `${entry.reasoningText ?? ""}${message.reasoningText ?? ""}`
-                      : (message.reasoningText ?? "").length > 0
-                        ? message.reasoningText
-                        : entry.reasoningText,
+                    ...(event.metadata.source === "agent-history-import"
+                      ? { role: message.role, createdAt: message.createdAt }
+                      : {}),
+                    text: payload.replace
+                      ? message.text
+                      : message.streaming
+                        ? `${entry.text}${message.text}`
+                        : message.text.length > 0
+                          ? message.text
+                          : entry.text,
+                    reasoningText: payload.replace
+                      ? message.reasoningText
+                      : message.streaming
+                        ? `${entry.reasoningText ?? ""}${message.reasoningText ?? ""}`
+                        : (message.reasoningText ?? "").length > 0
+                          ? message.reasoningText
+                          : entry.reasoningText,
                     streaming: message.streaming,
                     updatedAt: message.updatedAt,
                     turnId: message.turnId,
@@ -1085,13 +1112,17 @@ export function projectEvent(
         let estimatedContextTokens = thread.estimatedContextTokens;
         let session = thread.session;
         if (!hasProviderTokenUsage) {
-          const localEstimatedContextTokens = shouldRecomputeFromMessages
-            ? roughTokenEstimateFromCharacters(totalMessageCharacters(cappedMessages))
-            : estimateContextTokensAfterMessageUpdate({
-                previousEstimatedContextTokens: thread.estimatedContextTokens,
-                previousMessageCharacters: existingMessage ? messageCharacters(existingMessage) : 0,
-                nextMessageCharacters: messageCharacters(nextMessage),
-              });
+          const localEstimatedContextTokens =
+            event.metadata.importedHistoryEstimatedTokens ??
+            (shouldRecomputeFromMessages
+              ? roughTokenEstimateFromCharacters(totalMessageCharacters(cappedMessages))
+              : estimateContextTokensAfterMessageUpdate({
+                  previousEstimatedContextTokens: thread.estimatedContextTokens,
+                  previousMessageCharacters: existingMessage
+                    ? messageCharacters(existingMessage)
+                    : 0,
+                  nextMessageCharacters: messageCharacters(nextMessage),
+                }));
           estimatedContextTokens = localEstimatedContextTokens;
           session =
             thread.session !== null && thread.session.tokenUsageSource !== "estimated"
@@ -1184,11 +1215,21 @@ export function projectEvent(
       return decodeForEvent(ThreadCompactedPayload, event.payload, event.type, "payload").pipe(
         Effect.map((payload) => {
           const thread = nextBase.threads.find((entry) => entry.id === payload.threadId);
+          const freshSession = payload.compaction.freshSessionRecordId !== undefined;
           const session =
             thread?.session === null || thread?.session === undefined
               ? (thread?.session ?? null)
               : {
                   ...thread.session,
+                  ...(freshSession
+                    ? {
+                        status: "stopped" as const,
+                        activeTurnId: null,
+                        capabilities: null,
+                        modelContextWindowTokens: payload.compaction.modelContextWindowTokens,
+                        updatedAt: event.occurredAt,
+                      }
+                    : {}),
                   estimatedContextTokens: payload.compaction.estimatedTokens,
                   tokenUsageSource: "estimated" as const,
                 };
@@ -1198,6 +1239,9 @@ export function projectEvent(
               compaction: payload.compaction,
               ...(session !== thread?.session ? { session } : {}),
               estimatedContextTokens: payload.compaction.estimatedTokens,
+              ...(freshSession
+                ? { modelContextWindowTokens: payload.compaction.modelContextWindowTokens }
+                : {}),
               lastInteractionAt: event.occurredAt,
               updatedAt: event.occurredAt,
             }),
@@ -1271,6 +1315,32 @@ export function projectEvent(
         );
         const nextSession: OrchestrationSession = {
           ...session,
+          ...(session.autoCompactThreshold !== undefined ||
+          thread.session?.autoCompactThreshold !== undefined
+            ? {
+                autoCompactThreshold:
+                  session.autoCompactThreshold !== undefined
+                    ? session.autoCompactThreshold
+                    : session.providerName === thread.session?.providerName &&
+                        session.providerInstanceId === thread.session?.providerInstanceId
+                      ? (thread.session?.autoCompactThreshold ?? null)
+                      : null,
+              }
+            : {}),
+          ...(session.extensionStatuses !== undefined ||
+          thread.session?.extensionStatuses !== undefined
+            ? {
+                extensionStatuses:
+                  session.status === "stopped"
+                    ? []
+                    : (session.extensionStatuses ??
+                      (session.providerName === thread.session?.providerName &&
+                      session.providerInstanceId === thread.session?.providerInstanceId
+                        ? thread.session?.extensionStatuses
+                        : undefined) ??
+                      []),
+              }
+            : {}),
           usageLimit: session.usageLimit ?? null,
           ...(session.estimatedContextTokens === undefined &&
           thread.session?.estimatedContextTokens !== undefined
@@ -1386,6 +1456,9 @@ export function projectEvent(
             files: payload.files,
             assistantMessageId,
             completedAt: payload.completedAt,
+            ...(payload.checkpointOverlappedAt
+              ? { checkpointOverlappedAt: payload.checkpointOverlappedAt }
+              : {}),
           },
           event.type,
           "checkpoint",
@@ -1455,7 +1528,10 @@ export function projectEvent(
           ...nextBase,
           threads: updateThread(nextBase.threads, payload.threadId, {
             checkpoints,
-            latestTurn: nextLatestTurn,
+            latestTurn:
+              thread.latestTurn && thread.latestTurn.turnId !== payload.turnId
+                ? thread.latestTurn
+                : nextLatestTurn,
             lastInteractionAt: event.occurredAt,
             updatedAt: event.occurredAt,
           }),
@@ -1517,8 +1593,14 @@ export function projectEvent(
             };
           }
 
+          const explicitRetainedTurnIds =
+            payload.retainedTurnIds && new Set(payload.retainedTurnIds);
           const checkpoints = thread.checkpoints
-            .filter((entry) => entry.checkpointTurnCount <= payload.turnCount)
+            .filter((entry) =>
+              explicitRetainedTurnIds
+                ? explicitRetainedTurnIds.has(entry.turnId)
+                : entry.checkpointTurnCount <= payload.turnCount,
+            )
             .toSorted((left, right) => left.checkpointTurnCount - right.checkpointTurnCount)
             .slice(-MAX_THREAD_CHECKPOINTS);
           const retainedTurnIds = new Set(
@@ -1536,7 +1618,12 @@ export function projectEvent(
           ).slice(-200);
           const activities = retainThreadActivitiesAfterRevert(thread.activities, retainedTurnIds);
 
-          const latestCheckpoint = checkpoints.at(-1) ?? null;
+          const latestCheckpoint =
+            (payload.retainedTurnIds
+              ? checkpoints.find(
+                  (checkpoint) => checkpoint.turnId === payload.retainedTurnIds!.at(-1),
+                )
+              : checkpoints.at(-1)) ?? null;
           const latestTurn =
             latestCheckpoint === null
               ? null

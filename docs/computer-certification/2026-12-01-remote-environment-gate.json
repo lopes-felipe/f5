@@ -1,0 +1,21 @@
+{
+  "gate": "remote-environments-release",
+  "date": "2026-12-01",
+  "verdict": "pending-manual-certification",
+  "automatedEvidence": {
+    "client": "macOS ARM64 with system OpenSSH",
+    "host": "Disposable Linux ARM64 OpenSSH fixture",
+    "routes": ["direct", "ProxyCommand"],
+    "result": "The standalone runtime installed by verified chunk upload. The authenticated WebSocket gateway returned the remote server configuration. Reconnect preserved the pinned environment identity, and uninstall removed the installation and local index."
+  },
+  "pending": [
+    "Run a provider turn, terminal and diff from the desktop application on both real hosts.",
+    "Suspend the workstation during a turn and verify state after resume.",
+    "Exercise stopped hosts, expired SSH login, unknown keys and the retry cap.",
+    "Inspect command lines and shell history on both real hosts for credential exposure.",
+    "Observe workstation and host security policy and host egress through installation and a full idle period.",
+    "Verify the mixed sidebar and local path guards in the desktop application.",
+    "Exercise the runtime upgrade against a pinned fixture from an older protocol.",
+    "Verify full uninstall and process cleanup on both real hosts."
+  ]
+}

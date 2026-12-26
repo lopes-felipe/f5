@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { isExternalTextPreviewPath, resolveFilePreviewTarget } from "./filePreviewTarget";
+import { resolveMarkdownFileLinkTarget } from "../markdown-links";
+import { normalizeFilePathForDiffLookup } from "./normalizeFilePathForDiff";
 
 it.each(["/tmp/report.json", "/tmp/notes.md", "/tmp/.env", "/tmp/app.ts"])(
   "accepts text-like external preview %s",
@@ -16,6 +18,25 @@ it.each([
 );
 
 describe("resolveFilePreviewTarget", () => {
+  it.each(["~/reports/result.md", "~\\reports\\result.md"])(
+    "keeps %s home-relative across markdown navigation, diff routing and read-only preview",
+    (path) => {
+      const workspace = "/opt/project";
+      const link = resolveMarkdownFileLinkTarget(path + ":12", workspace);
+      expect(link).toBe(path + ":12");
+      expect(normalizeFilePathForDiffLookup(link!, workspace)).toEqual({
+        path,
+        line: 12,
+        column: undefined,
+        workspaceRelative: false,
+      });
+      expect(resolveFilePreviewTarget(path, workspace)).toEqual({
+        cwd: "~/reports",
+        relativePath: "result.md",
+        readOnly: true,
+      });
+    },
+  );
   it.each(["/repo/project", "/repo/worktree"])("keeps relative files in %s", (cwd) => {
     expect(resolveFilePreviewTarget("docs/guide.json", cwd)).toEqual({
       cwd,

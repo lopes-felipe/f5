@@ -18,6 +18,24 @@ afterEach(async () => {
     directories.splice(0).map((dir) => FS.rm(dir, { recursive: true, force: true })),
   );
 });
+it("allows regular saves beside stale Git pointers while protecting metadata paths", async () => {
+  const { cwd, locks } = await fixture();
+  await FS.writeFile(Path.join(cwd, ".git"), "gitdir:\t  missing-gitdir\n");
+  const input = { cwd, contents: "fixture", condition: { type: "create" } } as const;
+  await expect(
+    writeWorkspaceFile({ ...input, relativePath: "notes.md" }, locks),
+  ).resolves.toBeDefined();
+  for (const relativePath of [
+    ".git/hooks/pre-commit",
+    ".GIT/config",
+    ".git./config",
+    "missing-gitdir/config",
+  ]) {
+    await expect(writeWorkspaceFile({ ...input, relativePath }, locks)).rejects.toThrow(
+      "Git metadata",
+    );
+  }
+});
 it("never overwrites an existing file when exporting an artifact", async () => {
   const { cwd, locks } = await fixture();
   await FS.writeFile(Path.join(cwd, "plan.md"), "original");

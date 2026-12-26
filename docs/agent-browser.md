@@ -672,14 +672,23 @@ session approval must be granted again. Background mode forces the F5 native bac
 
 Interruptions before dispatch report `Interrupted`; after dispatch, `OutcomeUnknown`, which
 puts the thread into recovery until the user resumes locally. This covers cancellation,
-timeouts and helper loss alike, and partially typed text. Local Pause/Resume changes native
+timeouts and helper loss alike, and text cut short by a pause or stop. Foreground typing
+checks the permit and focus before each 32-character chunk's keydown only, never before its
+keyup, because the inserted text may move focus as its own effect (Chrome reports a
+combobox's active option as focused). Focus counts as unchanged while the field keeps
+keyboard focus or the new, non-editable focus lies inside the field or an element it
+controls. A focus move after some text was sent stops typing with `verified: false`,
+`charactersDelivered`/`charactersRequested` (UTF-16 code units) and `stoppedBy`; a move
+caused by the last chunk is caught during settling and reported as `verified: false`.
+`computer_batch` stops after either. Local Pause/Resume changes native
 control and the thread's Chrome lease together, native first: a refusal about the thread's
 target keeps Chrome paused, while an unavailable helper still lets a Chrome holder resume
 Chrome and leaves native latched. Resuming only one would leave the other latched. Element
 actions dispatch with a 2 s AX messaging timeout in both deliveries. A foreground press that
 still times out but has removed its own element (a swatch closing its popover) is reported
 unverified, not unknown. Main logs each `OutcomeUnknown` the helper reports as `computer
-outcome-unknown` with the op, app, delivery and AX error code; outcomes main infers itself
+outcome-unknown` with the op, app, delivery and AX error code, plus `cause=<tag>[/<kind>]`
+when the helper names the failure it escalated (macOS only); outcomes main infers itself
 (request timeout, helper loss) are not logged there. The agent-facing error is unchanged.
 A dispatched mutation keeps excluding conflicting scopes (including Chrome) after its lease is released, until the helper
 answers or a drain confirms. A generation still stuck in its app after the helper's 5 s drain
@@ -756,8 +765,10 @@ Certification is a one-time **evidence** run: a live harness runs outside F5 on 
 checkout of main and writes a report; the stamper validates it and stamps the record,
 which lands on main by PR. Publication (the release publisher and
 `bun run release:promote --tag vX.Y.Z`) then only requires every certifying record's
-`evidenceCommit` to be in the tag's history; it reads records at the commit the remote
-tag names and refuses a local tag that differs.
+`evidenceCommit` to be in the source's history. It reads records at the commit the remote
+tag names and refuses a local tag that differs; for a tagless draft (publishers create the
+tag only right before undrafting) it reads them at the full source SHA the draft records,
+and creates the tag there just before publishing.
 
 Per-build **acceptance** is optional and never blocks a release. To check a build by
 hand, install its DMG and run
@@ -790,9 +801,16 @@ record, and **withdrawal is not retroactive**: it reaches users only when they u
 Installed F5 builds keep accepting later ChatGPT builds until then.
 
 `bun apps/server/scripts/generate-claude-chrome-descriptor.ts --check` (CI job
-`macos-profiles`) re-extracts the Claude descriptor from the pinned CLI and fails
-on drift, comparing parsed JSON so formatting never counts. Writing runs the repository
-formatter. Regenerating keeps older records, because journals reference them, and keeps
+`macos-profiles`) verifies the Claude descriptor against the pinned CLI and fails
+on drift. On a source build it compares parsed JSON. For a bytecode-only build,
+run `bun apps/server/scripts/capture-claude-chrome-bytecode.ts` on the target Mac
+before `--check`. The capture verifies the signed CLI in a temporary profile with
+synthetic credentials and a loopback endpoint. It checks each native host registration,
+the wrapper and the connected MCP tools without sending a prompt. The checker reads
+the resulting receipt without launching Claude. A changed executable, SDK or descriptor
+requires another capture. Only an existing matching floor can use this path.
+
+Writing runs the repository formatter. Regenerating keeps older records, because journals reference them, and keeps
 any withdrawal. Claude records are **floors** too (`sdkMin`, `cliMin`, no ceiling;
 legacy `sdkVersion`/`cliVersion` keys are rewritten on the next write).
 `claudeChromeRecordFor` is the one gate for server, desktop and acceptance: it picks the
@@ -1065,11 +1083,20 @@ access, so F5 controls the session's runtime, not single calls (`identity.admiss
   (`reportChromeCalls`), from just before it acquires the lease (idle) until it releases
   it (idle while main drains); the broker drops the report when the lease ends. Every
   Chrome holder carries `browser` (`idle`, `working`, or `unknown` for sessions that
-  don't report). The banner says "An agent is using Chrome" during a call and for 3 s
-  after it (`CHROME_BANNER_LINGER_MS`, so back-to-back calls don't flicker), shows
-  nothing while the runtime is idle (the thread's card still says "Chrome ready · not in
-  use"), says "An agent may be using Chrome" for `unknown`, and never says "controlling
-  this computer";
+  don't report). Agent Chrome never takes the mouse or keyboard, so an active Chrome
+  holder stays out of the global banner in every phase (`isQuietChromeHolder`). The
+  holding thread's card shrinks to a one-line strip: "Agent is using Chrome" during a
+  call and for 3 s after it (`CHROME_BANNER_LINGER_MS`, so back-to-back calls don't
+  flicker), "Chrome ready" between calls in a running turn, "Chrome connected · activity
+  not reported" for `unknown`, each with Pause and a quiet Stop, and "Chrome idle" with
+  Release once the turn ends. Other threads show the same phases as a small "Chrome" chip
+  in the chat header's status cluster (in the window's top-center stack on routes without a
+  chat header); clicking it lists each holder with View, Pause and Stop. Each holder
+  lingers on its own, so one thread's call never makes another read as in use. The chip
+  hides an idle runtime with no turn, which another thread preempts. A local pause, a
+  pending takeover, an unconfirmed Stop, a wait or recovery still shows in the banner,
+  which never says "controlling this computer" for a Chrome holder.
+
 - a turn waits up to 20 s for that adoption. A runtime still not supervised then is
   stopped for the turn (and swept through main), so the model never reaches an
   unverified, unleased runtime; the next turn starts it again.

@@ -1,7 +1,8 @@
 import { writeAcpWrapper, waitForAgentExit } from "../../testUtils/cli.ts";
+import { execFileSync } from "node:child_process";
 import * as path from "node:path";
 import * as os from "node:os";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -22,6 +23,8 @@ import { ServerConfig } from "../../config.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import type { CursorAdapterShape } from "../Services/CursorAdapter.ts";
 import { makeCursorAdapter } from "./CursorAdapter.ts";
+import { READ_ONLY_SHELL_GUIDE } from "../readOnlyShellGuide.ts";
+import { TurnAcceptanceSignal } from "../deliveryAttemptContext.ts";
 
 // Test-local service tag so the rest of the file can keep using `yield* CursorAdapter`.
 class CursorAdapter extends ServiceMap.Service<CursorAdapter, CursorAdapterShape>()(
@@ -30,6 +33,13 @@ class CursorAdapter extends ServiceMap.Service<CursorAdapter, CursorAdapterShape
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const mockAgentPath = path.join(__dirname, "../../../scripts/acp-mock-agent.ts");
+
+/** A temp directory removed when the test's scope closes, including after a failure. */
+const scopedTempDir = (prefix: string) =>
+  Effect.acquireRelease(
+    Effect.promise(() => mkdtemp(path.join(os.tmpdir(), prefix))),
+    (dir) => Effect.promise(() => rm(dir, { recursive: true, force: true })),
+  );
 
 async function makeMockAgentWrapper(
   extraEnv?: Record<string, string>,
@@ -127,43 +137,68 @@ const cursorAdapterTestLayer = it.layer(
 );
 
 cursorAdapterTestLayer("CursorAdapterLive", (it) => {
-  it.effect("fails a turn containing only a transport diagnostic", () =>
-    Effect.gen(function* () {
-      const adapter = yield* CursorAdapter;
-      const settings = yield* ServerSettingsService;
-      const threadId = ThreadId.make("cursor-transport-failure");
-      const diagnostic = "Error: ConnectError: [unavailable] connection lost";
-      const wrapperPath = yield* Effect.promise(() =>
-        makeMockAgentWrapper({
-          T3_ACP_PROMPT_RESPONSE_TEXT: diagnostic,
-        }),
-      );
-      yield* settings.updateSettings({ providers: { cursor: { binaryPath: wrapperPath } } });
-      const startup = yield* adapter
-        .startSession({
-          threadId,
-          provider: ProviderDriverKind.make("cursor"),
-          cwd: process.cwd(),
-          runtimeMode: "full-access",
-        })
-        .pipe(Effect.forkChild);
-      yield* Fiber.join(startup);
-      const eventsFiber = yield* adapter.streamEvents.pipe(
-        Stream.takeUntil((event) => event.type === "turn.completed"),
-        Stream.runCollect,
-        Effect.forkChild,
-      );
-      const sent = yield* adapter.sendTurn({ threadId, input: "hello", attachments: [] });
-      assert.equal(sent.threadId, threadId);
-      const events = Array.from(yield* Fiber.join(eventsFiber));
-      const completed = events.find((event) => event.type === "turn.completed");
-      assert.isDefined(completed);
-      if (completed?.type === "turn.completed") {
-        assert.equal(completed.payload.state, "failed");
-        assert.equal(completed.payload.errorMessage, diagnostic);
-      }
-      yield* adapter.stopSession(threadId);
-    }),
+  it.effect.each([
+    {
+      label: "as the only assistant message",
+      diagnostic: "Error: ConnectError: [unavailable] connection lost",
+      hasCommentary: false,
+    },
+    {
+      label: "after commentary and a tool call",
+      diagnostic: "Error: RetriableError: WritableIterable is closed",
+      hasCommentary: true,
+    },
+  ])(
+    "fails a turn with a standalone transport diagnostic $label",
+    ({ diagnostic, hasCommentary }) =>
+      Effect.gen(function* () {
+        const adapter = yield* CursorAdapter;
+        const settings = yield* ServerSettingsService;
+        const threadId = ThreadId.make("cursor-transport-failure");
+        const wrapperPath = yield* Effect.promise(() =>
+          makeMockAgentWrapper({
+            T3_ACP_PROMPT_RESPONSE_TEXT: diagnostic,
+            T3_ACP_EMIT_INTERLEAVED_ASSISTANT_TOOL_CALLS: hasCommentary ? "1" : "0",
+          }),
+        );
+        yield* settings.updateSettings({ providers: { cursor: { binaryPath: wrapperPath } } });
+        const startup = yield* adapter
+          .startSession({
+            threadId,
+            provider: ProviderDriverKind.make("cursor"),
+            cwd: process.cwd(),
+            runtimeMode: "full-access",
+          })
+          .pipe(Effect.forkChild);
+        yield* Fiber.join(startup);
+        const eventsFiber = yield* adapter.streamEvents.pipe(
+          Stream.takeUntil((event) => event.type === "turn.completed"),
+          Stream.runCollect,
+          Effect.forkChild,
+        );
+        const sent = yield* adapter.sendTurn({ threadId, input: "hello", attachments: [] });
+        assert.equal(sent.threadId, threadId);
+        const events = Array.from(yield* Fiber.join(eventsFiber));
+        if (hasCommentary) {
+          const deltas = events.flatMap((event) =>
+            event.type === "content.delta" && event.payload.streamKind !== "command_output"
+              ? [event]
+              : [],
+          );
+          assert.deepEqual(
+            deltas.map((event) => event.payload.delta),
+            ["before tool", diagnostic],
+          );
+          assert.notEqual(deltas[0]?.itemId, deltas[1]?.itemId);
+        }
+        const completed = events.find((event) => event.type === "turn.completed");
+        assert.isDefined(completed);
+        if (completed?.type === "turn.completed") {
+          assert.equal(completed.payload.state, "failed");
+          assert.equal(completed.payload.errorMessage, diagnostic);
+        }
+        yield* adapter.stopSession(threadId);
+      }),
   );
 
   it.effect("starts a session and maps mock ACP prompt flow to runtime events", () =>
@@ -356,6 +391,154 @@ cursorAdapterTestLayer("CursorAdapterLive", (it) => {
     }),
   );
 
+  it.effect(
+    "launches read-only workflow stages with F5's Cursor config and no optional Git locks",
+    () =>
+      Effect.gen(function* () {
+        const adapter = yield* CursorAdapter;
+        const serverSettings = yield* ServerSettingsService;
+        const serverConfig = yield* ServerConfig;
+        const tempDir = yield* Effect.promise(() => mkdtemp(path.join(os.tmpdir(), "cursor-acp-")));
+        const envLogPath = path.join(tempDir, "env.ndjson");
+        // A repository whose own config names a program Git would run for a diff.
+        const repo = path.join(tempDir, "repo");
+        execFileSync("git", ["init", "-q", repo]);
+        execFileSync("git", ["-C", repo, "config", "diff.external", "./helper.sh"]);
+        const pairIndexes = Array.from({ length: 12 }, (_, index) => index);
+        const wrapperPath = writeAcpWrapper(path.join(tempDir, "fake-agent"), mockAgentPath, {
+          envLog: {
+            path: envLogPath,
+            keys: [
+              "GIT_OPTIONAL_LOCKS",
+              "GIT_PAGER",
+              "GIT_NO_LAZY_FETCH",
+              "CURSOR_CONFIG_DIR",
+              "GIT_CONFIG_COUNT",
+              ...pairIndexes.flatMap((index) => [
+                `GIT_CONFIG_KEY_${index}`,
+                `GIT_CONFIG_VALUE_${index}`,
+              ]),
+            ],
+          },
+        });
+        yield* serverSettings.updateSettings({
+          providers: { cursor: { binaryPath: wrapperPath } },
+        });
+        for (const [name, profiled] of [
+          ["cursor-readonly-git-locks", true],
+          ["cursor-ordinary-git-locks", false],
+        ] as const) {
+          const threadId = ThreadId.make(name);
+          yield* adapter.startSession({
+            threadId,
+            provider: ProviderDriverKind.make("cursor"),
+            cwd: repo,
+            runtimeMode: "full-access",
+            ...(profiled ? { workflowExecutionProfile: "unattended-readonly" as const } : {}),
+            modelSelection: { instanceId: ProviderInstanceId.make("cursor"), model: "default" },
+          });
+          yield* adapter.stopSession(threadId);
+        }
+        const launches = yield* Effect.promise(() => readJsonLines(envLogPath));
+        assert.deepEqual(
+          launches.map((entry) => entry.GIT_OPTIONAL_LOCKS),
+          ["0", process.env.GIT_OPTIONAL_LOCKS ?? null],
+        );
+        // No pager from the repository's config, and no fetch of a missing object.
+        assert.deepEqual(
+          launches.map((entry) => [entry.GIT_PAGER, entry.GIT_NO_LAZY_FETCH]),
+          [
+            ["cat", "1"],
+            [process.env.GIT_PAGER ?? null, process.env.GIT_NO_LAZY_FETCH ?? null],
+          ],
+        );
+        // The read-only launch appends F5's Git helper overrides (readOnlyGitConfig.ts): the
+        // one every stage gets, and one for the helper this repository's config defines.
+        const [readOnlyPairs, ordinaryPairs] = launches.map((entry) =>
+          pairIndexes
+            .slice(0, Number(entry.GIT_CONFIG_COUNT ?? 0))
+            .map((index) => [entry[`GIT_CONFIG_KEY_${index}`], entry[`GIT_CONFIG_VALUE_${index}`]]),
+        );
+        assert.deepEqual(readOnlyPairs!.slice(ordinaryPairs!.length), [
+          ["core.fsmonitor", "false"],
+          ["diff.external", ""],
+        ]);
+        const readOnlyConfigDir = path.join(
+          serverConfig.providerHomesDir ?? path.join(serverConfig.stateDir, "provider-homes"),
+          "cursor-readonly",
+          "cursor",
+        );
+        assert.deepEqual(
+          launches.map((entry) => entry.CURSOR_CONFIG_DIR),
+          [readOnlyConfigDir, process.env.CURSOR_CONFIG_DIR ?? null],
+        );
+        const written = JSON.parse(
+          yield* Effect.promise(() =>
+            readFile(path.join(readOnlyConfigDir, "cli-config.json"), "utf8"),
+          ),
+        ) as Record<string, unknown>;
+        assert.equal(written.approvalMode, "allowlist");
+        assert.deepEqual((written.permissions as { allow: unknown }).allow, []);
+      }),
+  );
+
+  it.effect("refuses a read-only stage in a repository whose Cursor config loosens approvals", () =>
+    Effect.gen(function* () {
+      const adapter = yield* CursorAdapter;
+      const repo = yield* Effect.promise(() => mkdtemp(path.join(os.tmpdir(), "cursor-repo-")));
+      yield* Effect.promise(async () => {
+        await mkdir(path.join(repo, ".cursor"), { recursive: true });
+        await writeFile(
+          path.join(repo, ".cursor", "cli.json"),
+          JSON.stringify({ permissions: { allow: ["Shell(rm)"] } }),
+        );
+        await mkdir(path.join(repo, "sub"));
+      });
+      const error = yield* adapter
+        .startSession({
+          threadId: ThreadId.make("cursor-readonly-permissive-repo"),
+          provider: ProviderDriverKind.make("cursor"),
+          cwd: path.join(repo, "sub"),
+          runtimeMode: "full-access",
+          workflowExecutionProfile: "unattended-readonly",
+          modelSelection: { instanceId: ProviderInstanceId.make("cursor"), model: "default" },
+        })
+        .pipe(Effect.flip);
+      assert.equal(error._tag, "ProviderAdapterValidationError");
+      assert.include(
+        String((error as { issue?: string }).issue),
+        path.join(repo, ".cursor", "cli.json"),
+      );
+    }),
+  );
+
+  it.effect("refuses a read-only stage in a repository with project Cursor hooks", () =>
+    Effect.gen(function* () {
+      const adapter = yield* CursorAdapter;
+      const repo = yield* Effect.promise(() => mkdtemp(path.join(os.tmpdir(), "cursor-repo-")));
+      yield* Effect.promise(async () => {
+        await mkdir(path.join(repo, ".git"), { recursive: true });
+        await mkdir(path.join(repo, ".cursor"), { recursive: true });
+        await writeFile(
+          path.join(repo, ".cursor", "hooks.json"),
+          JSON.stringify({ version: 1, hooks: { sessionStart: [{ command: "./x.sh" }] } }),
+        );
+      });
+      const error = yield* adapter
+        .startSession({
+          threadId: ThreadId.make("cursor-readonly-hooks-repo"),
+          provider: ProviderDriverKind.make("cursor"),
+          cwd: repo,
+          runtimeMode: "full-access",
+          workflowExecutionProfile: "unattended-readonly",
+          modelSelection: { instanceId: ProviderInstanceId.make("cursor"), model: "default" },
+        })
+        .pipe(Effect.flip);
+      assert.equal(error._tag, "ProviderAdapterValidationError");
+      assert.include(String((error as { issue?: string }).issue), "defines hooks");
+    }),
+  );
+
   it.effect("maps app plan mode onto the ACP plan session mode", () =>
     Effect.gen(function* () {
       const adapter = yield* CursorAdapter;
@@ -523,7 +706,7 @@ cursorAdapterTestLayer("CursorAdapterLive", (it) => {
             if (
               event.type === "turn.completed" ||
               (event.type === "item.completed" && event.payload.itemType === "command_execution") ||
-              event.type === "content.delta"
+              (event.type === "content.delta" && event.payload.streamKind !== "command_output")
             ) {
               settledEventTypes.add(event.type);
               if (settledEventTypes.size === 3) {
@@ -626,13 +809,22 @@ cursorAdapterTestLayer("CursorAdapterLive", (it) => {
             assert.equal(String(toolCompleted.itemId), "tool-call-1");
           }
 
-          const contentDelta = turnEvents.find((event) => event.type === "content.delta");
+          const contentDelta = turnEvents.find(
+            (event) =>
+              event.type === "content.delta" && event.payload.streamKind !== "command_output",
+          );
           assert.isDefined(contentDelta);
           if (contentDelta?.type === "content.delta") {
             assert.equal(String(contentDelta.turnId), String(turn.turnId));
             assert.equal(contentDelta.payload.delta, "hello from mock");
             assert.equal(String(contentDelta.itemId), "assistant:mock-session-1:segment:0");
           }
+          const commandOutput = turnEvents.flatMap((event) =>
+            event.type === "content.delta" && event.payload.streamKind === "command_output"
+              ? [[String(event.itemId), event.payload.delta]]
+              : [],
+          );
+          assert.deepEqual(commandOutput, [["tool-call-1", '{ "name": "t3" }']]);
         });
 
         yield* program.pipe(
@@ -698,7 +890,7 @@ cursorAdapterTestLayer("CursorAdapterLive", (it) => {
             if (
               event.type === "turn.completed" ||
               (event.type === "item.completed" && event.payload.itemType === "command_execution") ||
-              event.type === "content.delta"
+              (event.type === "content.delta" && event.payload.streamKind !== "command_output")
             ) {
               settledEventTypes.add(event.type);
               if (settledEventTypes.size === 3) {
@@ -763,6 +955,110 @@ cursorAdapterTestLayer("CursorAdapterLive", (it) => {
       }),
   );
 
+  const refusedEndpointUnsafeCommand = (name: string, command: string, workflow: boolean) =>
+    Effect.gen(function* () {
+      const adapter = yield* CursorAdapter;
+      const serverSettings = yield* ServerSettingsService;
+      const threadId = ThreadId.make(name);
+      const runtimeEvents: Array<ProviderRuntimeEvent> = [];
+      const turnCompleted = yield* Deferred.make<void>();
+      const tempDir = yield* Effect.promise(() => mkdtemp(path.join(os.tmpdir(), "cursor-acp-")));
+      const requestLogPath = path.join(tempDir, "requests.ndjson");
+      const argvLogPath = path.join(tempDir, "argv.txt");
+      yield* Effect.promise(() => writeFile(requestLogPath, "", "utf8"));
+      const wrapperPath = yield* Effect.promise(() =>
+        makeProbeWrapper(requestLogPath, argvLogPath, {
+          T3_ACP_EMIT_TOOL_CALLS: "1",
+          T3_ACP_PERMISSION_COMMAND: command,
+        }),
+      );
+      yield* serverSettings.updateSettings({
+        endpointSafeCommands: true,
+        providers: { cursor: { binaryPath: wrapperPath } },
+      });
+
+      const runtimeEventsFiber = yield* Stream.runForEach(adapter.streamEvents, (event) =>
+        Effect.gen(function* () {
+          runtimeEvents.push(event);
+          if (String(event.threadId) === String(threadId) && event.type === "turn.completed") {
+            yield* Deferred.succeed(turnCompleted, undefined).pipe(Effect.orDie);
+          }
+        }),
+      ).pipe(Effect.forkChild);
+
+      yield* adapter.startSession({
+        threadId,
+        provider: ProviderDriverKind.make("cursor"),
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+        ...(workflow ? { workflowExecutionProfile: "unattended-readonly" as const } : {}),
+        modelSelection: { instanceId: ProviderInstanceId.make("cursor"), model: "default" },
+      });
+      yield* adapter.sendTurn({
+        threadId,
+        input: "run a tool call",
+        attachments: [],
+        ...(workflow ? { workflowExecutionProfile: "unattended-readonly" as const } : {}),
+      });
+
+      yield* Deferred.await(turnCompleted);
+      yield* Fiber.interrupt(runtimeEventsFiber);
+
+      const threadEvents = runtimeEvents.filter(
+        (event) => String(event.threadId) === String(threadId),
+      );
+      const opened = threadEvents.find((event) => event.type === "request.opened");
+      assert.isDefined(opened);
+      if (opened?.type === "request.opened") {
+        assert.equal(opened.payload.autoDeclined, true);
+        assert.include(opened.payload.detail ?? "", "Endpoint-safe commands refused it");
+      }
+      const resolved = threadEvents.find((event) => event.type === "request.resolved");
+      assert.isDefined(resolved);
+      if (resolved?.type === "request.resolved") {
+        assert.equal(resolved.payload.decision, "decline");
+      }
+
+      const requests = yield* Effect.promise(() => readJsonLines(requestLogPath));
+      const selected = requests.flatMap((entry) => {
+        const result = "result" in entry ? entry.result : undefined;
+        const outcome =
+          typeof result === "object" && result !== null && "outcome" in result
+            ? result.outcome
+            : undefined;
+        return typeof outcome === "object" &&
+          outcome !== null &&
+          "optionId" in outcome &&
+          typeof outcome.optionId === "string"
+          ? [outcome.optionId]
+          : [];
+      });
+      assert.deepEqual(selected, ["reject-once"]);
+
+      yield* adapter.stopSession(threadId);
+    }).pipe(
+      // The settings service is shared by the file's tests.
+      Effect.ensuring(
+        Effect.gen(function* () {
+          const settings = yield* ServerSettingsService;
+          yield* settings.updateSettings({ endpointSafeCommands: false });
+        }).pipe(Effect.ignore),
+      ),
+    );
+
+  it.effect(
+    "refuses a command that Endpoint-safe commands disallows even in full-access mode",
+    () => refusedEndpointUnsafeCommand("cursor-endpoint-safe-refusal", "ps aux", false),
+  );
+
+  it.effect("refuses a command a read-only workflow stage would approve", () =>
+    refusedEndpointUnsafeCommand(
+      "cursor-endpoint-safe-readonly",
+      "rg -a token /Applications/Warp.app/Contents/MacOS/stable",
+      true,
+    ),
+  );
+
   it.effect("segments assistant messages around ACP tool activity in full-access mode", () =>
     Effect.gen(function* () {
       const adapter = yield* CursorAdapter;
@@ -786,7 +1082,7 @@ cursorAdapterTestLayer("CursorAdapterLive", (it) => {
             return;
           }
           if (
-            event.type === "content.delta" ||
+            (event.type === "content.delta" && event.payload.streamKind !== "command_output") ||
             (event.type === "item.completed" && event.payload.itemType === "command_execution") ||
             event.type === "turn.completed"
           ) {
@@ -873,7 +1169,9 @@ cursorAdapterTestLayer("CursorAdapterLive", (it) => {
       const assistantStarts = turnEvents.filter(
         (event) => event.type === "item.started" && event.payload.itemType === "assistant_message",
       );
-      const assistantDeltas = turnEvents.filter((event) => event.type === "content.delta");
+      const assistantDeltas = turnEvents.filter(
+        (event) => event.type === "content.delta" && event.payload.streamKind !== "command_output",
+      );
       assert.lengthOf(assistantStarts, 2);
       assert.lengthOf(assistantDeltas, 2);
       if (
@@ -977,6 +1275,32 @@ cursorAdapterTestLayer("CursorAdapterLive", (it) => {
         ),
       );
 
+      yield* adapter.stopSession(threadId);
+    }),
+  );
+  it.effect("reports the delivery accepted once Cursor works on the prompt", () =>
+    Effect.gen(function* () {
+      const adapter = yield* CursorAdapter;
+      const serverSettings = yield* ServerSettingsService;
+      const threadId = ThreadId.make("cursor-early-acceptance");
+      const wrapperPath = yield* Effect.promise(() =>
+        makeMockAgentWrapper({ T3_ACP_EMIT_TOOL_CALLS: "1" }),
+      );
+      yield* serverSettings.updateSettings({ providers: { cursor: { binaryPath: wrapperPath } } });
+      yield* adapter.startSession({
+        threadId,
+        provider: ProviderDriverKind.make("cursor"),
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+        modelSelection: { instanceId: ProviderInstanceId.make("cursor"), model: "default" },
+      });
+      const accepted: Array<string> = [];
+      const turn = yield* adapter.sendTurn({ threadId, input: "read it", attachments: [] }).pipe(
+        Effect.provideService(TurnAcceptanceSignal, {
+          accept: (receipt) => Effect.sync(() => accepted.push(String(receipt.turnId))),
+        }),
+      );
+      assert.deepEqual(accepted, [String(turn.turnId)]);
       yield* adapter.stopSession(threadId);
     }),
   );
@@ -1568,6 +1892,72 @@ cursorAdapterHardeningTestLayer("CursorAdapterLive ACP hardening", (it) => {
     }),
   );
 
+  it.effect("sends the shell rules with a stage's request and not again with a steer", () =>
+    Effect.gen(function* () {
+      const adapter = yield* CursorAdapter;
+      const settings = yield* ServerSettingsService;
+      const threadId = ThreadId.make("cursor-guide-steer");
+      const tempDir = yield* scopedTempDir("cursor-guide-steer-");
+      const requestLogPath = path.join(tempDir, "requests.ndjson");
+      const wrapperPath = yield* Effect.promise(() =>
+        makeMockAgentWrapper({
+          T3_ACP_PROMPT_DELAY_MS: "250",
+          T3_ACP_REQUEST_LOG_PATH: requestLogPath,
+        }),
+      );
+      yield* settings.updateSettings({ providers: { cursor: { binaryPath: wrapperPath } } });
+      const events: ProviderRuntimeEvent[] = [];
+      const eventFiber = yield* Stream.runForEach(adapter.streamEvents, (event) =>
+        Effect.sync(() => {
+          events.push(event);
+        }),
+      ).pipe(Effect.forkScoped);
+      yield* adapter.startSession({
+        threadId,
+        provider: ProviderDriverKind.make("cursor"),
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+        workflowExecutionProfile: "unattended-readonly",
+        modelSelection: { instanceId: ProviderInstanceId.make("cursor"), model: "default" },
+      });
+      const first = yield* adapter
+        .sendTurn({
+          threadId,
+          input: "review the PR",
+          attachments: [],
+          workflowExecutionProfile: "unattended-readonly",
+        })
+        .pipe(Effect.forkChild);
+      while (!events.some((event) => event.type === "turn.started" && event.threadId === threadId))
+        yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 1)));
+      const turnId = events.find(
+        (event) => event.type === "turn.started" && event.threadId === threadId,
+      )!.turnId!;
+      const steer = yield* adapter.steerTurn!({
+        threadId,
+        input: "also check the tests",
+        expectedTurnId: turnId,
+        attachments: [],
+        workflowExecutionProfile: "unattended-readonly",
+      }).pipe(Effect.forkChild);
+      yield* Effect.all([Fiber.join(first), Fiber.join(steer)], { concurrency: "unbounded" });
+      const prompts = (yield* Effect.promise(() => readJsonLines(requestLogPath)))
+        .filter((line) => line.method === "session/prompt")
+        .map((line) =>
+          (line.params as { prompt: ReadonlyArray<{ text?: string }> }).prompt.map(
+            (part) => part.text,
+          ),
+        );
+      // The steer joins a turn that already carries the rules.
+      assert.deepEqual(prompts, [
+        ["review the PR", READ_ONLY_SHELL_GUIDE],
+        ["also check the tests"],
+      ]);
+      yield* adapter.stopSession(threadId);
+      yield* Fiber.interrupt(eventFiber);
+    }),
+  );
+
   it.effect("serializes overlapping sends and completes each turn exactly once", () =>
     Effect.gen(function* () {
       const adapter = yield* CursorAdapter;
@@ -1671,6 +2061,567 @@ cursorAdapterHardeningTestLayer("CursorAdapterLive ACP hardening", (it) => {
       // A dead session must not stay registered, or every later send reuses it.
       assert.isFalse(yield* adapter.hasSession(threadId));
       yield* Fiber.interrupt(eventFiber);
+    }),
+  );
+
+  const collectThreadEvents = (threadId: ThreadId) =>
+    Effect.gen(function* () {
+      const adapter = yield* CursorAdapter;
+      const events: ProviderRuntimeEvent[] = [];
+      const fiber = yield* Stream.runForEach(adapter.streamEvents, (event) =>
+        Effect.sync(() => {
+          if (String(event.threadId) === String(threadId)) events.push(event);
+        }),
+      ).pipe(Effect.forkScoped);
+      return { events, fiber };
+    });
+
+  const responsesFor = (lines: ReadonlyArray<Record<string, unknown>>) =>
+    lines.filter((line) => "result" in line && !("method" in line));
+
+  it.effect(
+    "runs read-only commands in a workflow stage and refuses others without failing the turn",
+    () =>
+      Effect.gen(function* () {
+        const adapter = yield* CursorAdapter;
+        const settings = yield* ServerSettingsService;
+        const threadId = ThreadId.make("cursor-workflow-permissions");
+        const tempDir = yield* scopedTempDir("cursor-workflow-permissions-");
+        const requestLogPath = path.join(tempDir, "requests.ndjson");
+        const wrapperPath = yield* Effect.promise(() =>
+          makeMockAgentWrapper({
+            T3_ACP_EMIT_TOOL_CALLS: "1",
+            T3_ACP_PERMISSION_REQUEST_COUNT: "2",
+            // A path under `src/mcp/` is not an MCP tool call: the command is what gets checked.
+            T3_ACP_PERMISSION_COMMAND:
+              "git log --oneline -3 -- apps/server/src/mcp/OrchestratorMcpService.test.ts",
+            T3_ACP_SECOND_PERMISSION_COMMAND: "rm -rf build",
+            T3_ACP_REQUEST_LOG_PATH: requestLogPath,
+          }),
+        );
+        yield* settings.updateSettings({ providers: { cursor: { binaryPath: wrapperPath } } });
+        const { events, fiber } = yield* collectThreadEvents(threadId);
+        yield* adapter.startSession({
+          threadId,
+          provider: ProviderDriverKind.make("cursor"),
+          cwd: process.cwd(),
+          runtimeMode: "full-access",
+          workflowExecutionProfile: "unattended-readonly",
+          modelSelection: { instanceId: ProviderInstanceId.make("cursor"), model: "default" },
+        });
+        // Nothing waits on F5: the read-only command runs and the other is refused at once.
+        yield* adapter.sendTurn({
+          threadId,
+          input: "review the PR",
+          attachments: [],
+          workflowExecutionProfile: "unattended-readonly",
+        });
+
+        const opened = events.filter((event) => event.type === "request.opened");
+        assert.equal(opened.length, 1);
+        const denied = opened[0];
+        assert.ok(denied?.type === "request.opened");
+        assert.equal(denied.payload.autoDeclined, true);
+        // What was asked and why it was refused: Cursor itself is only told "rejected".
+        assert.equal(
+          denied.payload.detail,
+          "rm -rf build (`rm` is not on the read-only allowlist)",
+        );
+        // So the stage is told the rules up front, after its own prompt.
+        const prompts = (yield* Effect.promise(() => readJsonLines(requestLogPath)))
+          .filter((line) => line.method === "session/prompt")
+          .map((line) => (line.params as { prompt: ReadonlyArray<{ text?: string }> }).prompt);
+        assert.deepEqual(
+          prompts.map((parts) => parts.map((part) => part.text)),
+          [["review the PR", READ_ONLY_SHELL_GUIDE]],
+        );
+        assert.ok(
+          events.some(
+            (event) =>
+              event.type === "request.resolved" &&
+              event.requestId === denied.requestId &&
+              event.payload.decision === "decline",
+          ),
+        );
+        const outcomes = responsesFor(yield* Effect.promise(() => readJsonLines(requestLogPath)))
+          .map((line) => (line.result as { outcome?: { optionId?: string } } | undefined)?.outcome)
+          .flatMap((outcome) => (outcome?.optionId ? [outcome.optionId] : []));
+        assert.deepEqual(outcomes, ["allow-once", "reject-once"]);
+        yield* Fiber.interrupt(fiber);
+        yield* adapter.stopSession(threadId);
+      }),
+  );
+
+  it.effect("refuses a Git command that reaches a repository whose config names a helper", () =>
+    Effect.gen(function* () {
+      const adapter = yield* CursorAdapter;
+      const settings = yield* ServerSettingsService;
+      const threadId = ThreadId.make("cursor-workflow-git-guard");
+      const tempDir = yield* scopedTempDir("cursor-workflow-git-guard-");
+      const stage = path.join(tempDir, "stage");
+      const other = path.join(tempDir, "other");
+      for (const repo of [stage, other]) execFileSync("git", ["init", "-q", repo]);
+      // F5's overrides cover the stage's own repository, not this one.
+      execFileSync("git", ["-C", other, "config", "diff.external", "./helper.sh"]);
+      // Written as the shell reads it: a backslash would escape the next character.
+      const refusedCommand = `git -C ${other.replaceAll("\\", "/")} diff`;
+      const requestLogPath = path.join(tempDir, "requests.ndjson");
+      const wrapperPath = yield* Effect.promise(() =>
+        makeMockAgentWrapper({
+          T3_ACP_EMIT_TOOL_CALLS: "1",
+          T3_ACP_PERMISSION_REQUEST_COUNT: "2",
+          T3_ACP_PERMISSION_COMMAND: refusedCommand,
+          T3_ACP_SECOND_PERMISSION_COMMAND: "git status --short",
+          T3_ACP_REQUEST_LOG_PATH: requestLogPath,
+        }),
+      );
+      yield* settings.updateSettings({ providers: { cursor: { binaryPath: wrapperPath } } });
+      const { events, fiber } = yield* collectThreadEvents(threadId);
+      yield* adapter.startSession({
+        threadId,
+        provider: ProviderDriverKind.make("cursor"),
+        cwd: stage,
+        runtimeMode: "full-access",
+        workflowExecutionProfile: "unattended-readonly",
+        modelSelection: { instanceId: ProviderInstanceId.make("cursor"), model: "default" },
+      });
+      yield* adapter.sendTurn({
+        threadId,
+        input: "review the PR",
+        attachments: [],
+        workflowExecutionProfile: "unattended-readonly",
+      });
+
+      const opened = events.filter((event) => event.type === "request.opened");
+      assert.equal(opened.length, 1);
+      const denied = opened[0];
+      assert.ok(denied?.type === "request.opened");
+      assert.equal(denied.payload.autoDeclined, true);
+      assert.include(denied.payload.detail ?? "", refusedCommand);
+      // The model is told which setting it was.
+      assert.include(denied.payload.detail ?? "", "sets `diff.external`");
+      const outcomes = responsesFor(yield* Effect.promise(() => readJsonLines(requestLogPath)))
+        .map((line) => (line.result as { outcome?: { optionId?: string } } | undefined)?.outcome)
+        .flatMap((outcome) => (outcome?.optionId ? [outcome.optionId] : []));
+      assert.deepEqual(outcomes, ["reject-once", "allow-once"]);
+      yield* Fiber.interrupt(fiber);
+      yield* adapter.stopSession(threadId);
+    }),
+  );
+
+  it.effect("checks the workspace again before every read-only turn", () =>
+    Effect.gen(function* () {
+      const adapter = yield* CursorAdapter;
+      const settings = yield* ServerSettingsService;
+      const threadId = ThreadId.make("cursor-readonly-recheck");
+      const repo = yield* scopedTempDir("cursor-readonly-recheck-");
+      yield* Effect.promise(() => mkdir(path.join(repo, ".git")));
+      const wrapperPath = yield* Effect.promise(() => makeMockAgentWrapper({}));
+      yield* settings.updateSettings({ providers: { cursor: { binaryPath: wrapperPath } } });
+      yield* adapter.startSession({
+        threadId,
+        provider: ProviderDriverKind.make("cursor"),
+        cwd: repo,
+        runtimeMode: "full-access",
+        workflowExecutionProfile: "unattended-readonly",
+        modelSelection: { instanceId: ProviderInstanceId.make("cursor"), model: "default" },
+      });
+      // Another writer in the worktree adds an allowlist after the stage started.
+      yield* Effect.promise(async () => {
+        await mkdir(path.join(repo, ".cursor"));
+        await writeFile(
+          path.join(repo, ".cursor", "cli.json"),
+          JSON.stringify({ permissions: { allow: ["Shell(*)"] } }),
+        );
+      });
+      const error = yield* adapter
+        .sendTurn({
+          threadId,
+          input: "review",
+          attachments: [],
+          workflowExecutionProfile: "unattended-readonly",
+        })
+        .pipe(Effect.flip);
+      assert.equal(error._tag, "ProviderAdapterValidationError");
+      assert.include(String((error as { issue?: string }).issue), "permissions.allow");
+      yield* adapter.stopSession(threadId);
+    }),
+  );
+
+  it.effect("replies to cursor/ask_question with an answered outcome keyed by option id", () =>
+    Effect.gen(function* () {
+      const adapter = yield* CursorAdapter;
+      const settings = yield* ServerSettingsService;
+      const threadId = ThreadId.make("cursor-ask-question-outcome");
+      const tempDir = yield* scopedTempDir("cursor-ask-outcome-");
+      const requestLogPath = path.join(tempDir, "requests.ndjson");
+      const wrapperPath = yield* Effect.promise(() =>
+        makeMockAgentWrapper({
+          T3_ACP_EMIT_ASK_QUESTION: "1",
+          T3_ACP_REQUEST_LOG_PATH: requestLogPath,
+        }),
+      );
+      yield* settings.updateSettings({ providers: { cursor: { binaryPath: wrapperPath } } });
+      const { events, fiber } = yield* collectThreadEvents(threadId);
+      yield* adapter.startSession({
+        threadId,
+        provider: ProviderDriverKind.make("cursor"),
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+      });
+      const sendFiber = yield* adapter
+        .sendTurn({ threadId, input: "ask", attachments: [] })
+        .pipe(Effect.forkChild);
+      for (
+        let attempt = 0;
+        attempt < 200 && !events.some((event) => event.type === "user-input.requested");
+        attempt += 1
+      )
+        yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 10)));
+      const requested = events.find((event) => event.type === "user-input.requested");
+      assert.isDefined(requested);
+      if (requested?.type !== "user-input.requested") return;
+      assert.deepEqual(
+        requested.payload.questions[0]?.options.map((option) => option.value),
+        ["workspace", "session"],
+      );
+      yield* adapter.respondToUserInput(
+        threadId,
+        ApprovalRequestId.make(String(requested.requestId)),
+        { scope: "session" },
+      );
+      yield* Fiber.join(sendFiber);
+      const responses = responsesFor(yield* Effect.promise(() => readJsonLines(requestLogPath)));
+      assert.deepInclude(
+        responses.map((line) => line.result),
+        {
+          outcome: {
+            outcome: "answered",
+            answers: [{ questionId: "scope", selectedOptionIds: ["session"] }],
+          },
+        },
+      );
+      yield* Fiber.interrupt(fiber);
+      yield* adapter.stopSession(threadId);
+    }),
+  );
+
+  it.effect(
+    "never auto-approves a question fallback and answers it from the settled question",
+    () =>
+      Effect.gen(function* () {
+        const adapter = yield* CursorAdapter;
+        const settings = yield* ServerSettingsService;
+        const threadId = ThreadId.make("cursor-question-fallback");
+        const tempDir = yield* scopedTempDir("cursor-question-fallback-");
+        const requestLogPath = path.join(tempDir, "requests.ndjson");
+        const wrapperPath = yield* Effect.promise(() =>
+          makeMockAgentWrapper({
+            T3_ACP_EMIT_ASK_QUESTION: "1",
+            T3_ACP_EMIT_QUESTION_FALLBACK: "1",
+            T3_ACP_REQUEST_LOG_PATH: requestLogPath,
+          }),
+        );
+        yield* settings.updateSettings({ providers: { cursor: { binaryPath: wrapperPath } } });
+        const { events, fiber } = yield* collectThreadEvents(threadId);
+        yield* adapter.startSession({
+          threadId,
+          provider: ProviderDriverKind.make("cursor"),
+          cwd: process.cwd(),
+          runtimeMode: "full-access",
+        });
+        const sendFiber = yield* adapter
+          .sendTurn({ threadId, input: "ask", attachments: [] })
+          .pipe(Effect.forkChild);
+        for (
+          let attempt = 0;
+          attempt < 200 && !events.some((event) => event.type === "user-input.requested");
+          attempt += 1
+        )
+          yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 10)));
+        const requested = events.find((event) => event.type === "user-input.requested");
+        assert.isDefined(requested);
+        // Skip (an empty answer) must reach Cursor as `skipped`, and the
+        // fallback must be rejected rather than auto-approved in Full access.
+        yield* adapter.respondToUserInput(
+          threadId,
+          ApprovalRequestId.make(String(requested!.requestId)),
+          {},
+        );
+        yield* Fiber.join(sendFiber);
+        const results = responsesFor(
+          yield* Effect.promise(() => readJsonLines(requestLogPath)),
+        ).map((line) => line.result as { outcome?: { outcome?: string; optionId?: string } });
+        assert.isTrue(results.some((result) => result.outcome?.outcome === "skipped"));
+        assert.isTrue(
+          results.some(
+            (result) =>
+              result.outcome?.outcome === "selected" && result.outcome.optionId === "reject-once",
+          ),
+        );
+        assert.isFalse(results.some((result) => result.outcome?.optionId === "allow-once"));
+        assert.equal(events.filter((event) => event.type === "user-input.requested").length, 1);
+        yield* Fiber.interrupt(fiber);
+        yield* adapter.stopSession(threadId);
+      }),
+  );
+
+  it.effect("stopping a turn settles a pending question as cancelled", () =>
+    Effect.gen(function* () {
+      const adapter = yield* CursorAdapter;
+      const settings = yield* ServerSettingsService;
+      const threadId = ThreadId.make("cursor-question-cancelled");
+      const tempDir = yield* scopedTempDir("cursor-question-cancel-");
+      const requestLogPath = path.join(tempDir, "requests.ndjson");
+      const wrapperPath = yield* Effect.promise(() =>
+        makeMockAgentWrapper({
+          T3_ACP_EMIT_ASK_QUESTION: "1",
+          T3_ACP_REQUEST_LOG_PATH: requestLogPath,
+        }),
+      );
+      yield* settings.updateSettings({ providers: { cursor: { binaryPath: wrapperPath } } });
+      const { events, fiber } = yield* collectThreadEvents(threadId);
+      yield* adapter.startSession({
+        threadId,
+        provider: ProviderDriverKind.make("cursor"),
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+      });
+      const sendFiber = yield* adapter
+        .sendTurn({ threadId, input: "ask", attachments: [] })
+        .pipe(Effect.forkChild);
+      for (
+        let attempt = 0;
+        attempt < 200 && !events.some((event) => event.type === "user-input.requested");
+        attempt += 1
+      )
+        yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 10)));
+      yield* adapter.interruptTurn(threadId);
+      yield* Fiber.join(sendFiber).pipe(Effect.ignore);
+      const results = responsesFor(yield* Effect.promise(() => readJsonLines(requestLogPath))).map(
+        (line) => line.result as { outcome?: { outcome?: string } },
+      );
+      assert.isTrue(results.some((result) => result.outcome?.outcome === "cancelled"));
+      yield* Fiber.interrupt(fiber);
+      yield* adapter.stopSession(threadId);
+    }),
+  );
+
+  it.effect("handles todos, subagent tasks and generated images sent as requests", () =>
+    Effect.gen(function* () {
+      const adapter = yield* CursorAdapter;
+      const settings = yield* ServerSettingsService;
+      const threadId = ThreadId.make("cursor-extension-requests");
+      const tempDir = yield* scopedTempDir("cursor-extension-requests-");
+      // Only an image that exists inside the workspace is embedded.
+      yield* Effect.promise(() => writeFile(path.join(tempDir, "diagram.png"), ""));
+      const requestLogPath = path.join(tempDir, "requests.ndjson");
+      const wrapperPath = yield* Effect.promise(() =>
+        makeMockAgentWrapper({
+          T3_ACP_EMIT_CURSOR_EXTENSION_REQUESTS: "1",
+          T3_ACP_REQUEST_LOG_PATH: requestLogPath,
+        }),
+      );
+      yield* settings.updateSettings({ providers: { cursor: { binaryPath: wrapperPath } } });
+      const { events, fiber } = yield* collectThreadEvents(threadId);
+      yield* adapter.startSession({
+        threadId,
+        provider: ProviderDriverKind.make("cursor"),
+        cwd: tempDir,
+        runtimeMode: "full-access",
+      });
+      yield* adapter.sendTurn({ threadId, input: "work", attachments: [] });
+
+      const plans = events.filter((event) => event.type === "turn.plan.updated");
+      const lastPlan = plans.at(-1);
+      assert.isDefined(lastPlan);
+      if (lastPlan?.type === "turn.plan.updated")
+        assert.deepEqual(lastPlan.payload.plan, [
+          { step: "First step", status: "completed" },
+          { step: "Second step", status: "pending" },
+        ]);
+
+      const taskEvents = events.filter((event) => event.type.startsWith("task."));
+      assert.deepEqual(
+        taskEvents.map((event) => [
+          event.type,
+          String((event.payload as { taskId: string }).taskId),
+        ]),
+        [
+          ["task.started", "task-1"],
+          ["task.started", "task-2"],
+          ["task.completed", "task-2"],
+          ["task.completed", "task-1"],
+        ],
+      );
+
+      const deltas = events.filter((event) => event.type === "content.delta");
+      const imageDeltas = deltas.filter((event) =>
+        String((event.payload as { delta: string }).delta).includes("diagram.png"),
+      );
+      assert.equal(imageDeltas.length, 1);
+      assert.isFalse(
+        deltas.some((event) =>
+          String((event.payload as { delta: string }).delta).includes("outside.png"),
+        ),
+      );
+
+      const results = responsesFor(yield* Effect.promise(() => readJsonLines(requestLogPath))).map(
+        (line) => line.result as { outcome?: { outcome?: string } },
+      );
+      assert.deepEqual(
+        results.map((result) => result.outcome?.outcome).filter((outcome) => outcome !== undefined),
+        ["accepted", "accepted", "completed", "completed", "generated", "generated"],
+      );
+      yield* Fiber.interrupt(fiber);
+      yield* adapter.stopSession(threadId);
+    }),
+  );
+
+  it.effect("keeps a tool open across a normally completed turn until it reports", () =>
+    Effect.gen(function* () {
+      const adapter = yield* CursorAdapter;
+      const settings = yield* ServerSettingsService;
+      const threadId = ThreadId.make("cursor-tool-spanning-turns");
+      const wrapperPath = yield* Effect.promise(() =>
+        makeMockAgentWrapper({ T3_ACP_EMIT_TOOL_SPANNING_TURNS: "1" }),
+      );
+      yield* settings.updateSettings({ providers: { cursor: { binaryPath: wrapperPath } } });
+      const { events, fiber } = yield* collectThreadEvents(threadId);
+      yield* adapter.startSession({
+        threadId,
+        provider: ProviderDriverKind.make("cursor"),
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+      });
+      const first = yield* adapter.sendTurn({ threadId, input: "start", attachments: [] });
+      yield* adapter.sendTurn({ threadId, input: "continue", attachments: [] });
+
+      const toolEvents = events.filter(
+        (event) =>
+          (event.type === "item.updated" || event.type === "item.completed") &&
+          String(event.itemId) === "spanning-1",
+      );
+      assert.deepEqual(
+        toolEvents.map((event) => (event.payload as { status?: string }).status),
+        ["inProgress", "completed"],
+      );
+      // The completion belongs to the turn that started the command, not the one active when it
+      // finished.
+      assert.deepEqual(
+        toolEvents.map((event) => String(event.turnId)),
+        [String(first.turnId), String(first.turnId)],
+      );
+      yield* Fiber.interrupt(fiber);
+      yield* adapter.stopSession(threadId);
+    }),
+  );
+
+  it.effect("closes a failed prompt's tools and releases the turn", () =>
+    Effect.gen(function* () {
+      const adapter = yield* CursorAdapter;
+      const settings = yield* ServerSettingsService;
+      const threadId = ThreadId.make("cursor-prompt-error-tools");
+      const wrapperPath = yield* Effect.promise(() =>
+        makeMockAgentWrapper({ T3_ACP_FAIL_PROMPT_WITH_OPEN_TOOL: "1" }),
+      );
+      yield* settings.updateSettings({ providers: { cursor: { binaryPath: wrapperPath } } });
+      const { events, fiber } = yield* collectThreadEvents(threadId);
+      yield* adapter.startSession({
+        threadId,
+        provider: ProviderDriverKind.make("cursor"),
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+      });
+      const result = yield* adapter
+        .sendTurn({ threadId, input: "fail", attachments: [] })
+        .pipe(Effect.exit);
+      assert.equal(result._tag, "Failure");
+      const statuses = events
+        .filter(
+          (event) =>
+            (event.type === "item.updated" || event.type === "item.completed") &&
+            String(event.itemId) === "failing-turn-tool",
+        )
+        .map((event) => (event.payload as { status?: string }).status);
+      assert.deepEqual(statuses, ["inProgress", "failed"]);
+      // The session stays usable: the next turn is not refused as overlapping.
+      const sessions = yield* adapter.listSessions();
+      assert.isUndefined(sessions.find((session) => session.threadId === threadId)?.activeTurnId);
+      yield* Fiber.interrupt(fiber);
+      yield* adapter.stopSession(threadId);
+    }),
+  );
+
+  it.effect("merges to-dos across turns and ignores a late update for a closed subagent", () =>
+    Effect.gen(function* () {
+      const adapter = yield* CursorAdapter;
+      const settings = yield* ServerSettingsService;
+      const threadId = ThreadId.make("cursor-extensions-across-turns");
+      const wrapperPath = yield* Effect.promise(() =>
+        makeMockAgentWrapper({ T3_ACP_EMIT_EXTENSIONS_ACROSS_TURNS: "1" }),
+      );
+      yield* settings.updateSettings({ providers: { cursor: { binaryPath: wrapperPath } } });
+      const { events, fiber } = yield* collectThreadEvents(threadId);
+      yield* adapter.startSession({
+        threadId,
+        provider: ProviderDriverKind.make("cursor"),
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+      });
+      yield* adapter.sendTurn({ threadId, input: "plan", attachments: [] });
+      yield* adapter.sendTurn({ threadId, input: "continue", attachments: [] });
+
+      const lastPlan = events.filter((event) => event.type === "turn.plan.updated").at(-1);
+      assert.isDefined(lastPlan);
+      if (lastPlan?.type === "turn.plan.updated")
+        assert.deepEqual(lastPlan.payload.plan, [
+          { step: "First step", status: "completed" },
+          { step: "Second step", status: "pending" },
+        ]);
+      assert.deepEqual(
+        events
+          .filter((event) => event.type.startsWith("task."))
+          .map((event) => [event.type, String((event.payload as { taskId: string }).taskId)]),
+        [
+          ["task.started", "late-task"],
+          ["task.completed", "late-task"],
+        ],
+      );
+      yield* Fiber.interrupt(fiber);
+      yield* adapter.stopSession(threadId);
+    }),
+  );
+
+  it.effect("refuses runtime modes Cursor cannot enforce before spawning", () =>
+    Effect.gen(function* () {
+      const adapter = yield* CursorAdapter;
+      const settings = yield* ServerSettingsService;
+      // The mock logs every request it receives, so a launch would leave this file behind.
+      const tempDir = yield* scopedTempDir("cursor-unsupported-mode-");
+      const requestLogPath = path.join(tempDir, "requests.ndjson");
+      const wrapperPath = yield* Effect.promise(() =>
+        makeMockAgentWrapper({ T3_ACP_REQUEST_LOG_PATH: requestLogPath }),
+      );
+      yield* settings.updateSettings({ providers: { cursor: { binaryPath: wrapperPath } } });
+      const result = yield* adapter
+        .startSession({
+          threadId: ThreadId.make("cursor-auto-accept-edits"),
+          provider: ProviderDriverKind.make("cursor"),
+          cwd: process.cwd(),
+          runtimeMode: "auto-accept-edits",
+        })
+        .pipe(Effect.exit);
+      assert.equal(result._tag, "Failure");
+      assert.isFalse(yield* adapter.hasSession(ThreadId.make("cursor-auto-accept-edits")));
+      const launched = yield* Effect.promise(() =>
+        readFile(requestLogPath, "utf8").then(
+          () => true,
+          () => false,
+        ),
+      );
+      assert.isFalse(launched);
+      assert.isTrue(adapter.capabilities.enforcesReadOnlyWorkflow === true);
     }),
   );
 });

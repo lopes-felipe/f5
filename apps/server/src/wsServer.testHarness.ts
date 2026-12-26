@@ -1,6 +1,8 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { MigrationError } from "@effect/sql-sqlite-bun/SqliteMigrator";
 import type {
+  ActiveProfile,
+  ProfileId,
   TerminalClearInput,
   TerminalCloseInput,
   TerminalEvent,
@@ -87,7 +89,6 @@ import {
 } from "./provider/Services/ProviderUpdateAdvisor.ts";
 import { makeServerRuntimeServicesLayer } from "./serverLayers";
 import { ServerSettingsLive } from "./serverSettings.ts";
-import { AnalyticsService } from "./telemetry/Services/AnalyticsService.ts";
 import { TerminalManager, type TerminalManagerShape } from "./terminal/Services/Manager";
 import { createServer } from "./wsServer";
 
@@ -187,6 +188,7 @@ export const defaultProviderService: ProviderServiceShape = {
   respondToRequest: () => unsupportedProviderCall(),
   respondToUserInput: () => unsupportedProviderCall(),
   respondToElicitation: () => unsupportedProviderCall(),
+  stopSessionIf: () => Effect.succeed(false),
   stopSession: () => unsupportedProviderCall(),
   listStartingWorkspaces: () => Effect.succeed([]),
   listSessions: () => Effect.succeed([]),
@@ -888,6 +890,11 @@ export function createWsServerTestHarness() {
       observabilityEnabled?: boolean;
       createServerFactory?: typeof createServer;
       computerAccess?: boolean;
+      guestProfileId?: ProfileId;
+      /** Served profile; one the registry doesn't hold makes the welcome use its fallback. */
+      profile?: ActiveProfile;
+      /** Enables the profile registry init and watch (`profiles.updated` pushes). */
+      profilesRoot?: string;
     } = {},
   ): Promise<Http.Server> {
     if (serverScope) {
@@ -922,6 +929,9 @@ export function createWsServerTestHarness() {
       makePreviewAutomationBroker(),
     );
     const serverConfigLayer = Layer.succeed(ServerConfig, {
+      ...(options.guestProfileId ? { guestProfileId: options.guestProfileId } : {}),
+      ...(options.profile ? { profile: options.profile } : {}),
+      ...(options.profilesRoot ? { profilesRoot: options.profilesRoot } : {}),
       mode: options.mode ?? "web",
       port: options.port ?? 0,
       // Match the client's address family. On macOS an IPv6 wildcard listener
@@ -939,7 +949,6 @@ export function createWsServerTestHarness() {
       providerLogsDir: path.join(stateDir, "logs", "provider"),
       providerEventLogPath: path.join(stateDir, "logs", "provider", "events.log"),
       terminalLogsDir: path.join(stateDir, "logs", "terminals"),
-      anonymousIdPath: path.join(stateDir, "anonymous-id"),
       staticDir: options.staticDir,
       devUrl: options.devUrl ? new URL(options.devUrl) : undefined,
       noBrowser: true,
@@ -978,7 +987,6 @@ export function createWsServerTestHarness() {
       Layer.provideMerge(openLayer),
       Layer.provideMerge(serverConfigLayer),
       Layer.provideMerge(previewAutomationBrokerLayer),
-      Layer.provideMerge(AnalyticsService.layerTest),
       Layer.provideMerge(NodeServices.layer),
     );
     const runtimeServices = await Effect.runPromise(

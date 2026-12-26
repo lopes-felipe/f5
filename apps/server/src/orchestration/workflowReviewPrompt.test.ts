@@ -108,7 +108,8 @@ describe("prepareCodeReviewPrompt", () => {
     );
     options = {
       ...options,
-      thread: { estimatedContextTokens: window - Math.max(8_000, Math.floor(window * 0.15)) - 400 },
+      // Leave room for the rendered instructions as well as a small patch.
+      thread: { estimatedContextTokens: window - Math.max(8_000, Math.floor(window * 0.15)) - 900 },
       reviewArtifact: {
         ...options.reviewArtifact,
         patchText: `diff --git a/a b/a\n${"+line\n".repeat(5_000)}`,
@@ -117,6 +118,7 @@ describe("prepareCodeReviewPrompt", () => {
     const result = prepared(options);
     expect(result.artifacts[2]!.length).toBeLessThan(800);
     expect(result.prompt).toContain("truncated");
+    expect(result.prompt).toContain('"a"');
   });
 
   it("preserves whole files when possible and valid Unicode for an oversized first file", () => {
@@ -130,6 +132,28 @@ describe("prepareCodeReviewPrompt", () => {
       expect(patch).not.toContain("\uFFFD");
       if (patchText.includes("a/small")) expect(patch).toBe("diff --git a/small b/small\n+small\n");
     }
+  });
+
+  it("discloses both levels of omissions in the delivered message", () => {
+    const before = "diff --git a/large b/large\n+" + "x".repeat(102_000) + "\n";
+    const after = "diff --git a/menu b/menu\n+menu-marker\n";
+    const options = input({
+      mergedPlanMarkdown: "approved plan " + "p".repeat(20_000),
+      reviewArtifact: {
+        ...input().reviewArtifact,
+        patchText: before + after,
+        truncated: true,
+        truncationReason: "Capture omitted diagrams.generated.json.",
+      },
+    });
+    const { prompt } = prepared(options);
+    for (const evidence of [
+      "Capture omitted diagrams.generated.json.",
+      '"large"',
+      "+menu-marker",
+      "original-checkpoint-hash",
+    ])
+      expect(prompt).toContain(evidence);
   });
 
   it("reports fixed-input overflow without dropping the requirement or plan", () => {
@@ -153,8 +177,15 @@ describe("prepareCodeReviewPrompt", () => {
           patchText: `diff --git a/a b/a\n${"+x\n".repeat(60_000)}`,
         },
       });
-      const first = prepared(options);
-      const fixedLength = first.prompt.length - first.artifacts[2]!.length;
+      const fixedLength = buildCodeReviewPrompt({
+        ...options,
+        reviewArtifact: {
+          ...options.reviewArtifact,
+          patchText: "",
+          truncated: true,
+          truncationReason: "Additional patch content omitted.",
+        },
+      }).length;
       const enlarged = {
         ...options,
         mergedPlanMarkdown:
@@ -163,9 +194,65 @@ describe("prepareCodeReviewPrompt", () => {
       };
       const result = prepared(enlarged);
       expect(result.artifacts[2]!.length).toBeLessThanOrEqual(allowance);
+      expect(result.prompt).toContain("Additional patch content omitted.");
       expect(result.prompt).toContain("coverage gap");
     },
   );
+
+  it("retains a complete edit when a 1 KiB placeholder would consume the last available space", () => {
+    const small = "diff --git a/menu b/menu\n+menu-marker\n";
+    const options = input({
+      reviewArtifact: {
+        ...input().reviewArtifact,
+        patchText: "diff --git a/large b/large\n+" + "x".repeat(120_000) + "\n" + small,
+      },
+    });
+    const reserved = buildCodeReviewPrompt({
+      ...options,
+      reviewArtifact: {
+        ...options.reviewArtifact,
+        patchText: "",
+        truncated: true,
+        truncationReason: " ".repeat(1024),
+      },
+    });
+    const result = prepared({
+      ...options,
+      mergedPlanMarkdown:
+        options.mergedPlanMarkdown +
+        "p".repeat(WORKFLOW_RENDERED_MESSAGE_CHAR_LIMIT - reserved.length),
+    });
+    expect(result.artifacts[2]).toBe(small);
+    expect(result.prompt).toContain('"large"');
+  });
+
+  it("uses compact disclosure when detailed disclosure would evict the only complete edit", () => {
+    const small = "diff --git a/menu b/menu\n+" + "m".repeat(400) + "\n";
+    const options = input({
+      reviewArtifact: {
+        ...input().reviewArtifact,
+        patchText: "diff --git a/large b/large\n+" + "x".repeat(120_000) + "\n" + small,
+      },
+    });
+    const compact = "Additional patch content omitted.";
+    const fixed = buildCodeReviewPrompt({
+      ...options,
+      reviewArtifact: {
+        ...options.reviewArtifact,
+        patchText: small,
+        truncated: true,
+        truncationReason: compact,
+      },
+    });
+    const result = prepared({
+      ...options,
+      mergedPlanMarkdown:
+        options.mergedPlanMarkdown +
+        "p".repeat(WORKFLOW_RENDERED_MESSAGE_CHAR_LIMIT - fixed.length),
+    });
+    expect(result.artifacts[2]).toBe(small);
+    expect(result.prompt).toContain(compact);
+  });
 
   it("keeps an exactly full fitting prompt unchanged", () => {
     const options = input();

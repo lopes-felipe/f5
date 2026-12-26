@@ -1,3 +1,5 @@
+import { BrowserNavigationTarget } from "@t3tools/contracts";
+import { Schema } from "effect";
 import {
   COMPUTER_ACTION_VERB,
   PREVIEW_ACTION_VERB,
@@ -9,6 +11,9 @@ import {
   type AutomationToolSurface,
 } from "@t3tools/shared/computerAction";
 import { formatElapsed, type WorkLogEntry } from "../../session-logic";
+import { resolvePreviewAutomationUrl } from "../PreviewPanel.logic";
+
+const isBrowserNavigationTarget = Schema.is(BrowserNavigationTarget);
 
 export type AutomationSurface = AutomationToolSurface;
 export type AutomationRunStatus = "running" | "failed" | "done";
@@ -174,7 +179,12 @@ export function automationStepDetail(entry: Entry): string | undefined {
     switch (automationEntryOp(entry)) {
       case "navigate":
       case "open": {
-        const url = previewUrlLabel(input.url);
+        const url = previewUrlLabel(
+          resolvePreviewAutomationUrl({
+            url: typeof input.url === "string" ? input.url : undefined,
+            target: isBrowserNavigationTarget(input.target) ? input.target : undefined,
+          }),
+        );
         if (url) parts.push(url);
         break;
       }

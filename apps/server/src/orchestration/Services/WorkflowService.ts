@@ -38,6 +38,7 @@ export interface WorkflowServiceShape {
   ) => Effect.Effect<OrchestrationDeleteWorkflowResult, Error>;
   readonly retryWorkflow: (
     input: OrchestrationRetryWorkflowInput,
+    guard?: (workflow: PlanningWorkflow) => Error | undefined,
   ) => Effect.Effect<OrchestrationRetryWorkflowResult, Error>;
   readonly skipDocumentReaderPass: (
     input: OrchestrationSkipDocumentReaderPassInput,

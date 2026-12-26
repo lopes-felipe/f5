@@ -25,7 +25,7 @@ describe("computer policy change detection", () => {
     ).toBeNull();
   });
   it("scopes project override changes to that project and global changes to everyone", () => {
-    expect(computerPolicyChange(current, { computerUsePasswordMasking: "conservative" })).toEqual({
+    expect(computerPolicyChange(current, { computerUsePasswordMasking: "fast" })).toEqual({
       global: true,
     });
     expect(

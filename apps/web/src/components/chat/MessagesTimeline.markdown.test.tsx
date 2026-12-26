@@ -57,6 +57,11 @@ vi.mock("../../appSettings", () => {
   };
 });
 
+// Interactive HTML pages read a server setting; pages here stay display-only.
+vi.mock("../../hooks/useSettings", () => ({
+  useSettings: <T,>(selector?: (settings: Record<string, unknown>) => T) => selector?.({}),
+}));
+
 vi.mock("../../fileNavigationContext", () => ({
   useFileNavigation: () => () => false,
 }));

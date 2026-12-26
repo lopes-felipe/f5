@@ -4,8 +4,17 @@ import { PullRequestKey, type TrackedPullRequest } from "@t3tools/contracts";
 import {
   decodeGitHubPrDetail,
   decodeGitHubPrTimeline,
+  gitHubPrDetailRefusal,
   githubTimelineVariables,
 } from "./githubPrDetails.ts";
+
+it("leaves GraphQL not-found errors retryable unless GitHub also reports a refusal", () => {
+  const missing = { type: "NOT_FOUND" };
+  const forbidden = { type: "FORBIDDEN" };
+  expect(gitHubPrDetailRefusal({ errors: [missing] })).toBeNull();
+  expect(gitHubPrDetailRefusal({ errors: [missing, forbidden] })).toBe("forbidden");
+  expect(gitHubPrDetailRefusal({ errors: [forbidden, { type: "INTERNAL" }] })).toBeNull();
+});
 
 function trackedPr(): TrackedPullRequest {
   return {

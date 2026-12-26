@@ -20,16 +20,23 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
+  useState,
 } from "react";
+import { useRemoteThreadConnection } from "../hooks/useRemoteThreadConnection";
+import { environmentAllows } from "../environmentCapabilities";
+import { useRemoteEnvironments } from "../remoteEnvironments";
+import { formatSyncedAt } from "../remoteEnvironmentStatus";
 
 import { Schema } from "effect";
 import { isScratchProject } from "@t3tools/shared/scratchProject";
 import { threadWorkspaceCwd } from "@t3tools/shared/threadWorkspace";
-import { getLocalStorageItem } from "../hooks/useLocalStorage";
+import { getLocalStorageItem, setLocalStorageItem } from "../hooks/useLocalStorage";
 import { type AppSettings, updateAppSettings, useAppSettingsSelector } from "../appSettings";
 import ChatView from "../components/ChatView";
+import { SideChatPanel } from "../components/SideChatPanel";
 import { DiffSurfaceBoundary } from "../components/DiffSurfaceBoundary";
 import PlanSidebar from "../components/PlanSidebar";
 import { PreviewPanelProjection } from "../components/PreviewBrowserHost";
@@ -43,6 +50,7 @@ import {
   type DiffPanelMode,
 } from "../components/DiffPanelShell";
 import { Button } from "../components/ui/button";
+import { Spinner } from "../components/ui/spinner";
 import { toastManager } from "../components/ui/toast";
 import { workspaceIdentityForRoot } from "../components/fileTreeDragMention";
 import { useThreadLinkPrompt } from "../components/promptLinks/useThreadLinkPrompt";
@@ -61,13 +69,20 @@ import { AgentTranscriptPanel } from "../components/AgentTranscriptPanel";
 import { useAgentsPanelModel } from "../lib/agentsReactQuery";
 import { useThreadDetail } from "../lib/orchestrationReactQuery";
 import { useStartupReady } from "../lib/startupReady";
-import { RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY } from "../rightPanelLayout";
+import {
+  RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY,
+  RIGHT_PANEL_INLINE_SIDEBAR_MIN_WIDTH,
+  resolveSplitPanelWidth,
+  SPLIT_RATIO_MAX,
+  SPLIT_RATIO_MIN,
+} from "../rightPanelLayout";
 import {
   clearSearchParamsForSurface,
   openFileRightPanelSurface,
   setSearchParamsForSurface,
 } from "../rightPanelNavigation";
 import {
+  isThreadSurface,
   selectThreadRightPanelState,
   selectFilePreviewVisible,
   type RightPanelSurface,
@@ -102,7 +117,8 @@ const FileBrowserPanel = lazy(() => import("../components/FileBrowserPanel"));
 const FileViewPanel = lazy(() => import("../components/FileViewPanel"));
 const RIGHT_PANEL_INLINE_SIDEBAR_WIDTH_STORAGE_KEY = "chat_right_panel_sidebar_width";
 const RIGHT_PANEL_INLINE_DEFAULT_WIDTH = "clamp(28rem,48vw,44rem)";
-const RIGHT_PANEL_INLINE_SIDEBAR_MIN_WIDTH = 26 * 16;
+/** Share of the chat area a thread opened beside takes, separate from the normal panel width. */
+const RIGHT_PANEL_SPLIT_RATIO_STORAGE_KEY = "chat_right_panel_split_ratio";
 const COMPOSER_COMPACT_MIN_LEFT_CONTROLS_WIDTH_PX = 208;
 const RIGHT_PANEL_WORKSPACE_AREA = workspaceAreaProps("panel", 4, "Workspace panel");
 const EMPTY_ACTIVITIES: ReadonlyArray<OrchestrationThreadActivity> = [];
@@ -206,26 +222,95 @@ function getFallbackSurfaceAfterClose(
   return remaining[Math.min(index, remaining.length - 1)] ?? null;
 }
 
+/**
+ * Width of the chat plus the inline right panel: the space a split view
+ * divides. Measured before paint, so a split opens at its width instead of
+ * jumping there, and held while the rail is dragged, so a re-render cannot
+ * overwrite the live drag width.
+ */
+function useSplitAvailableWidth(wrapper: HTMLElement | null, enabled: boolean): number | null {
+  const [available, setAvailable] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    if (!enabled || !wrapper) {
+      setAvailable(null);
+      return;
+    }
+    const inset = wrapper.previousElementSibling;
+    let dragging = false;
+    const measure = () => {
+      if (dragging) return;
+      const next = Math.round(
+        wrapper.getBoundingClientRect().width +
+          (inset instanceof HTMLElement ? inset.getBoundingClientRect().width : 0),
+      );
+      setAvailable((current) => (current === next ? current : next));
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Element && event.target.closest('[data-sidebar="rail"]')) {
+        dragging = true;
+      }
+    };
+    const onPointerUp = () => {
+      if (!dragging) return;
+      dragging = false;
+      measure();
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(wrapper);
+    if (inset instanceof HTMLElement) observer.observe(inset);
+    wrapper.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("pointerup", onPointerUp, true);
+    window.addEventListener("pointercancel", onPointerUp, true);
+    return () => {
+      observer.disconnect();
+      wrapper.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("pointerup", onPointerUp, true);
+      window.removeEventListener("pointercancel", onPointerUp, true);
+    };
+  }, [enabled, wrapper]);
+  return available;
+}
+
 const RightPanelInlineSidebar = (props: {
   threadId: ThreadId;
   open: boolean;
+  /** A thread or side chat is the active surface: divide the space evenly by default. */
+  split: boolean;
   onClose: () => void;
   onOpenDefaultSurface: () => void;
   children: ReactNode;
 }) => {
-  const { open, onClose, onOpenDefaultSurface, threadId } = props;
+  const { open, onClose, onOpenDefaultSurface, threadId, split } = props;
   const rightPanelWidths = useAppSettingsSelector((settings) => settings.rightPanelWidths);
+  const [wrapper, setWrapper] = useState<HTMLDivElement | null>(null);
+  const splitAvailable = useSplitAvailableWidth(wrapper, split && open);
+  const [splitRatio, setSplitRatio] = useState(
+    () => getLocalStorageItem(RIGHT_PANEL_SPLIT_RATIO_STORAGE_KEY, Schema.Finite) ?? 0.5,
+  );
   const width =
-    rightPanelWidths[threadId] ??
-    getLocalStorageItem(RIGHT_PANEL_INLINE_SIDEBAR_WIDTH_STORAGE_KEY, Schema.Finite);
+    split && splitAvailable !== null
+      ? resolveSplitPanelWidth(splitAvailable, splitRatio)
+      : (rightPanelWidths[threadId] ??
+        getLocalStorageItem(RIGHT_PANEL_INLINE_SIDEBAR_WIDTH_STORAGE_KEY, Schema.Finite));
   const saveWidth = useCallback(
     (nextWidth: number) => {
+      // A split keeps its own proportion and never changes the normal panel width.
+      if (split && splitAvailable) {
+        const ratio = Math.min(
+          SPLIT_RATIO_MAX,
+          Math.max(SPLIT_RATIO_MIN, nextWidth / splitAvailable),
+        );
+        setSplitRatio(ratio);
+        setLocalStorageItem(RIGHT_PANEL_SPLIT_RATIO_STORAGE_KEY, ratio, Schema.Finite);
+        return;
+      }
       const entries = Object.entries(rightPanelWidths).filter(([id]) => id !== threadId);
       updateAppSettings({
         rightPanelWidths: Object.fromEntries([...entries.slice(-49), [threadId, nextWidth]]),
       });
     },
-    [rightPanelWidths, threadId],
+    [rightPanelWidths, split, splitAvailable, threadId],
   );
   const onOpenChange = useCallback(
     (open: boolean) => {
@@ -285,6 +370,8 @@ const RightPanelInlineSidebar = (props: {
 
   return (
     <SidebarProvider
+      ref={setWrapper}
+      data-right-panel-split={split ? "true" : undefined}
       defaultOpen={false}
       open={open}
       onOpenChange={onOpenChange}
@@ -306,7 +393,14 @@ const RightPanelInlineSidebar = (props: {
         {...RIGHT_PANEL_WORKSPACE_AREA}
         data-workspace-unavailable={open ? undefined : "true"}
         resizable={{
-          minWidth: RIGHT_PANEL_INLINE_SIDEBAR_MIN_WIDTH,
+          // A split drags within its bounds, so the DOM width can't leave them.
+          minWidth:
+            split && splitAvailable
+              ? resolveSplitPanelWidth(splitAvailable, SPLIT_RATIO_MIN)
+              : RIGHT_PANEL_INLINE_SIDEBAR_MIN_WIDTH,
+          ...(split && splitAvailable
+            ? { maxWidth: resolveSplitPanelWidth(splitAvailable, SPLIT_RATIO_MAX) }
+            : {}),
           shouldAcceptWidth: shouldAcceptInlineSidebarWidth,
           onResize: saveWidth,
         }}
@@ -383,6 +477,17 @@ function ChatThreadRouteView() {
       ? (store.projects.find((project) => project.id === effectiveProjectId) ?? null)
       : null,
   );
+  const environmentId = thread?.environmentId ?? activeProject?.environmentId;
+  const { rows: environments } = useRemoteEnvironments();
+  const remote = environmentId && environments.find((row) => row.id === environmentId);
+  const remoteConnecting =
+    remote && (remote.status === "connecting" || remote.status === "installing");
+  const remoteStatus = remote ? remote.status : undefined;
+  const { error: remoteError, retry: retryRemote } = useRemoteThreadConnection({
+    environmentId,
+    status: remoteStatus,
+    offline: Boolean(thread?.offlineAt),
+  });
   const routeThreadExists = threadExists || draftThread !== null;
   useThreadLinkPrompt(threadId, startupReady && routeThreadExists);
   useContextDocumentTitle({
@@ -390,7 +495,7 @@ function ChatThreadRouteView() {
     itemTitle: thread?.title ?? (draftThread ? "New thread" : null),
   });
   const threadDetailQuery = useThreadDetail(
-    thread || (startupReady && !draftThread) ? threadId : null,
+    (thread && !thread.offlineAt) || (startupReady && !draftThread && !thread) ? threadId : null,
   );
   const routeRenderState = resolveThreadRouteRenderState({
     startupReady,
@@ -404,6 +509,12 @@ function ChatThreadRouteView() {
     selectThreadRightPanelState(store.byThreadId, threadId),
   );
   const filePreviewVisible = selectFilePreviewVisible(rightPanelState);
+  // A thread or side chat beside the main one splits the space evenly.
+  const rightPanelSplit =
+    rightPanelState.isOpen &&
+    isThreadSurface(
+      rightPanelState.surfaces.find((surface) => surface.id === rightPanelState.activeSurfaceId),
+    );
   const agentsPanelVisible =
     rightPanelState.isOpen &&
     rightPanelState.surfaces.some(
@@ -460,7 +571,10 @@ function ChatThreadRouteView() {
     effectiveProjectId && workspaceBrowserRoot
       ? workspaceIdentityForRoot(effectiveProjectId, workspaceBrowserRoot)
       : null;
-  const previewAvailable = typeof window !== "undefined" && Boolean(window.desktopBridge?.preview);
+  const previewAvailable =
+    environmentAllows(environmentId, "preview") &&
+    typeof window !== "undefined" &&
+    Boolean(window.desktopBridge?.preview);
   const { copyToClipboard } = useCopyToClipboard<{ relativePath: string }>({
     onCopy: ({ relativePath }) => {
       toastManager.add({
@@ -784,6 +898,7 @@ function ChatThreadRouteView() {
               />
             );
           case "preview":
+            if (!environmentAllows(environmentId, "preview")) return null;
             return loadingOnly ? (
               <DiffPanelLoadingState label="Loading preview..." />
             ) : (
@@ -823,6 +938,18 @@ function ChatThreadRouteView() {
                 cwd={workspaceBrowserRoot ?? undefined}
               />
             );
+          case "side-chat":
+            return (
+              <Suspense fallback={<DiffPanelLoadingState label="Loading side chat..." />}>
+                <SideChatPanel threadId={surface.threadId} />
+              </Suspense>
+            );
+          case "thread":
+            return (
+              <Suspense fallback={<DiffPanelLoadingState label="Loading thread..." />}>
+                <SideChatPanel threadId={surface.threadId} label="Thread" />
+              </Suspense>
+            );
         }
       },
     [
@@ -837,6 +964,7 @@ function ChatThreadRouteView() {
       markdownCwd,
       openWorkspaceFile,
       retryAgents,
+      environmentId,
       rightPanelState.activeSurfaceId,
       rightPanelState.isOpen,
       filePreviewVisible,
@@ -902,6 +1030,45 @@ function ChatThreadRouteView() {
     return <StartupThreadRouteSkeleton />;
   }
 
+  if (thread?.offlineAt || (environmentId && environmentId !== "local" && remoteError)) {
+    const syncedAt = remote ? remote.index?.updatedAt : undefined;
+    const synced = syncedAt ?? thread?.offlineAt;
+    // SSH is up but this thread has not synchronized yet; Connect would only repeat that.
+    const synchronizing = remoteStatus === "connected" && !remoteError;
+    const waiting = Boolean(remoteConnecting) || synchronizing;
+    return (
+      <SidebarInset className="flex h-dvh items-center justify-center bg-background text-foreground">
+        <div className="w-full max-w-md space-y-3 p-6" data-testid="remote-thread-offline">
+          <p className="truncate text-sm font-medium">{thread?.title ?? "Remote thread"}</p>
+          <div className="space-y-2 rounded-xl border border-border bg-card p-4">
+            <div className="flex items-center justify-between gap-3">
+              <p className="text-sm">
+                {synchronizing ? "Synchronizing" : remoteConnecting ? "Connecting" : "Offline"}
+                {remote ? ` · ${remote.name}` : ""}
+                {synced ? ` · last synced ${formatSyncedAt(synced, new Date())}` : ""}
+              </p>
+              <Button size="sm" disabled={waiting} onClick={retryRemote}>
+                {waiting ? <Spinner className="size-3.5" /> : null}
+                {waiting ? "Connecting…" : "Connect"}
+              </Button>
+            </div>
+            {(remoteError ?? (remote ? remote.reason : undefined)) ? (
+              <p className="text-ui text-muted-foreground">
+                {remoteError ?? (remote ? remote.reason : undefined)}
+              </p>
+            ) : null}
+            {thread?.offlineAt ? (
+              <p className="text-ui text-muted-foreground">
+                {thread.offlineTurnActive
+                  ? "A turn was running when F5 last synced. Remotes that keep agents running finish it while disconnected."
+                  : "No turn was running when F5 last synced."}
+              </p>
+            ) : null}
+          </div>
+        </div>
+      </SidebarInset>
+    );
+  }
   if (!routeThreadExists) {
     if (threadDetailQuery.isError && !threadDetailQuery.isFetching) {
       return (
@@ -953,6 +1120,7 @@ function ChatThreadRouteView() {
           key={threadId}
           threadId={threadId}
           open={rightPanelState.isOpen}
+          split={rightPanelSplit}
           onClose={closeActivePanel}
           onOpenDefaultSurface={openDiff}
         >
@@ -979,6 +1147,7 @@ function ChatThreadRouteView() {
           key={threadId}
           threadId={threadId}
           open={rightPanelState.isOpen}
+          split={rightPanelSplit}
           onClose={closeActivePanel}
           onOpenDefaultSurface={openDiff}
         >
@@ -1011,9 +1180,9 @@ export const Route = createFileRoute("/_chat/$threadId")({
   validateSearch: (search) => parseDiffRouteSearch(search),
   search: {
     middlewares: [
+      // timelineEntryId/timelineEntryKind are one-shot deep links and must not
+      // be retained: a message id from one thread is unavailable in the next.
       retainSearchParams<DiffRouteSearch>([
-        "timelineEntryId",
-        "timelineEntryKind",
         "diff",
         "diffTurnId",
         "diffFileChangeId",

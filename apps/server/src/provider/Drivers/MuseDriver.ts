@@ -9,6 +9,7 @@
  */
 import { MuseSettings, ProviderDriverKind, type ServerProvider } from "@t3tools/contracts";
 import { Duration, Effect, FileSystem, Schema, Stream } from "effect";
+import { mcpHubAdapterOption } from "../../mcp/hub/McpHub.ts";
 import { ChildProcessSpawner } from "effect/unstable/process";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
@@ -33,6 +34,7 @@ import type { ServerProviderDraft } from "../providerSnapshot.ts";
 import { mergeProviderInstanceEnvironment } from "../ProviderInstanceEnvironment.ts";
 import { makeMuseUsageHistory } from "./MuseUsageHistory.ts";
 import { makeMuseAccountUsage } from "../msp/MuseAccountUsage";
+import { makeInstanceInstallTargetResolver } from "../providerInstallChannel.ts";
 
 const DRIVER_KIND = ProviderDriverKind.make("muse");
 const SNAPSHOT_REFRESH_INTERVAL = Duration.minutes(5);
@@ -83,6 +85,7 @@ export const MuseDriver: ProviderDriver<MuseSettings, MuseDriverEnv> = {
         instanceId,
         environment: processEnv,
         clientVersion: serverVersion,
+        ...(yield* mcpHubAdapterOption),
         nativeCommandIds:
           sql._tag === "Some" ? sqlNativeCommandIdStore(sql.value) : memoryNativeCommandIdStore(),
         ...(eventLoggers.native ? { nativeEventLogger: eventLoggers.native } : {}),
@@ -114,6 +117,14 @@ export const MuseDriver: ProviderDriver<MuseSettings, MuseDriverEnv> = {
       return {
         instanceId,
         driverKind: DRIVER_KIND,
+        resolveInstallTarget: makeInstanceInstallTargetResolver({
+          miseOnly: true,
+          driver: DRIVER_KIND,
+          binaryPath: effectiveConfig.binaryPath,
+          instanceId,
+          resolutionEnvironment: processEnv,
+          instanceEnvironment: environment,
+        }),
         continuationIdentity,
         displayName,
         accentColor,

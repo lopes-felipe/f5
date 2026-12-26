@@ -17,7 +17,9 @@ import {
   RefreshCwIcon,
 } from "lucide-react";
 
+import { useNowMinute } from "../../lib/nowTicker";
 import { formatRelativeTimeLabel } from "../../lib/relativeTime";
+import { RelativeTimeLabel } from "../RelativeTimeLabel";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
@@ -40,7 +42,8 @@ function RunStatusChip(props: {
   readonly onRun: (kind: UpstreamRunKind, triage: UpstreamRunTriage) => void;
 }) {
   const { overview } = props;
-  const status = runStatus(overview, formatRelativeTimeLabel, formatNextRun);
+  const now = useNowMinute();
+  const status = runStatus(overview, (iso) => formatRelativeTimeLabel(iso, now), formatNextRun);
   const run = overview.activeRun ?? overview.lastRun;
   const disabledReason = runDisabledReason(props);
   return (
@@ -70,7 +73,7 @@ function RunStatusChip(props: {
               {runKindLabel(run.kind)}
             </dt>
             <dd>
-              {run.status} · {formatRelativeTimeLabel(run.finishedAt ?? run.startedAt)} ({run.trigger},{" "}
+              {run.status} · <RelativeTimeLabel iso={run.finishedAt ?? run.startedAt} /> ({run.trigger},{" "}
               {run.triage === "llm" ? "LLM" : "rules only"})
             </dd>
             <dt className="text-muted-foreground">Commits</dt>

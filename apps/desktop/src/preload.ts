@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
-import type { DesktopBridge } from "@t3tools/contracts";
+import type { AppIconId, DesktopBridge } from "@t3tools/contracts";
 import { createFileActionGesture } from "./fileActionGesture";
+import { createDesktopWsUrlReader } from "./desktopWsUrlReader";
 
 const PICK_FOLDER_CHANNEL = "desktop:pick-folder";
 const CONFIRM_CHANNEL = "desktop:confirm";
@@ -56,9 +57,21 @@ const PREVIEW_STATE_CHANNEL = "desktop-preview:state";
 const argument = (name: string) =>
   process.argv.find((arg) => arg.startsWith(`--${name}=`))?.slice(name.length + 3) ?? null;
 // Keep the synchronous bridge contract; credentials are obtained only by the owning preload.
-const wsUrl: string | null = ipcRenderer.sendSync("desktop:get-ws-url") ?? null;
+const getWsUrl = createDesktopWsUrlReader(() => ipcRenderer.sendSync("desktop:get-ws-url") ?? null);
 const profileId = argument("f5-profile-id");
 const systemLocale = argument("f5-system-locale");
+
+// The app icon choice, read when this page loads (reloads included, unlike the window
+// argument) and kept current from then on, so no broadcast before the first render is lost.
+// The main process only ever sends known ids; the argument covers a failed read.
+let appIconCurrent = (ipcRenderer.sendSync("desktop:app-icon-get") ??
+  argument("f5-app-icon") ??
+  "lines") as AppIconId;
+const appIconListeners = new Set<(id: AppIconId) => void>();
+ipcRenderer.on("desktop:app-icon-changed", (_event, id: AppIconId) => {
+  appIconCurrent = id;
+  for (const listener of appIconListeners) listener(id);
+});
 
 // The isolated preload observes actual DOM gestures; renderer-supplied booleans are ignored.
 let computerGestureAt = -Infinity;
@@ -67,6 +80,29 @@ let browserOpenGestureAt = -Infinity;
 // drag-to-select click, without replenishing a consumed grant on the later click.
 const takeKeepAwakeGesture = createFileActionGesture(window);
 const takeFileActionGesture = createFileActionGesture(window);
+let fileDragGestureAt = -Infinity;
+let fileDragGeneration = 0;
+window.addEventListener(
+  "dragstart",
+  (event) => {
+    if (event.isTrusted) {
+      fileDragGestureAt = performance.now();
+      fileDragGeneration += 1;
+    }
+  },
+  true,
+);
+for (const eventName of ["pointerup", "mouseup", "blur"] as const) {
+  window.addEventListener(
+    eventName,
+    (event) => {
+      if (!event.isTrusted) return;
+      fileDragGestureAt = -Infinity;
+      fileDragGeneration += 1;
+    },
+    true,
+  );
+}
 for (const eventName of ["click", "keydown"] as const) {
   window.addEventListener(
     eventName,
@@ -104,6 +140,10 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     },
   },
   htmlPreview: (input) => ipcRenderer.invoke("desktop:html-preview", input),
+  openActiveHtmlFilePreview: (grant) =>
+    ipcRenderer.invoke("desktop:active-html-file-preview", grant),
+  closeActiveHtmlFilePreviewForProject: (projectId) =>
+    ipcRenderer.invoke("desktop:close-active-html-file-preview", projectId),
   browserOpen: {
     current: () => ipcRenderer.invoke("desktop:browser-open-current"),
     onRequested: (listener) => {
@@ -164,6 +204,18 @@ contextBridge.exposeInMainWorld("desktopBridge", {
       ipcRenderer.invoke("desktop-computer:revoke-integration-consent", integration),
   },
   getSystemLocale: () => systemLocale,
+  appIcon: {
+    initial: appIconCurrent,
+    current: () => appIconCurrent,
+    set: (id) => ipcRenderer.invoke("desktop:app-icon-set", id),
+    onChange: (listener) => {
+      appIconListeners.add(listener);
+      return () => void appIconListeners.delete(listener);
+    },
+    claimDockRefreshPrompt: () => ipcRenderer.invoke("desktop:app-icon-claim-dock-prompt"),
+    dismissDockRefreshPrompt: () => ipcRenderer.invoke("desktop:app-icon-dismiss-dock-prompt"),
+    restartDock: () => ipcRenderer.invoke("desktop:app-icon-restart-dock"),
+  },
   setQuitShortcutMode: (mode) => ipcRenderer.invoke("desktop:quit-mode", mode),
   setAttentionBadge: (count) => ipcRenderer.invoke("desktop:attention-badge", count),
   markStartup: (marker) => ipcRenderer.send("desktop:startup-marker", marker),
@@ -173,7 +225,7 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     ipcRenderer.on("desktop:quit-hint", wrapped);
     return () => ipcRenderer.removeListener("desktop:quit-hint", wrapped);
   },
-  getWsUrl: () => wsUrl,
+  getWsUrl,
   getProfileId: () => profileId,
   switchProfile: (id) => ipcRenderer.invoke("desktop:switch-profile", id),
   stopProfile: (id) => ipcRenderer.invoke("desktop:stop-profile", id),
@@ -225,7 +277,20 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   showContextMenu: (items, position, fileAction) =>
     ipcRenderer.invoke(CONTEXT_MENU_CHANNEL, items, position, fileAction),
   readClipboardText: (source) => ipcRenderer.invoke(READ_CLIPBOARD_TEXT_CHANNEL, source),
-  copyImage: (pngBytes) => ipcRenderer.invoke(COPY_IMAGE_CHANNEL, pngBytes),
+  copyImage: (pngBytes, snapshot) => ipcRenderer.invoke(COPY_IMAGE_CHANNEL, pngBytes, snapshot),
+  ...(argument("f5-profile-environment") === "host" && process.platform === "darwin"
+    ? {
+        startFileDrag: async (path: string | (() => Promise<string>)) => {
+          const trusted = performance.now() - fileDragGestureAt < 1000;
+          fileDragGestureAt = -Infinity;
+          if (!trusted) return false;
+          const generation = fileDragGeneration;
+          const resolved = typeof path === "function" ? await path() : path;
+          if (generation !== fileDragGeneration) return true;
+          return ipcRenderer.invoke("desktop:start-file-drag", resolved, true);
+        },
+      }
+    : {}),
   downloadImage: (bytes, filename) => ipcRenderer.invoke(DOWNLOAD_IMAGE_CHANNEL, bytes, filename),
   openExternal: (url: string) => ipcRenderer.invoke(OPEN_EXTERNAL_CHANNEL, url),
   prepareEditorOpen: (targetPath?: string) =>
@@ -241,6 +306,7 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     ),
   revealFile: (filePath: string) =>
     ipcRenderer.invoke("desktop:reveal-file", filePath, takeFileActionGesture()),
+  getProcessMetrics: () => ipcRenderer.invoke("desktop:get-process-metrics"),
   openThreadInNewWindow: (threadId: string) =>
     ipcRenderer.invoke(OPEN_THREAD_WINDOW_CHANNEL, threadId),
   onMenuAction: (listener) => {
@@ -305,6 +371,8 @@ contextBridge.exposeInMainWorld("desktopBridge", {
       list: () => ipcRenderer.invoke("browser-profiles:list"),
       create: (name, persistent) => ipcRenderer.invoke("browser-profiles:create", name, persistent),
       select: (id) => ipcRenderer.invoke("browser-profiles:select", id),
+      setAgentsAllowed: (id, allowed) =>
+        ipcRenderer.invoke("browser-profiles:set-agents-allowed", id, allowed),
       delete: (id) => ipcRenderer.invoke("browser-profiles:delete", id),
     },
     browserImport: {
@@ -341,11 +409,12 @@ contextBridge.exposeInMainWorld("desktopBridge", {
       ipcRenderer.invoke(PREVIEW_SET_VIEWPORT_CHANNEL, tabId, viewport),
     setColorScheme: (tabId, colorScheme) =>
       ipcRenderer.invoke(PREVIEW_SET_COLOR_SCHEME_CHANNEL, tabId, colorScheme),
-    captureScreenshot: (tabId) => ipcRenderer.invoke(PREVIEW_CAPTURE_SCREENSHOT_CHANNEL, tabId),
+    captureScreenshot: (tabId, agent) =>
+      ipcRenderer.invoke(PREVIEW_CAPTURE_SCREENSHOT_CHANNEL, tabId, agent),
     setArtifactRetention: (days) =>
       ipcRenderer.invoke(PREVIEW_SET_ARTIFACT_RETENTION_CHANNEL, days),
     recording: {
-      start: (tabId) => ipcRenderer.invoke(PREVIEW_RECORDING_START_CHANNEL, tabId),
+      start: (tabId, agent) => ipcRenderer.invoke(PREVIEW_RECORDING_START_CHANNEL, tabId, agent),
       appendChunk: (recordingId, chunk) =>
         ipcRenderer.invoke(PREVIEW_RECORDING_APPEND_CHANNEL, recordingId, chunk),
       stop: (recordingId) => ipcRenderer.invoke(PREVIEW_RECORDING_STOP_CHANNEL, recordingId),

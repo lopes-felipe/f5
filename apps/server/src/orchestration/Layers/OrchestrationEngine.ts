@@ -1,4 +1,5 @@
 import { makeCommitSideEffects } from "../commitSideEffects.ts";
+import { makeQueueHolds } from "../../nextTurnQueue/Layers/queueHolds.ts";
 import { hydrateDeciderReadModel, withoutDeletedThreadDetails } from "../deciderReadModel.ts";
 import { coldThreadIdsOf, eventThreadId, withThreadActivities } from "../coldThreadActivities.ts";
 import { ProviderControlTarget } from "../../provider/controlTarget.ts";
@@ -93,6 +94,7 @@ import { withStartupPhaseTiming } from "../../startupTiming.ts";
 
 interface CommandEnvelope {
   command: OrchestrationCommand;
+  guard?: import("../Services/OrchestrationEngine.ts").OrchestrationCommandGuard;
   workspaceWrite?: WorkspaceWrite | null;
   result: Deferred.Deferred<{ sequence: number }, OrchestrationDispatchError>;
   startedAtMs: number;
@@ -160,6 +162,15 @@ function controlCommandConflict(existing: CommandEnvelope, command: Orchestratio
       });
 }
 
+/** Commands whose decision reads live provider snapshots (read-only workflow certification). */
+const COMMANDS_READING_PROVIDER_SNAPSHOTS: ReadonlySet<string> = new Set([
+  "thread.turn.start",
+  "project.workflow.create",
+  "project.code-review-workflow.create",
+  "project.investigation-workflow.create",
+  "project.debug-workflow.create",
+]);
+
 /** Only unclaimed control delivery expires; a running side effect keeps its lease. */
 export const ControlDeliveryClock = ServiceMap.Reference<() => number>(
   "f5/orchestration/ControlDeliveryClock",
@@ -169,6 +180,7 @@ const CONTROL_DELIVERY_TIMEOUT_MS = 30_000;
 
 const makeOrchestrationEngine = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const queueHolds = makeQueueHolds(sql);
   const transitions = yield* Effect.serviceOption(WorkspaceTransitions);
   const queueStore = yield* Effect.serviceOption(NextTurnQueueStore);
   const commitSideEffects = makeCommitSideEffects({ sql, transitions, queueStore });
@@ -609,6 +621,8 @@ const makeOrchestrationEngine = Effect.gen(function* () {
             command.type === "thread.checkpoint.revert" ||
             command.type === "thread.conversation.revert" ||
             command.type === "thread.compact.request" ||
+            (command.type === "thread.compacted.record" &&
+              command.freshSessionGuard !== undefined) ||
             command.type === "thread.approval.respond" ||
             command.type === "thread.user-input.respond";
           if (!changingWorkspace && !executing) return;
@@ -626,7 +640,7 @@ const makeOrchestrationEngine = Effect.gen(function* () {
           if (active && active.operationId !== envelope.workspaceWrite?.operationId)
             return yield* new OrchestrationCommandInvariantError({
               commandType: command.type,
-              detail: "A workspace transition must be resolved before continuing.",
+              detail: "A workspace switch is still running. Wait for it to finish.",
             });
           if (!changingWorkspace || command.type !== "thread.meta.update") return;
           const thread = readModel.threads.find((entry) => entry.id === command.threadId);
@@ -641,6 +655,8 @@ const makeOrchestrationEngine = Effect.gen(function* () {
             !thread ||
             thread.branch !== write.expected.branch ||
             thread.worktreePath !== write.expected.worktreePath ||
+            (write.verifyObservation &&
+              (thread.session?.activeTurnId || thread.latestTurn?.state === "running")) ||
             (!write.operationId &&
               !write.observation &&
               (thread.session?.updatedAt ?? null) !== write.expected.sessionUpdatedAt)
@@ -712,19 +728,115 @@ const makeOrchestrationEngine = Effect.gen(function* () {
             envelope.command,
             projectionSnapshotQuery.getRetainedThreadDetails,
           );
+        if (envelope.guard && !envelope.guard(commandReadModel))
+          return yield* new OrchestrationCommandInvariantError({
+            commandType: envelope.command.type,
+            detail: "The action is no longer current.",
+          });
         const eventBase = yield* decideOrchestrationCommand({
           nativeRemovedMessageIds,
           command: envelope.command,
           readModel: commandReadModel,
-          ...(envelope.command.type === "thread.turn.start" && providerRegistry._tag === "Some"
+          ...(COMMANDS_READING_PROVIDER_SNAPSHOTS.has(envelope.command.type) &&
+          providerRegistry._tag === "Some"
             ? { providerInstances: yield* providerRegistry.value.getProviders }
             : {}),
         });
         const eventBases = Array.isArray(eventBase) ? eventBase : [eventBase];
+        yield* envelope.workspaceWrite?.verifyObservation ?? Effect.void;
         const committedCommand = yield* sql
           .withTransaction(
             Effect.gen(function* () {
               yield* checkWorkspaceBarrier;
+              yield* envelope.workspaceWrite?.commitObservation ?? Effect.void;
+              if (
+                envelope.command.type === "thread.compacted.record" &&
+                envelope.command.freshSessionGuard
+              ) {
+                const command = envelope.command;
+                const guard = envelope.command.freshSessionGuard;
+                const thread = commandReadModel.threads.find(
+                  (entry) => entry.id === command.threadId,
+                );
+                const workflow = commandReadModel.planningWorkflows.find(
+                  (entry) => entry.id === guard.workflowId,
+                );
+                const implementation = workflow?.implementation;
+                const project = commandReadModel.projects.find(
+                  (entry) => entry.id === thread?.projectId,
+                );
+                const changed = new OrchestrationCommandInvariantError({
+                  commandType: command.type,
+                  detail:
+                    "Apply Reviews or its implementation thread changed during context recovery.",
+                });
+                if (
+                  !workflow ||
+                  workflow.deletedAt ||
+                  workflow.archivedAt ||
+                  (workflow.maxCostUsd != null && workflow.totalCostUsd >= workflow.maxCostUsd) ||
+                  implementation?.threadId !== command.threadId ||
+                  implementation.status !== "applying_reviews" ||
+                  implementation.revisionAttempt !== guard.attempt ||
+                  implementation.revisionDispatchCommandId !== guard.dispatchCommandId ||
+                  implementation.revisionCompaction?.requestId !== guard.requestId ||
+                  implementation.revisionCompaction.recordCommandId !== command.commandId ||
+                  command.compaction.freshSessionRecordId !== command.commandId ||
+                  !thread ||
+                  thread.deletedAt ||
+                  thread.archivedAt ||
+                  thread.lastInteractionAt !== guard.lastInteractionAt ||
+                  thread.branch !== guard.branch ||
+                  thread.worktreePath !== guard.worktreePath ||
+                  thread.model !== guard.model ||
+                  thread.projectId !== workflow.projectId ||
+                  project?.deletedAt !== null ||
+                  project.workspaceRoot !== guard.workspaceRoot ||
+                  thread.session?.status === "starting" ||
+                  thread.session?.status === "running" ||
+                  thread.session?.activeTurnId != null ||
+                  thread.latestTurn?.state === "running"
+                )
+                  return yield* changed;
+                const competing = yield* sql<{ id: string }>`
+                  SELECT delivery.delivery_id AS id FROM provider_turn_deliveries AS delivery
+                  WHERE delivery.thread_id = ${command.threadId}
+                    AND (delivery.state IN ('pending', 'sending', 'ambiguous')
+                      OR (delivery.state = 'accepted' AND delivery.reservation_released_at IS NULL
+                        AND ${thread.session?.status === "stopped" ? 1 : 0} = 0
+                        AND NOT EXISTS (
+                          SELECT 1 FROM projection_turns AS turn WHERE turn.thread_id = delivery.thread_id
+                            AND turn.turn_id = delivery.provider_turn_id AND turn.completed_at IS NOT NULL
+                        )))
+                  UNION ALL
+                  SELECT thread_id AS id FROM provider_handoff_state
+                  WHERE thread_id = ${command.threadId} AND pending_json IS NOT NULL
+                  LIMIT 1
+                `;
+                if (competing.length > 0) return yield* changed;
+                if (guard.binding) {
+                  const reset = yield* sql`
+                    UPDATE provider_session_runtime
+                    SET resume_cursor_json = NULL,
+                        runtime_payload_json = json_set(COALESCE(runtime_payload_json, '{}'),
+                          '$.sessionGeneration', ${guard.binding.generation + 1},
+                          '$.compactionRetiredGeneration', ${guard.binding.generation},
+                          '$.activeTurnId', NULL)
+                    WHERE thread_id = ${command.threadId}
+                      AND provider_name = ${guard.binding.provider}
+                      AND COALESCE(provider_instance_id, provider_name) = ${guard.binding.instanceId}
+                      AND status = 'stopped'
+                      AND COALESCE(json_extract(runtime_payload_json, '$.sessionGeneration'), 0) = ${guard.binding.generation}
+                    RETURNING thread_id
+                  `;
+                  if (reset.length !== 1) return yield* changed;
+                } else {
+                  const bindings = yield* sql`
+                    SELECT thread_id FROM provider_session_runtime WHERE thread_id = ${command.threadId}
+                  `;
+                  if (bindings.length > 0) return yield* changed;
+                }
+              }
               if (envelope.command.type === "thread.settle") {
                 const command = envelope.command;
                 const [blocked] = yield* sql<{
@@ -820,6 +932,20 @@ const makeOrchestrationEngine = Effect.gen(function* () {
 
               const lastSavedEvent = committedEvents.at(-1) ?? null;
               if (lastSavedEvent === null) {
+                if (envelope.command.type === "thread.import") {
+                  // A concurrent import may already have applied this history.
+                  const lastSequence = nextReadModel.snapshotSequence;
+                  yield* commandReceiptRepository.upsert({
+                    commandId: envelope.command.commandId,
+                    aggregateKind: aggregateRef.aggregateKind,
+                    aggregateId: aggregateRef.aggregateId,
+                    acceptedAt: new Date().toISOString(),
+                    resultSequence: lastSequence,
+                    status: "accepted",
+                    error: null,
+                  });
+                  return { committedEvents, lastSequence, nextReadModel } as const;
+                }
                 return yield* new OrchestrationCommandInvariantError({
                   commandType: envelope.command.type,
                   detail: "Command produced no events.",
@@ -857,14 +983,29 @@ const makeOrchestrationEngine = Effect.gen(function* () {
                 ) {
                   // Consume only this setup handoff's ownership in the completion transaction.
                   // Manual and unrelated pauses remain untouched.
-                  yield* sql`UPDATE next_turn_queue_state SET
+                  const consumed = yield* sql`UPDATE next_turn_queue_state SET
                     worktree_block_token=NULL,
-                    paused=CASE WHEN pause_reason_code IN ('worktree_setup','worktree_setup_failed','worktree_setup_cancelled','worktree_setup_cancelled_kept') THEN 0 ELSE paused END,
-                    pause_detail=CASE WHEN pause_reason_code IN ('worktree_setup','worktree_setup_failed','worktree_setup_cancelled','worktree_setup_cancelled_kept') THEN NULL ELSE pause_detail END,
-                    resumed_at=CASE WHEN pause_reason_code IN ('worktree_setup','worktree_setup_failed','worktree_setup_cancelled','worktree_setup_cancelled_kept') THEN ${lastSavedEvent.occurredAt} ELSE resumed_at END,
-                    pause_reason_code=CASE WHEN pause_reason_code IN ('worktree_setup','worktree_setup_failed','worktree_setup_cancelled','worktree_setup_cancelled_kept') THEN NULL ELSE pause_reason_code END,
                     revision=revision+1
-                    WHERE thread_id=${record.threadId} AND (worktree_block_token IS NULL OR worktree_block_token=${record.setupOwnerOperationId})`;
+                    WHERE thread_id=${record.threadId} AND (worktree_block_token IS NULL OR worktree_block_token=${record.setupOwnerOperationId})
+                    RETURNING thread_id`;
+                  if (consumed.length > 0) {
+                    for (const reason of [
+                      "worktree_setup_failed",
+                      "worktree_setup_cancelled",
+                      "worktree_setup_cancelled_kept",
+                    ] as const) {
+                      for (const token of [record.setupOwnerOperationId, null])
+                        yield* queueHolds
+                          .releaseHold({
+                            threadId: record.threadId,
+                            kind: "workspace",
+                            onlyIfReason: reason,
+                            onlyIfToken: token,
+                            actor: "workspace-transition",
+                          })
+                          .pipe(Effect.orDie);
+                    }
+                  }
                 }
                 yield* transitions.value
                   .update(record, { phase: "completed", error: null })
@@ -1145,8 +1286,12 @@ const makeOrchestrationEngine = Effect.gen(function* () {
   const getReadModel: OrchestrationEngineShape["getReadModel"] = () =>
     Effect.sync((): OrchestrationReadModel => readModel);
 
-  const readEvents: OrchestrationEngineShape["readEvents"] = (fromSequenceExclusive) =>
-    eventStore.readFromSequence(fromSequenceExclusive);
+  const readEvents: OrchestrationEngineShape["readEvents"] = (fromSequenceExclusive, options) =>
+    eventStore.readFromSequence(
+      fromSequenceExclusive,
+      options?.limit ?? (options === undefined ? undefined : Number.MAX_SAFE_INTEGER),
+      options,
+    );
 
   // Every thread of the scratch project gets its own folder before it is created, whichever
   // path creates it. The name depends only on the command, so a retried create reuses it.
@@ -1162,6 +1307,17 @@ const makeOrchestrationEngine = Effect.gen(function* () {
         (entry) => entry.id === command.projectId && entry.deletedAt === null,
       );
       if (!isScratchProject(project) || !project) return command;
+      if (command.sideChatOf) {
+        const parent = readModel.threads.find(
+          (thread) =>
+            thread.id === command.sideChatOf &&
+            thread.deletedAt === null &&
+            thread.projectId === project.id &&
+            !thread.sideChatOf,
+        );
+        // Side chats share their main thread's workspace; cleanup already protects live owners.
+        if (parent?.scratchPath) return { ...command, scratchPath: parent.scratchPath };
+      }
       const { scratchFolderWords, ...rest } = command;
       const folder = NodePath.join(
         project.workspaceRoot,
@@ -1199,7 +1355,7 @@ const makeOrchestrationEngine = Effect.gen(function* () {
       ? Effect.void
       : Effect.promise(() => NodeFS.rmdir(created.folder!).catch(() => undefined));
 
-  const dispatch: OrchestrationEngineShape["dispatch"] = (incoming) =>
+  const dispatch: OrchestrationEngineShape["dispatch"] = (incoming, guard) =>
     Effect.gen(function* () {
       const created: { folder: string | undefined } = { folder: undefined };
       const command = yield* withScratchFolder(incoming, created);
@@ -1236,11 +1392,6 @@ const makeOrchestrationEngine = Effect.gen(function* () {
               branch: workspace.branch,
             },
             command.type === "thread.turn.start",
-            {
-              allowBranchDrift:
-                command.expectedTurnId !== undefined &&
-                thread.session?.activeTurnId === command.expectedTurnId,
-            },
           ).pipe(
             Effect.mapError((error) =>
               error instanceof WorktreeInspectionError
@@ -1308,6 +1459,7 @@ const makeOrchestrationEngine = Effect.gen(function* () {
       const envelope: CommandEnvelope = {
         command,
         result,
+        ...(guard ? { guard } : {}),
         startedAtMs: Date.now(),
         admissionOrder: 0,
         workspaceWrite: yield* WorkspaceWriteContext,

@@ -72,6 +72,45 @@ describe("parsePersistedAppSettings", () => {
     expect(parsePersistedAppSettings(JSON.stringify(parsed)).favorites).toEqual(favorites);
   });
 
+  it("defaults recent models to empty and keeps stored ones", () => {
+    expect(parsePersistedAppSettings(null).recentModels).toEqual([]);
+    expect(parsePersistedAppSettings(JSON.stringify({ themeId: "f5-black" })).recentModels).toEqual(
+      [],
+    );
+    const recentModels = [
+      { provider: "codex", model: "gpt-5.5" },
+      { provider: "claudeAgent", model: "claude-opus-5-5" },
+    ];
+    expect(parsePersistedAppSettings(JSON.stringify({ recentModels })).recentModels).toEqual(
+      recentModels,
+    );
+  });
+
+  it("defaults the browser's app icon to Lines and keeps a known choice", () => {
+    expect(parsePersistedAppSettings(null).appIcon).toBe("lines");
+    expect(parsePersistedAppSettings(JSON.stringify({ appIcon: "classic" })).appIcon).toBe(
+      "classic",
+    );
+    expect(parsePersistedAppSettings(JSON.stringify({ appIcon: "retired" })).appIcon).toBe("lines");
+  });
+
+  it("defaults timeline following to smooth and keeps an instant choice", () => {
+    expect(parsePersistedAppSettings(null).timelineFollowMotion).toBe("smooth");
+    expect(
+      parsePersistedAppSettings(JSON.stringify({ themeId: "f5-black" })).timelineFollowMotion,
+    ).toBe("smooth");
+    expect(
+      parsePersistedAppSettings(JSON.stringify({ timelineFollowMotion: "instant" }))
+        .timelineFollowMotion,
+    ).toBe("instant");
+    // An unknown value falls back on its own and keeps every other setting.
+    const unknown = parsePersistedAppSettings(
+      JSON.stringify({ timelineFollowMotion: "future", toastPosition: "bottom-right" }),
+    );
+    expect(unknown.timelineFollowMotion).toBe("smooth");
+    expect(unknown.toastPosition).toBe("bottom-right");
+  });
+
   it("defaults and preserves local palette selections and opaque invalid theme sources", () => {
     expect(parsePersistedAppSettings(null).themeId).toBe("f5-black");
     const customThemes = [{ version: 99, raw: "keep me" }];
@@ -137,9 +176,8 @@ describe("parsePersistedAppSettings", () => {
     });
   });
 
-  it("defaults git status auto-refresh to true", () => {
+  it("defaults git status auto-refresh to the default interval", () => {
     const parsed = parsePersistedAppSettings(null);
-    expect(parsed.enableGitStatusAutoRefresh).toBe(true);
     expect(parsed.gitStatusAutoRefreshIntervalSeconds).toBe(
       GIT_STATUS_AUTO_REFRESH_INTERVAL_SECONDS_DEFAULT,
     );
@@ -189,6 +227,7 @@ describe("parsePersistedAppSettings", () => {
     const parsed = parsePersistedAppSettings(null);
     expect(parsed.diffIgnoreWhitespace).toBe(false);
     expect(parsed.diffWordWrap).toBe(false);
+    expect(parsed.mathRenderingEnabled).toBe(false);
   });
 
   it("clamps persisted sidebar thread preview count", () => {
@@ -214,21 +253,23 @@ describe("parsePersistedAppSettings", () => {
     expect(parsePersistedAppSettings(null).runtimeWarningVisibility).toBe("summarized");
   });
 
-  it("defaults work logs to essential activity without a category filter", () => {
-    const parsed = parsePersistedAppSettings(null);
-    expect(parsed.workLogMode).toBe("essential");
-    expect(parsed.workLogFilter).toBe("all");
+  it("defaults work logs to essential activity", () => {
+    expect(parsePersistedAppSettings(null).workLogMode).toBe("essential");
   });
 
-  it("restores persisted work log preferences", () => {
+  it("restores persisted work log preferences and drops removed settings", () => {
     const parsed = parsePersistedAppSettings(
       JSON.stringify({
         workLogMode: "diagnostics",
+        // Removed: each thread picks its own work log filter, and the composer always
+        // collapses while scrolling.
         workLogFilter: "hooks",
+        composerCollapseOnScroll: false,
       }),
     );
     expect(parsed.workLogMode).toBe("diagnostics");
-    expect(parsed.workLogFilter).toBe("hooks");
+    expect(parsed).not.toHaveProperty("workLogFilter");
+    expect(parsed).not.toHaveProperty("composerCollapseOnScroll");
   });
 
   it("defaults provider runtime metadata visibility to false", () => {
@@ -323,7 +364,6 @@ describe("parsePersistedAppSettings", () => {
 
     expect(decoded.favoriteModels).toEqual([]);
     expect(decoded.workLogMode).toBe("essential");
-    expect(decoded.workLogFilter).toBe("all");
     expect(decoded.codexBinaryPath).toBe("/opt/t3/bin/codex");
     expect(decoded.showAgentCommandTranscripts).toBe(false);
   });
@@ -362,6 +402,21 @@ describe("parsePersistedAppSettings", () => {
     ]);
   });
 
+  it("keeps favorites for every known provider kind and drops unknown ones", () => {
+    expect(
+      normalizeFavoriteModels([
+        { providerKind: "antigravity", modelId: "gemini-4-neon" },
+        { providerKind: "pi", modelId: "pi-model" },
+        { providerKind: "muse", modelId: "muse-model" },
+        { providerKind: "not-a-provider", modelId: "model" },
+      ]),
+    ).toEqual([
+      { providerKind: "antigravity", modelId: "gemini-4-neon" },
+      { providerKind: "pi", modelId: "pi-model" },
+      { providerKind: "muse", modelId: "muse-model" },
+    ]);
+  });
+
   it("drops favorite model ids that exceed the maximum stored model length", () => {
     expect(
       normalizeFavoriteModels([
@@ -389,8 +444,6 @@ describe("parsePersistedAppSettings", () => {
         customCodexModels: [],
       }),
     );
-
-    expect(parsed.enableGitStatusAutoRefresh).toBe(true);
     expect(parsed.gitStatusAutoRefreshIntervalSeconds).toBe(
       GIT_STATUS_AUTO_REFRESH_INTERVAL_SECONDS_DEFAULT,
     );
@@ -416,15 +469,15 @@ describe("parsePersistedAppSettings", () => {
         enableGitStatusAutoRefresh: false,
       }),
     );
-    expect(disabled.enableGitStatusAutoRefresh).toBe(false);
     expect(disabled.gitStatusAutoRefreshIntervalSeconds).toBe(0);
+    // The interval is the only setting now; "Off" is 0.
+    expect(disabled).not.toHaveProperty("enableGitStatusAutoRefresh");
 
     const enabled = parsePersistedAppSettings(
       JSON.stringify({
         enableGitStatusAutoRefresh: true,
       }),
     );
-    expect(enabled.enableGitStatusAutoRefresh).toBe(true);
     expect(enabled.gitStatusAutoRefreshIntervalSeconds).toBe(
       GIT_STATUS_AUTO_REFRESH_INTERVAL_SECONDS_DEFAULT,
     );
@@ -437,8 +490,6 @@ describe("parsePersistedAppSettings", () => {
         gitStatusAutoRefreshIntervalSeconds: "120",
       }),
     );
-
-    expect(parsed.enableGitStatusAutoRefresh).toBe(true);
     expect(parsed.gitStatusAutoRefreshIntervalSeconds).toBe(120);
   });
 
@@ -448,8 +499,6 @@ describe("parsePersistedAppSettings", () => {
         gitStatusAutoRefreshIntervalSeconds: "1",
       }),
     );
-
-    expect(parsed.enableGitStatusAutoRefresh).toBe(true);
     expect(parsed.gitStatusAutoRefreshIntervalSeconds).toBe(
       GIT_STATUS_AUTO_REFRESH_INTERVAL_SECONDS_ENABLED_MIN,
     );
@@ -1063,13 +1112,33 @@ describe("collapseCompletedWorkLogs", () => {
 });
 
 describe("chatContentWidth", () => {
-  it("defaults to comfortable and rejects unknown values", () => {
-    expect(parsePersistedAppSettings(null).chatContentWidth).toBe("comfortable");
+  it("defaults to auto and rejects unknown values without resetting other settings", () => {
+    expect(parsePersistedAppSettings(null).chatContentWidth).toBe("auto");
     expect(
       parsePersistedAppSettings(JSON.stringify({ chatContentWidth: "wide" })).chatContentWidth,
     ).toBe("wide");
+    const unknown = parsePersistedAppSettings(
+      JSON.stringify({ chatContentWidth: "huge", chatFontSize: 17 }),
+    );
+    expect(unknown.chatContentWidth).toBe("auto");
+    expect(unknown.chatFontSize).toBe(17);
+  });
+
+  it("moves the old Comfortable default to Auto exactly once", () => {
+    const migrated = parsePersistedAppSettings(JSON.stringify({ chatContentWidth: "comfortable" }));
+    expect(migrated.chatContentWidth).toBe("auto");
+    expect(migrated.chatContentWidthAutoMigrated).toBe(true);
+    expect(parsePersistedAppSettings(JSON.stringify({})).chatContentWidth).toBe("auto");
+
+    // After the migration is persisted, an explicit Comfortable choice sticks.
     expect(
-      parsePersistedAppSettings(JSON.stringify({ chatContentWidth: "huge" })).chatContentWidth,
+      parsePersistedAppSettings(
+        JSON.stringify({ chatContentWidth: "comfortable", chatContentWidthAutoMigrated: true }),
+      ).chatContentWidth,
     ).toBe("comfortable");
+    // Other explicit presets are never migrated.
+    expect(
+      parsePersistedAppSettings(JSON.stringify({ chatContentWidth: "narrow" })).chatContentWidth,
+    ).toBe("narrow");
   });
 });

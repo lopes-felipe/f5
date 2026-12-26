@@ -302,7 +302,7 @@ it("keeps background check failures out of the sidebar and avoids duplicate punc
 });
 it("shows a disabled preparation action while Squirrel stages the update", () => {
   const state = { ...baseState, status: "preparing" as const };
-  expect(getDesktopUpdateStatusSummary(state)).toBe("Preparing update…");
+  expect(getDesktopUpdateStatusSummary(state, Date.now())).toBe("Preparing update…");
   expect(resolveAboutUpdateAction(state)).toBe("busy");
   expect(isAboutUpdateActionDisabled(state)).toBe(true);
 });

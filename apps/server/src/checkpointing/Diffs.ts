@@ -9,12 +9,11 @@ export interface TurnDiffFileSummary {
 export function parseTurnDiffFilesFromUnifiedDiff(
   diff: string,
 ): ReadonlyArray<TurnDiffFileSummary> {
-  const normalized = diff.replace(/\r\n/g, "\n").trim();
-  if (normalized.length === 0) {
+  if (diff.trim().length === 0) {
     return [];
   }
 
-  const parsedPatches = parsePatchFiles(normalized);
+  const parsedPatches = parsePatchFiles(diff.replace(/\r\n/g, "\n").trimStart());
   const files = parsedPatches.flatMap((patch) =>
     patch.files.map((file) => ({
       path: file.name,

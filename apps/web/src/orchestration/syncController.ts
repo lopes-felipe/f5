@@ -1,10 +1,10 @@
 import { startDeferredClientDiagnostics } from "./deferredClientDiagnostics";
+import { invalidatePrHubThreadLinks, refreshPrHubThreadLinks } from "../lib/prHubInvalidation";
 import {
   cleanupDeletedThread,
   cleanupDeletedThreadsFromSnapshot,
 } from "../lib/deletedThreadCleanup";
-import type { AppSettings } from "../appSettings";
-import { startSequenceReconciliation } from "./sequenceReconciliation";
+import { canResumeWelcomeByReplay, startSequenceReconciliation } from "./sequenceReconciliation";
 import { getWsConnectionState, subscribeWsConnectionState } from "../wsConnectionState";
 import { createOrchestrationEventRouter, type RouterSnapshot } from "../orchestration/eventRouter";
 import { invalidateWorkflowQueries } from "../lib/workflowQueries";
@@ -27,6 +27,7 @@ import {
   ThreadId,
   type OrchestrationEvent,
   type OrchestrationReadModel,
+  type OrchestrationStartupSnapshot,
   type OrchestrationThreadTailDetails,
   type WsWelcomePayload,
 } from "@t3tools/contracts";
@@ -88,6 +89,12 @@ import { affectsWorktreeInventory } from "../lib/worktreeInventoryInvalidation";
 
 import type { NativeApi } from "@t3tools/contracts";
 import type { EventRouterScheduler } from "./eventRouter";
+import {
+  type fetchStartupSnapshot,
+  requestStartupSnapshot,
+  type startupSnapshotCache,
+  startupReplayEvents,
+} from "./startupSnapshotCache";
 
 export function applyProviderAdvisoriesToServerConfig(
   existing: ServerConfig | undefined,
@@ -262,6 +269,8 @@ export interface OrchestrationSyncControllerDeps extends StoreActions {
   readonly api: NativeApi;
   readonly environment: SyncControllerEnvironment;
   readonly queryClient: QueryClient;
+  readonly startupCache?: typeof startupSnapshotCache;
+  readonly readHttpStartupSnapshot?: typeof fetchStartupSnapshot;
   readonly applyTerminalEvent: ReturnType<
     typeof useTerminalStateStore.getState
   >["applyTerminalEvent"];
@@ -307,6 +316,10 @@ export function createOrchestrationSyncController(deps: OrchestrationSyncControl
   const poisonedLoadedThreadIds = new Set<ThreadId>();
   let nextWelcomeRecoveryId = 0;
   let pendingWelcomeRecovery: { id: number; payload: WsWelcomePayload } | null = null;
+  let synchronizedIncarnation: string | undefined;
+  let resumeIncarnation: string | undefined;
+  let triedColdCache = false;
+  let authoritativeSnapshotAtMs = -Infinity;
   let pendingCommandExecutionDetailInvalidation = false;
   let latestWelcomeReceivedAtMs: number | null = null;
   let hasPreloadedRecentThreads = false;
@@ -395,6 +408,7 @@ export function createOrchestrationSyncController(deps: OrchestrationSyncControl
   const applyEventToStore = (event: OrchestrationEvent) => {
     // These side effects must remain idempotent because the same event can
     // be observed both live and again during recovery after a transport gap.
+    const threadsBefore = useStore.getState().threads;
     applyDomainEvent(event);
     hydrateUnarchivedThreadPlans(queryClient, [event]);
     switch (event.type) {
@@ -412,6 +426,10 @@ export function createOrchestrationSyncController(deps: OrchestrationSyncControl
       clearPromotedDraftThreads(new Set(useStore.getState().threads.map((thread) => thread.id)));
     }
     if (event.type === "project.deleted") {
+      if (typeof window !== "undefined")
+        void window.desktopBridge
+          ?.closeActiveHtmlFilePreviewForProject?.(event.payload.projectId)
+          .catch(() => undefined);
       useComposerMentionHistoryStore
         .getState()
         .retainThreads(new Set(useStore.getState().threads.map((thread) => thread.id)));
@@ -425,9 +443,11 @@ export function createOrchestrationSyncController(deps: OrchestrationSyncControl
     }
     void invalidateWorkflowQueries(queryClient, [event]);
     invalidateWorkspaceQueriesForEvents([event]);
+    void invalidatePrHubThreadLinks(queryClient, [event], threadsBefore);
   };
 
   const applyBatchToStore = (batch: ReadonlyArray<OrchestrationEvent>) => {
+    const threadsBefore = useStore.getState().threads;
     applyDomainEventBatch(batch);
     hydrateUnarchivedThreadPlans(queryClient, batch);
     // Replicate the side-effects guarded by applyEventToStore, but only run
@@ -473,6 +493,7 @@ export function createOrchestrationSyncController(deps: OrchestrationSyncControl
     if (batch.some(affectsWorktreeInventory))
       void queryClient.invalidateQueries({ queryKey: ["worktrees"] });
     invalidateWorkspaceQueriesForEvents(batch);
+    void invalidatePrHubThreadLinks(queryClient, batch, threadsBefore);
     if (import.meta.env.DEV && batch.length >= 64) {
       console.info("EventRouter coalesced a large batch", {
         size: batch.length,
@@ -558,6 +579,57 @@ export function createOrchestrationSyncController(deps: OrchestrationSyncControl
   };
 
   const readSnapshot = async (): Promise<RouterSnapshot> => {
+    const reconnectIncarnation = resumeIncarnation;
+    resumeIncarnation = undefined;
+    const welcome = pendingWelcomeRecovery?.payload;
+    const scope = welcome?.backendIncarnation
+      ? {
+          backendIncarnation: welcome.backendIncarnation,
+          profileId: welcome.profile?.id,
+        }
+      : undefined;
+    let cachedEntry: Awaited<ReturnType<typeof startupSnapshotCache.read>>;
+    if (!triedColdCache && scope && !useStore.getState().threadsHydrated) {
+      triedColdCache = true;
+      cachedEntry = await deps.startupCache?.read(scope).catch(() => undefined);
+    }
+    const incarnation =
+      reconnectIncarnation ?? (cachedEntry ? scope?.backendIncarnation : undefined);
+    let replay: ReadonlyArray<OrchestrationEvent> | undefined;
+    let cachedSnapshot: OrchestrationStartupSnapshot | undefined;
+    let httpIncarnation: string | undefined;
+    if (incarnation !== undefined) {
+      const afterSequence = cachedEntry?.sequence ?? router.committedSequence;
+      const resumed = await api.orchestration
+        .getLatestSequence({
+          resume: { afterSequence, backendIncarnation: incarnation },
+        })
+        .catch(() => undefined);
+      const events = startupReplayEvents(resumed, incarnation, afterSequence);
+      if (events !== undefined) {
+        if (cachedEntry) {
+          cachedSnapshot = cachedEntry.decode();
+          if (cachedSnapshot) replay = events;
+        } else
+          return {
+            sequence: afterSequence + events.length,
+            provisional: false,
+            replay: events,
+            merge: () => {
+              invalidateAllWorkspaceQueries(queryClient);
+              pendingCommandExecutionDetailInvalidation = false;
+              void invalidateThreadCommandExecutionDetailQueries(queryClient);
+            },
+            finish: async () => {
+              await completeWelcomeRecovery();
+            },
+          };
+      } else {
+        if (resumed?.backendIncarnation === incarnation && resumed.snapshotRequired) {
+          httpIncarnation = incarnation;
+        }
+      }
+    }
     const pendingBootstrapThreadId =
       pathnameRef.current === "/"
         ? (pendingWelcomeRecovery?.payload.bootstrapThreadId ?? null)
@@ -571,9 +643,21 @@ export function createOrchestrationSyncController(deps: OrchestrationSyncControl
     // Taken before the request so a `getRewindDrafts` read that starts
     // later wins, even if this snapshot response lands after it.
     const rewindDraftReadTicket = nextRewindDraftReadTicket();
-    const startupResult = await api.orchestration.getStartupSnapshot(
-      startupDetailThreadId ? { detailThreadId: startupDetailThreadId } : undefined,
-    );
+    const startupResult = cachedSnapshot
+      ? { snapshot: cachedSnapshot, threadTailDetails: null }
+      : await requestStartupSnapshot(
+          () =>
+            api.orchestration.getStartupSnapshot(
+              startupDetailThreadId ? { detailThreadId: startupDetailThreadId } : undefined,
+            ),
+          httpIncarnation !== undefined && deps.readHttpStartupSnapshot
+            ? deps.readHttpStartupSnapshot.bind(
+                undefined,
+                httpIncarnation,
+                startupDetailThreadId ?? undefined,
+              )
+            : undefined,
+        );
     const snapshot = startupResult.snapshot;
     const bundledThreadTailDetails = startupResult.threadTailDetails;
     const snapshotIsProvisional =
@@ -600,8 +684,9 @@ export function createOrchestrationSyncController(deps: OrchestrationSyncControl
     });
     const bufferedVisibleThreadId = visibleThreadIdForSnapshot;
     return {
-      sequence: snapshot.snapshotSequence,
+      sequence: replay?.at(-1)?.sequence ?? snapshot.snapshotSequence,
       provisional: snapshotIsProvisional,
+      ...(replay ? { replay } : {}),
       merge: () => {
         if (pendingWelcomeRecovery !== null) {
           // Turns may have finished while disconnected.
@@ -633,8 +718,16 @@ export function createOrchestrationSyncController(deps: OrchestrationSyncControl
           });
         }
         syncStartupSnapshot(snapshot, { rewindDraftReadTicket });
+        if (!snapshotIsProvisional) void refreshPrHubThreadLinks(queryClient);
         void invalidateWorkflowQueries(queryClient);
         if (!snapshotIsProvisional) {
+          authoritativeSnapshotAtMs = environment.now();
+        }
+        // Replaying events on a cached basis will update or remove the old rows. Cleanup
+        // against that basis could prune a draft whose project was added during the gap.
+        if (cachedSnapshot) return;
+        if (!snapshotIsProvisional) {
+          if (scope) void deps.startupCache?.write(scope, snapshot).catch(() => undefined);
           void cleanupDeletedThreadsFromSnapshot(snapshot.threads);
           useComposerMentionHistoryStore
             .getState()
@@ -745,11 +838,13 @@ export function createOrchestrationSyncController(deps: OrchestrationSyncControl
       onGap: () => invalidateAllWorkspaceQueries(queryClient),
       onResynchronizing: noteWsResynchronizing,
       onSynchronized: () => {
+        synchronizedIncarnation = useStore.getState().backendIncarnation;
         noteWsSynchronized();
         void queryClient.invalidateQueries({ queryKey: ["worktrees"] });
       },
       onRecoveryError: noteWsSynchronizationError,
       logPoison: (batch, error) => {
+        synchronizedIncarnation = undefined;
         abortActiveDetailPrefetches();
         const ids = new Set(
           batch
@@ -874,8 +969,19 @@ export function createOrchestrationSyncController(deps: OrchestrationSyncControl
     router.invalidateSnapshot();
     noteWsResynchronizing();
     const previous = useStore.getState().backendIncarnation;
+    resumeIncarnation = canResumeWelcomeByReplay({
+      connected: getWsConnectionState().phase === "connected",
+      previousIncarnation: previous,
+      synchronizedIncarnation,
+      welcomeIncarnation: payload.backendIncarnation,
+      now: environment.now(),
+      lastAuthoritativeSnapshotAt: authoritativeSnapshotAtMs,
+    })
+      ? synchronizedIncarnation
+      : undefined;
     if (payload.backendIncarnation && previous !== payload.backendIncarnation) {
       if (previous !== undefined) {
+        authoritativeSnapshotAtMs = -Infinity;
         abortActiveDetailPrefetches();
         clearInFlightOrchestrationRpcRequests();
         router.resetStream();
@@ -884,6 +990,9 @@ export function createOrchestrationSyncController(deps: OrchestrationSyncControl
       } else useStore.setState({ backendIncarnation: payload.backendIncarnation });
     }
     pendingWelcomeRecovery = { id: ++nextWelcomeRecoveryId, payload };
+    if (previous !== undefined) {
+      void queryClient.invalidateQueries({ queryKey: serverQueryKeys.all });
+    }
     pendingCommandExecutionDetailInvalidation = true;
     latestWelcomeReceivedAtMs = environment.now();
     clearSnapshotRetry();
@@ -894,6 +1003,7 @@ export function createOrchestrationSyncController(deps: OrchestrationSyncControl
     committedSequence: () => router.committedSequence,
     incarnation: () => useStore.getState().backendIncarnation,
     recoverIncarnation: async (incarnation) => {
+      authoritativeSnapshotAtMs = -Infinity;
       abortActiveDetailPrefetches();
       router.resetStream();
       useStore.getState().resetBackendState(incarnation);
@@ -909,6 +1019,8 @@ export function createOrchestrationSyncController(deps: OrchestrationSyncControl
     subscribeConnection: subscribeWsConnectionState,
     scheduler: environment,
     now: environment.now,
+    visible: () => !environment.isHidden(),
+    lastAuthoritativeSnapshotAt: () => authoritativeSnapshotAtMs,
   });
   // rAF does not run while the tab is hidden, so token deltas arriving in
   // the background accumulate in `pendingEvents`. On foregrounding we

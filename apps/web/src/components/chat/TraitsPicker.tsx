@@ -15,8 +15,10 @@ import { memo, useCallback, useState } from "react";
 import type { VariantProps } from "class-variance-authority";
 import { ChevronDownIcon } from "lucide-react";
 import { Button, buttonVariants } from "../ui/button";
-import { EffortMenuSection, FastModeLabel, FastModeTriggerIcon } from "./EffortMenuSection";
+import { EffortMenuSection, FastModeLabel } from "./EffortMenuSection";
 import { getEffortChipClass, isEffortDescriptor } from "./effortLevels";
+import { traitsTriggerParts } from "./traitsTrigger";
+import { TraitsTriggerIcons } from "./TraitsTriggerIcons";
 import {
   Menu,
   MenuCheckboxItem,
@@ -74,17 +76,57 @@ function getDescriptorStringValue(
   return typeof value === "string" ? value : null;
 }
 
+/** Traits a surface leaves out of the menu, such as workflow slots that send no composer prompt. */
+export interface TraitsHiddenOptions {
+  /** Select options that only work by injecting a prompt keyword (Claude `ultrathink`). */
+  readonly promptInjected?: boolean;
+  /** Whole descriptors to leave out, by id. */
+  readonly descriptorIds?: ReadonlyArray<string>;
+}
+
+/**
+ * Drops the hidden descriptors, and select options that only work by injecting a keyword into
+ * the prompt. A current value among the dropped options falls back to the descriptor default.
+ */
+function omitHiddenOptions(
+  descriptors: ReadonlyArray<ProviderOptionDescriptor>,
+  hidden: TraitsHiddenOptions,
+): ReadonlyArray<ProviderOptionDescriptor> {
+  const hiddenIds = new Set(hidden.descriptorIds);
+  return descriptors.flatMap((descriptor) => {
+    if (hiddenIds.has(descriptor.id)) return [];
+    if (
+      !hidden.promptInjected ||
+      descriptor.type !== "select" ||
+      !descriptor.promptInjectedValues?.length
+    ) {
+      return descriptor;
+    }
+    const injected = new Set(descriptor.promptInjectedValues);
+    const { currentValue, promptInjectedValues: _promptInjectedValues, ...rest } = descriptor;
+    return {
+      ...rest,
+      options: descriptor.options.filter((option) => !injected.has(option.id)),
+      ...(currentValue !== undefined && !injected.has(currentValue) ? { currentValue } : {}),
+    };
+  });
+}
+
 function getSelectedTraits(
   provider: ProviderDriverKind,
   models: ReadonlyArray<ServerProviderModel>,
   model: string | null | undefined,
   modelOptions: ProviderOptions | null | undefined,
+  hiddenOptions: TraitsHiddenOptions | undefined,
 ) {
   const caps = getProviderModelCapabilities(models, model, provider);
-  const descriptors = getProviderOptionDescriptors({
+  const allDescriptors = getProviderOptionDescriptors({
     caps,
     selections: modelOptions,
   });
+  const descriptors = hiddenOptions
+    ? omitHiddenOptions(allDescriptors, hiddenOptions)
+    : allDescriptors;
   const selectDescriptors = descriptors.filter(
     (descriptor): descriptor is Extract<ProviderOptionDescriptor, { type: "select" }> =>
       descriptor.type === "select",
@@ -137,8 +179,15 @@ function getTraitsSectionVisibility(input: {
   models: ReadonlyArray<ServerProviderModel>;
   model: string | null | undefined;
   modelOptions: ProviderOptions | null | undefined;
+  hiddenOptions?: TraitsHiddenOptions | undefined;
 }) {
-  const selected = getSelectedTraits(input.provider, input.models, input.model, input.modelOptions);
+  const selected = getSelectedTraits(
+    input.provider,
+    input.models,
+    input.model,
+    input.modelOptions,
+    input.hiddenOptions,
+  );
 
   const showEffort = selected.primarySelectDescriptor !== null;
   const showThinking = selected.thinkingDescriptor !== null;
@@ -162,6 +211,7 @@ export function shouldRenderTraitsControls(input: {
   models: ReadonlyArray<ServerProviderModel>;
   model: string | null | undefined;
   modelOptions: ProviderOptions | null | undefined;
+  hiddenOptions?: TraitsHiddenOptions | undefined;
 }): boolean {
   return getTraitsSectionVisibility(input).hasAnyControls;
 }
@@ -175,6 +225,8 @@ export interface TraitsMenuContentProps {
   triggerClassName?: string;
   /** Tint the trigger in the selected effort's colour (composer chips only). */
   tintTrigger?: boolean;
+  /** Traits to leave out, for surfaces such as workflow slots that send no composer prompt. */
+  hiddenOptions?: TraitsHiddenOptions | undefined;
 }
 
 export const TraitsMenuContent = memo(function TraitsMenuContentImpl({
@@ -182,6 +234,7 @@ export const TraitsMenuContent = memo(function TraitsMenuContentImpl({
   models,
   model,
   modelOptions,
+  hiddenOptions,
   ...persistence
 }: TraitsMenuContentProps & TraitsPersistence) {
   const setProviderModelOptions = useComposerDraftStore((store) => store.setProviderModelOptions);
@@ -208,6 +261,7 @@ export const TraitsMenuContent = memo(function TraitsMenuContentImpl({
       models,
       model,
       modelOptions,
+      hiddenOptions,
     });
   const updateDescriptors = (nextDescriptors: ReadonlyArray<ProviderOptionDescriptor>) => {
     updateModelOptions(buildProviderOptionSelectionsFromDescriptors(nextDescriptors));
@@ -286,39 +340,25 @@ export const TraitsPicker = memo(function TraitsPicker({
   triggerClassName,
   tintTrigger = false,
   disabled = false,
+  hiddenOptions,
   ...persistence
 }: TraitsMenuContentProps & TraitsPersistence & { disabled?: boolean }) {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
-  const { descriptors, fastModeEnabled } = getTraitsSectionVisibility({
+  const { caps, descriptors, hasAnyControls } = getTraitsSectionVisibility({
     provider,
     models,
     model,
     modelOptions,
+    hiddenOptions,
   });
-  if (
-    !shouldRenderTraitsControls({
-      provider,
-      models,
-      model,
-      modelOptions,
-    })
-  ) {
+  if (!hasAnyControls) {
     return null;
   }
 
-  const triggerLabel =
-    descriptors
-      .map((descriptor) => {
-        if (descriptor.type === "boolean") {
-          if (descriptor.id === "fastMode") {
-            return null;
-          }
-          return `${descriptor.label} ${descriptor.currentValue === true ? "On" : "Off"}`;
-        }
-        return getProviderOptionCurrentLabel(descriptor);
-      })
-      .filter((label): label is string => typeof label === "string" && label.length > 0)
-      .join(" · ") || "";
+  const { label: triggerLabel, icons: triggerIcons } = traitsTriggerParts({
+    descriptors,
+    defaults: caps?.optionDescriptors,
+  });
 
   const isCodexStyle = provider === "codex";
   const effortTint = tintTrigger ? getEffortChipClass(descriptors) : null;
@@ -350,14 +390,24 @@ export const TraitsPicker = memo(function TraitsPicker({
         {isCodexStyle ? (
           <span className="flex min-w-0 w-full items-center gap-2">
             <span className="truncate">{triggerLabel}</span>
-            {fastModeEnabled ? <FastModeTriggerIcon /> : null}
-            <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0 opacity-60" />
+            <TraitsTriggerIcons icons={triggerIcons} />
+            {/* Pinned to the trailing edge when the trigger is wider than its content. The
+                wrapper carries the margin: `[&_svg]` margin rules would override it on the
+                icon itself. */}
+            <span aria-hidden="true" className="ms-auto inline-flex shrink-0">
+              <ChevronDownIcon className="size-3 opacity-60" />
+            </span>
           </span>
         ) : (
           <>
-            <span>{triggerLabel}</span>
-            {fastModeEnabled ? <FastModeTriggerIcon /> : null}
-            <ChevronDownIcon aria-hidden="true" className="size-3 opacity-60" />
+            {/* In a width-capped trigger the label truncates; the icons and chevron stay whole. */}
+            <span className="min-w-0 truncate" title={triggerLabel}>
+              {triggerLabel}
+            </span>
+            <TraitsTriggerIcons icons={triggerIcons} />
+            <span aria-hidden="true" className="ms-auto inline-flex shrink-0">
+              <ChevronDownIcon className="size-3 opacity-60" />
+            </span>
           </>
         )}
       </MenuTrigger>
@@ -367,6 +417,7 @@ export const TraitsPicker = memo(function TraitsPicker({
           models={models}
           model={model}
           modelOptions={modelOptions}
+          hiddenOptions={hiddenOptions}
           {...persistence}
         />
       </MenuPopup>

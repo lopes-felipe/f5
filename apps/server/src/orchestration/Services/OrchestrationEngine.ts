@@ -21,12 +21,16 @@ import type { Effect, Scope, Stream } from "effect";
 
 import type { OrchestrationDispatchError, OrchestrationOverloadError } from "../Errors.ts";
 import type { OrchestrationEventStoreError } from "../../persistence/Errors.ts";
+import type { ReadFromSequenceOptions } from "../../persistence/Services/OrchestrationEventStore.ts";
 
 /**
  * OrchestrationEngineShape - Service API for orchestration command and event flow.
  */
 export type { ProviderControlOrigin as ControlOrigin } from "../../provider/controlTarget.ts";
 import type { ProviderControlOrigin as ControlOrigin } from "../../provider/controlTarget.ts";
+
+/** Evaluated under the command worker's read-model lock immediately before dispatch. */
+export type OrchestrationCommandGuard = (current: OrchestrationReadModel) => boolean;
 
 export interface OrchestrationEngineShape {
   /** Releases a reserved control slot after its provider-side outcome is recorded. */
@@ -65,14 +69,15 @@ export interface OrchestrationEngineShape {
 
   /**
    * Read a bounded page of persisted events after an exclusive sequence cursor.
-   * Returns at most 1,000 events; continue from the last returned sequence.
-   * Internal startup and recovery replay use the event store without this cap.
+   * Unscoped reads return at most 1,000 events. Reads scoped to a thread
+   * paginate through its indexed stream.
    *
    * @param fromSequenceExclusive - Sequence cursor (exclusive).
    * @returns Stream containing ordered events.
    */
   readonly readEvents: (
     fromSequenceExclusive: number,
+    options?: ReadFromSequenceOptions & { readonly limit?: number },
   ) => Stream.Stream<OrchestrationEvent, OrchestrationEventStoreError, never>;
 
   /**
@@ -86,6 +91,7 @@ export interface OrchestrationEngineShape {
    */
   readonly dispatch: (
     command: OrchestrationCommand,
+    guard?: OrchestrationCommandGuard,
   ) => Effect.Effect<
     { sequence: number; deletedThreadIds?: ReadonlyArray<ThreadId> },
     OrchestrationDispatchError,

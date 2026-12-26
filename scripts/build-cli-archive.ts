@@ -161,6 +161,15 @@ export async function buildCliArchive(options: {
     // Codex's native alias must survive --omit=optional too.
     const codexPlatformPackage = "@openai/codex-" + target;
     dependencies[codexPlatformPackage] = pinned(codexPlatformPackage);
+    const sdkName = "@anthropic-ai/claude-agent-sdk";
+    const sdkMetadata = sourceLock.packages[sdkName]?.[2] as
+      | { optionalDependencies?: Record<string, string> }
+      | undefined;
+    const nativeName = Object.keys(sdkMetadata?.optionalDependencies ?? {}).find(
+      (name) => name === sdkName + "-" + target,
+    );
+    if (!nativeName) throw new Error("No Claude native package for " + target);
+    dependencies[nativeName] = pinned(nativeName);
     await fs.writeFile(
       path.join(stage, "package.json"),
       JSON.stringify({

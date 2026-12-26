@@ -1,14 +1,13 @@
-import type {
-  ClaudeModelOptions,
-  CodexModelOptions,
-  CursorModelOptions,
-  OpenCodeModelOptions,
-  ProviderKind,
-  ProviderModelOptions,
+import {
+  isKnownProviderKind,
+  KNOWN_PROVIDER_KINDS,
+  type ProviderKind,
+  type ProviderModelOptions,
 } from "@t3tools/contracts";
 import { areProviderModelOptionsEqual } from "@t3tools/shared/providerOptions";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
+import { createSafeZustandStorage } from "./lib/safeStorage";
 
 import { normalizeProviderModelOptions } from "./providerModelOptions";
 
@@ -23,13 +22,7 @@ export type WorkflowCreatePreferenceSlot = "branchA" | "branchB" | "merge";
 export interface RecentModelSelection {
   provider: ProviderKind;
   model: string;
-  options:
-    | CodexModelOptions
-    | ClaudeModelOptions
-    | CursorModelOptions
-    | OpenCodeModelOptions
-    | NonNullable<ProviderModelOptions["grok"]>
-    | null;
+  options: NonNullable<ProviderModelOptions[ProviderKind]> | null;
 }
 
 /**
@@ -60,7 +53,8 @@ export interface ModelPreferencesState {
   recordRecentModelSelection: (selection: RecentModelSelection) => void;
 }
 
-export const MODEL_PREFERENCES_STORAGE_KEY = "t3code:model-preferences:v1";
+export const LEGACY_MODEL_PREFERENCES_STORAGE_KEY = "t3code:model-preferences:v1";
+export const MODEL_PREFERENCES_STORAGE_KEY = "f5:model-preferences:v1";
 
 const EMPTY_MODEL_PREFERENCES: Pick<
   ModelPreferencesState,
@@ -77,32 +71,10 @@ const EMPTY_MODEL_PREFERENCES: Pick<
   recentModelSelections: [],
 };
 
-const noopStorage = {
-  getItem: (_name: string) => null,
-  setItem: (_name: string, _value: string) => {},
-  removeItem: (_name: string) => {},
-};
-
-function getModelPreferencesStorage() {
-  if (
-    typeof localStorage !== "undefined" &&
-    typeof localStorage.getItem === "function" &&
-    typeof localStorage.setItem === "function" &&
-    typeof localStorage.removeItem === "function"
-  ) {
-    return localStorage;
-  }
-  return noopStorage;
-}
+const modelPreferencesStorage = createSafeZustandStorage(LEGACY_MODEL_PREFERENCES_STORAGE_KEY);
 
 function normalizeProviderKind(value: unknown): ProviderKind | null {
-  return value === "codex" ||
-    value === "claudeAgent" ||
-    value === "cursor" ||
-    value === "opencode" ||
-    value === "grok"
-    ? value
-    : null;
+  return isKnownProviderKind(value) ? value : null;
 }
 
 function normalizePersistedModel(value: unknown): string | null {
@@ -120,32 +92,12 @@ function normalizePersistedModelMap(value: unknown): ModelPreferencesState["last
 
   const candidate = value as Record<string, unknown>;
   const next: ModelPreferencesState["lastModelByProvider"] = {};
-
-  const codexModel = normalizePersistedModel(candidate.codex);
-  if (codexModel) {
-    next.codex = codexModel;
+  for (const provider of KNOWN_PROVIDER_KINDS) {
+    const model = normalizePersistedModel(candidate[provider]);
+    if (model) {
+      next[provider] = model;
+    }
   }
-
-  const claudeModel = normalizePersistedModel(candidate.claudeAgent);
-  if (claudeModel) {
-    next.claudeAgent = claudeModel;
-  }
-
-  const cursorModel = normalizePersistedModel(candidate.cursor);
-  if (cursorModel) {
-    next.cursor = cursorModel;
-  }
-
-  const openCodeModel = normalizePersistedModel(candidate.opencode);
-  if (openCodeModel) {
-    next.opencode = openCodeModel;
-  }
-
-  const grokModel = normalizePersistedModel(candidate.grok);
-  if (grokModel) {
-    next.grok = grokModel;
-  }
-
   return next;
 }
 
@@ -386,7 +338,7 @@ export const useModelPreferencesStore = create<ModelPreferencesState>()(
     {
       name: MODEL_PREFERENCES_STORAGE_KEY,
       version: 1,
-      storage: createJSONStorage(() => getModelPreferencesStorage()),
+      storage: createJSONStorage(() => modelPreferencesStorage),
       partialize: (state) => ({
         lastProvider: state.lastProvider,
         lastModelByProvider: state.lastModelByProvider,

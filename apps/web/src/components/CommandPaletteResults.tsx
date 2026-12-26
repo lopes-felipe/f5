@@ -14,6 +14,7 @@ import {
   CommandListVirtualized,
   CommandShortcut,
 } from "./ui/command";
+import { RelativeTimeLabel } from "./RelativeTimeLabel";
 import { ThreadStatusPillBadge } from "./thread/ThreadStatusPillBadge";
 import { cn } from "~/lib/utils";
 
@@ -138,12 +139,29 @@ function CommandPaletteResultRow(props: {
           ) : null}
         </span>
       )}
-      {props.item.timestamp ? (
+      {props.item.timestampAt ? (
         <span className="min-w-12 shrink-0 text-right text-2xs tabular-nums text-muted-foreground">
-          {props.item.timestamp}
+          <RelativeTimeLabel iso={props.item.timestampAt} />
         </span>
       ) : null}
       {shortcutLabel ? <CommandShortcut>{shortcutLabel}</CommandShortcut> : null}
+      {props.item.trailingAction ? (
+        // Pointer shortcut only: keyboard users press Cmd/Ctrl+Enter on the row, and the
+        // row's description names that, so the nested control stays out of the a11y tree.
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-hidden="true"
+          className="shrink-0 rounded-md px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-background/60 hover:text-foreground"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={(event) => {
+            event.stopPropagation();
+            props.item.trailingAction?.run();
+          }}
+        >
+          {props.item.trailingAction.label}
+        </button>
+      ) : null}
       {props.item.kind === "submenu" ? (
         <ChevronRightIcon className="ml-auto size-4 shrink-0 text-muted-foreground" />
       ) : null}

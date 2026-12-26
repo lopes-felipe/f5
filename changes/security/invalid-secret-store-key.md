@@ -1,0 +1,1 @@
+- Refuse to start with a malformed F5_SECRET_STORE_KEY so F5 cannot silently fall back to a different encryption key.

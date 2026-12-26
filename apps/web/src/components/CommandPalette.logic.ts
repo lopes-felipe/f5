@@ -4,10 +4,10 @@ import {
   type ProjectEntry,
 } from "@t3tools/contracts";
 import { type ReactNode } from "react";
-import { formatRelativeTimeLabel } from "../lib/relativeTime";
 import { compareThreadsByActivity, isSnoozedThread } from "../lib/threadOrdering";
 import { pillForStatus, type ThreadStatus, type ThreadStatusPill } from "../threadStatus";
 import type { Project, ThreadListItem } from "../types";
+import { projectChoices } from "../lib/projectChoices";
 import { isScratchProject, withoutScratchProjects } from "@t3tools/shared/scratchProject";
 
 export const RECENT_THREAD_LIMIT = 12;
@@ -20,10 +20,16 @@ export interface CommandPaletteItem {
   readonly searchTerms: ReadonlyArray<string>;
   readonly title: ReactNode;
   readonly description?: string;
-  readonly timestamp?: string;
+  /**
+   * ISO time shown as "5m ago". Kept raw so building, sorting and filtering
+   * items never depend on the clock; the row renders a live label.
+   */
+  readonly timestampAt?: string;
   readonly statusPill?: ThreadStatusPill | null;
   readonly icon: ReactNode;
   readonly shortcutCommand?: KeybindingCommand;
+  /** A secondary button at the end of the row, such as "Open in Settings". */
+  readonly trailingAction?: { readonly label: string; readonly run: () => void };
 }
 
 export interface CommandPaletteActionItem extends CommandPaletteItem {
@@ -37,6 +43,11 @@ export interface CommandPaletteSubmenuItem extends CommandPaletteItem {
   readonly addonIcon: ReactNode;
   readonly groups: ReadonlyArray<CommandPaletteGroup>;
   readonly initialQuery?: string;
+  /**
+   * Keep this submenu's options out of root search. For submenus that list the same
+   * threads as the Threads group, where a "<stem> <title>" row would outrank navigation.
+   */
+  readonly excludeFromNestedSearch?: boolean;
 }
 
 export interface CommandPaletteGroup {
@@ -175,12 +186,14 @@ export function buildNewThreadInProjectItems(input: {
   icon: (project: Project) => ReactNode;
   runProject: (project: Project) => Promise<void>;
 }): CommandPaletteActionItem[] {
-  const current = input.projects.find((project) => project.id === input.currentProjectId);
-  const projects = withoutScratchProjects(input.projects);
-  const ordered =
+  const available = projectChoices(input.projects);
+  const current = available.find((project) => project.id === input.currentProjectId);
+  const projects = withoutScratchProjects(available);
+  const ordered = projectChoices(
     current && !isScratchProject(current)
       ? [current, ...projects.filter((project) => project.id !== current.id)]
-      : projects;
+      : projects,
+  );
   const items = buildProjectActionItems({
     projects: ordered,
     valuePrefix: "new-thread-in",
@@ -195,7 +208,13 @@ export function buildNewThreadInProjectItems(input: {
   const noProjectItem = currentIsScratch
     ? { ...input.noProjectItem, description: "Current" }
     : input.noProjectItem;
-  items.splice(current && !currentIsScratch ? 1 : 0, 0, noProjectItem);
+  items.splice(
+    current && !currentIsScratch
+      ? ordered.findIndex((project) => project.id === current.id) + 1
+      : 0,
+    0,
+    noProjectItem,
+  );
   return items;
 }
 
@@ -246,9 +265,7 @@ export function buildThreadActionItems(input: {
       searchTerms: [thread.title, thread.id, projectTitle ?? "", thread.branch ?? ""],
       title: thread.title,
       description: descriptionParts.join(" · "),
-      timestamp: formatRelativeTimeLabel(
-        input.activityAtOf?.(thread) ?? thread.lastInteractionAt ?? thread.createdAt,
-      ),
+      timestampAt: input.activityAtOf?.(thread) ?? thread.lastInteractionAt ?? thread.createdAt,
       statusPill: pillForStatus(thread.status ?? "none"),
       icon: input.icon,
       run: async () => {
@@ -482,6 +499,7 @@ export function buildNestedSearchItems(
   const normalizedQuery = normalizeSearchText(query);
   return items.flatMap((parent) => {
     if (parent.kind !== "submenu" || typeof parent.title !== "string") return [];
+    if (parent.excludeFromNestedSearch) return [];
     const stem = parent.title.replace(/(\.\.\.|…)$/u, "");
     // A query that only names the submenu ("new thread in") wants the submenu row itself.
     if (normalizeSearchText(stem).startsWith(normalizedQuery)) return [];

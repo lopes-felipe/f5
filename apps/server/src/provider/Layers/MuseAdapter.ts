@@ -1,3 +1,4 @@
+import { readAgentProcessPolicy } from "../AgentProcessPolicy.ts";
 import type { ProviderAdapterSessionStartInput } from "../Services/ProviderAdapter.ts";
 import { AGENT_AUTOMATION_SUPPORT } from "@t3tools/shared/agentAutomationSupport";
 import { timeOrderedUuid } from "@t3tools/shared/ids";
@@ -18,6 +19,7 @@ import { randomUUID } from "node:crypto";
 import * as nodePath from "node:path";
 import { museWorkspaceRoot } from "../msp/MusePaths.ts";
 import { redactProviderFailureText } from "../failureText.ts";
+import { providerRetryDelayMs } from "../providerRetryDelay.ts";
 
 import {
   MuseGapFillError,
@@ -83,12 +85,18 @@ import {
   MSP_REQUEST_TIMEOUT_MS,
   MSP_TURN_START_TIMEOUT_MS,
   type MspHost,
+  mspHostAcceptsSessionMcp,
   mspErrorKind,
   type MuseRuntimeMode,
   openMspHost,
   verifyMusePermissionState,
 } from "../msp/MspSessionRuntime.ts";
 import { makeMspTransport } from "../msp/MspTransport.ts";
+import {
+  describeMcpHubOmissions,
+  type McpHubOmission,
+  type McpHubShape,
+} from "../../mcp/hub/McpHub.ts";
 import {
   decodeMuseApproval,
   mapMuseApprovalChoices,
@@ -168,6 +176,7 @@ export interface MuseHostHandle {
 }
 
 export interface MuseAdapterOptions {
+  readonly mcpHub?: McpHubShape;
   readonly onSubscriptionUsage?: (
     usage: import("../msp/MuseUsageLimits").MuseSubscriptionUsage,
   ) => Effect.Effect<void>;
@@ -249,6 +258,7 @@ function selectionValue(
 
 export function makeMuseAdapter(museSettings: MuseSettings, options?: MuseAdapterOptions) {
   return Effect.gen(function* () {
+    const processPriority = yield* readAgentProcessPolicy;
     const adapterScope = yield* Effect.scope;
     const boundInstanceId = options?.instanceId ?? ProviderInstanceId.make(PROVIDER);
     const fileSystem = yield* FileSystem.FileSystem;
@@ -1043,6 +1053,14 @@ export function makeMuseAdapter(museSettings: MuseSettings, options?: MuseAdapte
             yield* offer({
               type: "runtime.warning",
               ...(yield* stamp(ctx, turnId)),
+              providerRetry: {
+                status: "running",
+                message:
+                  (typeof params.reason === "string" && params.reason.trim()) ||
+                  (typeof params.errorKind === "string" && params.errorKind.trim()) ||
+                  "Muse Code provider request failed.",
+                delayMs: providerRetryDelayMs(params.delayMs ?? params.retryDelayMs),
+              },
               payload: {
                 message: `Muse Code is retrying (attempt ${String(params.nextAttempt ?? "?")} of ${String(params.maxAttempts ?? "?")}).`,
                 category: "provider",
@@ -1140,9 +1158,11 @@ export function makeMuseAdapter(museSettings: MuseSettings, options?: MuseAdapte
       });
     };
 
-    const defaultOpenHost = (input: { readonly cwd: string }) =>
+    const defaultOpenHost = (input: { readonly cwd: string; readonly threadId: ThreadId }) =>
       Effect.gen(function* () {
         const transport = yield* makeMspTransport({
+          processPriority,
+          owner: { kind: "agent", threadId: input.threadId, label: "Muse" },
           binaryPath: museSettings.binaryPath || "muse",
           args: MUSE_SERVE_ARGS,
           cwd: input.cwd,
@@ -1169,6 +1189,64 @@ export function makeMuseAdapter(museSettings: MuseSettings, options?: MuseAdapte
           });
         }),
       );
+
+    /**
+     * Gives this session the project's MCP servers as hub endpoints. Each Muse host
+     * serves one session, so its next start or resume carries them. Servers are
+     * optional, so one that fails cannot block the session.
+     */
+    const attachHubServers = (
+      input: ProviderAdapterSessionStartInput,
+      host: MspHost,
+      cwd: string,
+      sessionScope: Scope.Closeable,
+    ) =>
+      Effect.gen(function* () {
+        const hub = options?.mcpHub;
+        const servers = input.workflowExecutionProfile
+          ? undefined
+          : input.providerOptions?.mcpServers;
+        if (!servers || Object.keys(servers).length === 0) return [];
+        const skipAll = (reason: string): McpHubOmission[] =>
+          Object.keys(servers).map((serverName) => ({ serverName, reason }));
+        if (!hub) return skipAll("was skipped because F5's MCP hub is unavailable in this runtime");
+        if (!mspHostAcceptsSessionMcp(host)) {
+          yield* Effect.logInfo(
+            "Skipping F5 MCP servers: this Muse Code host does not grant sessionMcp.",
+          );
+          return skipAll(
+            "was skipped because this Muse Code host does not accept session MCP servers",
+          );
+        }
+        const attachment = hub.attach({
+          threadId: input.threadId,
+          ...(input.projectId ? { projectId: input.projectId } : {}),
+          provider: PROVIDER,
+          accountKey: boundInstanceId,
+          servers,
+          environment: options?.environment ?? process.env,
+          cwd,
+        });
+        yield* Scope.addFinalizer(
+          sessionScope,
+          Effect.promise(() => attachment.dispose()),
+        );
+        if (attachment.endpoints.length === 0) return attachment.omitted;
+        host.connection.sessionConfig = {
+          mcpServers: Object.fromEntries(
+            attachment.endpoints.map((endpoint) => [
+              endpoint.serverName,
+              {
+                transport: "streamableHttp" as const,
+                url: endpoint.url,
+                headers: { Authorization: `Bearer ${endpoint.token}` },
+                mode: "optional" as const,
+              },
+            ]),
+          ),
+        };
+        return attachment.omitted;
+      });
 
     /** Open (or resume) the MSP session; `fresh` reports why a resume was abandoned. */
     const openSession = (input: {
@@ -1322,7 +1400,11 @@ export function makeMuseAdapter(museSettings: MuseSettings, options?: MuseAdapte
 
           const sessionScope = yield* Scope.fork(adapterScope, "sequential");
           return yield* Effect.gen(function* () {
-            const handle = yield* (options?.openHost ?? defaultOpenHost)({ cwd }).pipe(
+            const handle = yield* (
+              options?.openHost
+                ? options.openHost({ cwd })
+                : defaultOpenHost({ cwd, threadId: input.threadId })
+            ).pipe(
               Effect.provideService(Scope.Scope, sessionScope),
               Effect.mapError(
                 (cause) =>
@@ -1339,6 +1421,7 @@ export function makeMuseAdapter(museSettings: MuseSettings, options?: MuseAdapte
               Queue.offerUnsafe(notifications, notification);
             });
             yield* Scope.addFinalizer(sessionScope, Effect.sync(unsubscribe));
+            const hubOmissions = yield* attachHubServers(input, handle.host, cwd, sessionScope);
 
             const opened = yield* openSession({
               handle,
@@ -1533,6 +1616,16 @@ export function makeMuseAdapter(museSettings: MuseSettings, options?: MuseAdapte
               })),
               payload: { state: "ready", reason: "Muse Code session ready" },
             });
+            const mcpOmissions = describeMcpHubOmissions("Muse Code", hubOmissions);
+            if (mcpOmissions)
+              yield* offer({
+                type: "config.warning",
+                ...(yield* stamp({
+                  threadId: input.threadId,
+                  eventIdentity: input.mcpEventIdentity,
+                })),
+                payload: mcpOmissions,
+              });
             yield* offer({
               type: "thread.started",
               ...(yield* stamp({

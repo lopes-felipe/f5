@@ -44,6 +44,7 @@ export function makeFakeGitCore(overrides: Partial<GitCoreShape> = {}): {
       "commit",
       "commitPrepared",
       "pushCurrentBranch",
+      "resolvePushTarget",
       "branchExists",
       "ensureWorktree",
       "allocateWorktreePath",
@@ -170,6 +171,8 @@ export function makeFakeGitCore(overrides: Partial<GitCoreShape> = {}): {
         upstreamBranch: `origin/${fallbackBranch ?? "feature/test"}`,
         setUpstream: false,
       }),
+    resolvePushTarget: (_cwd, current) =>
+      Effect.succeed({ remoteName: "origin", branchName: current.branch }),
     readRangeContext: () =>
       Effect.succeed({ commitSummary: "abc change", diffSummary: "1 file", diffPatch: "+change" }),
     readDefaultBranch: () => Effect.succeed(null),
@@ -350,6 +353,10 @@ export function makeFakeGitCore(overrides: Partial<GitCoreShape> = {}): {
       record("pushCurrentBranch", [cwd, fallbackBranch]);
       return implementations.pushCurrentBranch(cwd, fallbackBranch);
     },
+    resolvePushTarget: (cwd, current) => {
+      record("resolvePushTarget", [cwd, current]);
+      return implementations.resolvePushTarget(cwd, current);
+    },
     readRangeContext: (cwd, baseBranch) => {
       record("readRangeContext", [cwd, baseBranch]);
       return implementations.readRangeContext(cwd, baseBranch);
@@ -477,8 +484,10 @@ export interface FakeGitHubCliOptions {
 export function makeFakeGitHubCli(options: FakeGitHubCliOptions = {}): {
   readonly service: GitHubCliShape;
   readonly calls: string[];
+  readonly cloneLookups: Array<Parameters<GitHubCliShape["getRepositoryCloneUrls"]>[0]>;
 } {
   const calls: string[] = [];
+  const cloneLookups: Array<Parameters<GitHubCliShape["getRepositoryCloneUrls"]>[0]> = [];
   const pullRequestSequence = [...(options.pullRequestSequence ?? [])];
   const pullRequest = options.pullRequest ?? {
     number: 42,
@@ -514,6 +523,7 @@ export function makeFakeGitHubCli(options: FakeGitHubCliOptions = {}): {
       return Effect.succeed(pullRequest);
     },
     getRepositoryCloneUrls: (input) => {
+      cloneLookups.push(input);
       calls.push(`getRepositoryCloneUrls:${input.repository}`);
       return Effect.succeed({
         nameWithOwner: input.repository,
@@ -548,7 +558,7 @@ export function makeFakeGitHubCli(options: FakeGitHubCliOptions = {}): {
     updatePullRequestComment: () => Effect.void,
   };
 
-  return { service, calls };
+  return { service, calls, cloneLookups };
 }
 
 export function makeFakeTextGeneration(

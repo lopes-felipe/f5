@@ -1,4 +1,5 @@
 import type { ClientDiagnosticsCounters, OrchestrationEvent, ThreadId } from "@t3tools/contracts";
+import { recordBrowserApplyMs } from "../lib/performanceCounters";
 
 export interface EventRouterScheduler {
   readonly raf: (callback: () => void) => number;
@@ -12,6 +13,7 @@ export interface EventRouterScheduler {
 export interface RouterSnapshot {
   readonly sequence: number;
   readonly provisional: boolean;
+  readonly replay?: readonly OrchestrationEvent[];
   readonly merge: () => void;
   readonly finish: () => Promise<void>;
 }
@@ -66,6 +68,7 @@ export function createOrchestrationEventRouter(deps: OrchestrationEventRouterDep
       apply();
     } finally {
       const elapsed = Math.max(0, deps.now() - started);
+      recordBrowserApplyMs?.(elapsed);
       applyBatchBuckets[applyBatchBounds.findIndex((upper) => elapsed <= upper)]!++;
     }
   };
@@ -214,6 +217,11 @@ export function createOrchestrationEventRouter(deps: OrchestrationEventRouterDep
     if (generation !== snapshotGeneration)
       throw new Error("Snapshot recovery was invalidated; refetch required.");
     snapshot.merge();
+    if (snapshot.replay?.length) {
+      pendingEvents = [...snapshot.replay];
+      flushPending();
+      if (generation !== snapshotGeneration) return;
+    }
     latestSequence = Math.max(latestSequence, snapshot.sequence);
     committedSequence = Math.max(committedSequence, snapshot.sequence);
     flushWaiters();

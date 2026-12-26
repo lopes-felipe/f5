@@ -139,6 +139,14 @@ describe("RPC method policy", () => {
     expect(deadline).toBeNull();
     expect(isReadOnlyRpc("server.runProviderUpdate")).toBe(false);
   });
+  it("keeps Codex configuration reads out of the long mutation lane", () => {
+    for (const type of ["read", "securityRead", "gatewayRead"])
+      expect(rpcLane({ _tag: "server.codexConfiguration", action: { type } })).toBe("ordinary");
+    for (const type of ["write", "setDefault", "setFeature", "gatewayLogin", "gatewayCancel"])
+      expect(rpcLane({ _tag: "server.codexConfiguration", action: { type } })).toBe("long");
+    expect(isReadOnlyRpc("server.codexConfiguration")).toBe(false);
+    expect(rpcLongRunningTimeoutMs({ _tag: "server.codexConfiguration" })).toBeNull();
+  });
 
   it("moves long operations and their deadlines into the policy", () => {
     const longMethods = Object.entries(RPC_METHOD_POLICY)
@@ -148,21 +156,33 @@ describe("RPC method policy", () => {
     expect(longMethods).toEqual(
       [
         "git.prepareWorktree",
+        "environments.connect",
+        "environments.remove",
+        "environments.stopServer",
+        "environments.test",
+        "environments.uninstall",
+        "environments.update",
+        "environments.updateRuntime",
         "git.runStackedAction",
         "mcp.probeServer",
         "mcp.startLogin",
-        "mcp.startOAuthLogin",
         "prHub.analyzeAdvisories",
+        "projects.importAgentSessions",
+        "server.captureCpuProfile",
+        "server.codexConfiguration",
         "server.runProviderUpdate",
         "server.saveProviderFeedback",
         "usage.analyzeClaudeUsage",
         "worktrees.moveThread",
-        "worktrees.resolveTransition",
         "worktrees.switchWorkspace",
       ].sort(),
     );
     expect(rpcLongRunningTimeoutMs({ _tag: "git.runStackedAction" })).toBeNull();
+    expect(rpcLongRunningTimeoutMs({ _tag: "projects.importAgentSessions" })).toBe(120_000);
+    expect(isReadOnlyRpc("projects.importAgentSessions")).toBe(false);
+    expect(isReadOnlyRpc("projects.scanAgentSessions")).toBe(true);
     expect(rpcLongRunningTimeoutMs({ _tag: "server.runProviderUpdate" })).toBeNull();
+    expect(rpcLongRunningTimeoutMs({ _tag: "server.captureCpuProfile" })).toBe(75_000);
     expect(rpcLongRunningTimeoutMs({ _tag: "server.saveProviderFeedback" })).toBe(130_000);
     expect(isReadOnlyRpc("server.saveProviderFeedback")).toBe(false);
     expect(isReadOnlyRpc("nativeOperation.markRead")).toBe(false);
@@ -172,9 +192,6 @@ describe("RPC method policy", () => {
       >[0]),
     ).toBe("stop");
     expect(rpcLongRunningTimeoutMs({ _tag: "mcp.probeServer" })).toBe(75_000);
-    expect(rpcLongRunningTimeoutMs({ _tag: "mcp.startOAuthLogin" })).toBe(
-      CODEX_MCP_OAUTH_LOGIN_REQUEST_TIMEOUT_MS,
-    );
     // Only Codex MCP login waits for the OAuth window; other providers use the default.
     expect(rpcLongRunningTimeoutMs({ _tag: "mcp.startLogin", provider: "codex" })).toBe(
       CODEX_MCP_OAUTH_LOGIN_REQUEST_TIMEOUT_MS,
@@ -220,6 +237,8 @@ describe("RPC method policy", () => {
       [{ _tag: "server.updateSettings", projectSettingsOverrides: { p: null } }, true],
       [{ _tag: "server.getProviderInventory", instanceId: "codex" }, false],
       [{ _tag: "server.getProviderInventory", instanceId: "codex", projectId: "p" }, true],
+      [{ _tag: "server.trustProviderHooks", instanceId: "codex", hooks: [] }, false],
+      [{ _tag: "server.trustProviderHooks", instanceId: "codex", projectId: "p", hooks: [] }, true],
       [{ _tag: "git.preparePullRequestThread", mode: "worktree" }, false],
       [{ _tag: "git.preparePullRequestThread", mode: "local" }, true],
       [{ _tag: "git.runStackedAction", action: "commit" }, false],

@@ -5,7 +5,7 @@ import { canQueueGitHubAutoMerge } from "@t3tools/shared/forgeCapabilities";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { getPrHubDraftIdentity } from "../../lib/prHubAccount";
 import { ForgeOperationPanel } from "./ForgeOperationPanel";
-import { Textarea } from "../ui/textarea";
+import { PrCompletionTextarea as Textarea } from "./PrCompletionTextarea";
 import { Input } from "../ui/input";
 
 const split = (value: string) =>
@@ -59,6 +59,7 @@ export function ForgeComposer({
         </label>
       ) : null}
       <Textarea
+        prKey={pr.key}
         aria-label={anchor ? "Inline comment" : "Comment and review text"}
         value={body}
         onChange={(event) => setBody(event.target.value)}
@@ -101,7 +102,14 @@ export function ForgeControls({
           detail.providerDetails.mergeStateStatus,
         )
       );
-    return action !== "delete-branch" || pr.state === "merged" || pr.state === "closed";
+    if (action !== "delete-branch") return true;
+    const state = detail?.state ?? pr.state;
+    return (
+      (state === "merged" || state === "closed") &&
+      (pr.provider !== "gitlab" ||
+        (detail?.providerDetails.provider === "gitlab" &&
+          detail.providerDetails.viewerCanDeleteBranch === true))
+    );
   });
   const availableAction = actions.includes(action) ? action : actions[0]!;
   const methods = availableAction === "update-branch" ? caps.updateMethods : caps.mergeMethods;
@@ -181,6 +189,7 @@ export function ForgeControls({
               onChange={(e) => setTitle(e.target.value)}
             />
             <Textarea
+              prKey={pr.key}
               aria-label="Pull request description"
               value={body}
               onChange={(e) => setBody(e.target.value)}

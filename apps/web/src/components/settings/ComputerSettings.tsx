@@ -18,11 +18,21 @@ import type {
 } from "@t3tools/contracts";
 import { useComputerStatus, computerSettingsCanEnable } from "../../hooks/useComputerStatus";
 import { useSettings, useUpdateSettings } from "../../hooks/useSettings";
+import { pickSettings } from "../../hooks/settingsSelection";
 import { Button } from "../ui/button";
 import { Select, SelectTrigger, SelectValue, SelectPopup, SelectItem } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { SettingsRow } from "./SettingsCard";
 import { RememberedComputerApps } from "./RememberedComputerApps";
+
+const selectComputerSettings = pickSettings([
+  "computerUseBackend",
+  "computerUseExecutionMode",
+  "computerUsePasswordMasking",
+  "enableAgentComputerUse",
+  "providerInstances",
+  "providers",
+]);
 const BACKGROUND_UNAVAILABLE: Record<ComputerBackgroundUnavailableReason, string> = {
   "unsupported-platform": "Background control is unavailable on this operating system.",
   "peer-capability": "This F5 build or helper does not support background control.",
@@ -91,7 +101,7 @@ const providerLabel = (kind: ProviderKind) => {
       : "Muse";
 };
 export function ComputerSettings() {
-  const settings = useSettings();
+  const settings = useSettings(selectComputerSettings);
   const { updateSettings } = useUpdateSettings();
   const { bridge, status, setStatus, error, setError } = useComputerStatus();
   const enabledProviders = [

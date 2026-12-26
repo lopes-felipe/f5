@@ -69,6 +69,68 @@ export function cardActivity<T extends ActivitySummary>(
   return showsChrome(activity, { chrome }) ? undefined : activity;
 }
 
+/**
+ * What an active Chrome holder is doing: `live` while a call runs (or just ended), `ready`
+ * between calls, `unreported` when its session doesn't report calls.
+ */
+export type ChromePhase = "live" | "ready" | "unreported";
+
+/** One wording for every surface that shows agent Chrome: the card, the header chip. */
+export const CHROME_PHASE_LABEL: Record<ChromePhase, string> = {
+  live: "Agent is using Chrome",
+  ready: "Chrome ready",
+  unreported: "Chrome connected · activity not reported",
+};
+
+/**
+ * What a live region announces for `live` and `ready`: calls start and end every few
+ * seconds, so the announcement stays put while the visible text follows the phase.
+ */
+export const CHROME_IN_USE_ANNOUNCEMENT = "Agent has Chrome";
+
+/** The status dot for each phase: a running call pulses. */
+export const CHROME_PHASE_TONE: Record<ChromePhase, ComputerStatusTone> = {
+  live: "pending",
+  ready: "ok",
+  unreported: "off",
+};
+
+/**
+ * `lingering`: a Chrome call ended moments ago, so an idle runtime still reads as in use
+ * and back-to-back calls don't flicker. Undefined for a holder without Chrome.
+ */
+export function chromePhase(
+  holder: { readonly browser?: ComputerCardState["chrome"] } | undefined,
+  lingering: boolean,
+): ChromePhase | undefined {
+  if (!holder?.browser) return undefined;
+  if (holder.browser === "unknown") return "unreported";
+  return holder.browser === "working" || lingering ? "live" : "ready";
+}
+
+/**
+ * An active Chrome holder with nothing to warn about. Agent Chrome never takes the mouse or
+ * keyboard, so it stays out of the global banner: its own thread's card and the other
+ * threads' header chip show it instead. A local pause or a pending takeover keeps the banner.
+ */
+export function isQuietChromeHolder(
+  holder: { readonly browser?: ComputerCardState["chrome"]; readonly state: string } | undefined,
+  options: {
+    readonly pausedLocally?: boolean | undefined;
+    readonly pendingTakeover?: boolean | undefined;
+    /** A Stop that didn't confirm keeps the holder in the banner, named, with its controls. */
+    readonly stopUnconfirmed?: boolean | undefined;
+  },
+): boolean {
+  return (
+    !!holder?.browser &&
+    holder.state === "active" &&
+    !options.pausedLocally &&
+    !options.pendingTakeover &&
+    !options.stopUnconfirmed
+  );
+}
+
 /** Plain-language line for what the agent is doing on the computer. */
 export function describeComputerAction(
   activity: ActivitySummary | undefined,
@@ -76,11 +138,7 @@ export function describeComputerAction(
 ): string {
   if (state.paused) return "You have control";
   if (showsChrome(activity, state))
-    return state.chrome === "working"
-      ? "Agent is using Chrome"
-      : state.chrome === "idle"
-        ? "Chrome ready · not in use"
-        : "Agent can use Chrome";
+    return CHROME_PHASE_LABEL[chromePhase({ browser: state.chrome }, false) ?? "unreported"];
   if (!activity) return state.held ? "Agent is controlling this computer" : "Idle";
   const words = humanizeOp(activity.op) || "action";
   const [ongoing, done] = COMPUTER_ACTION_VERB[activity.op] ?? [
@@ -126,7 +184,9 @@ export function canReleaseChrome(state: ChromeReleaseState): boolean {
   );
 }
 
-export interface IdleChromeReservationState extends ChromeReleaseState {
+export interface ChromeOnlyHolderState {
+  /** This thread's lease holder, if any. */
+  readonly holder?: ChromeReleaseState["holder"];
   readonly pendingTakeover?: boolean | undefined;
   /**
    * Status of the thread's last computer action while it is still relevant: started, or
@@ -140,13 +200,15 @@ export interface IdleChromeReservationState extends ChromeReleaseState {
 }
 
 /**
- * The thread only holds Chrome at rest with nothing to act on or warn about, so the live
- * card can shrink to a one-line strip. A recent failure (a Busy refusal, an unknown outcome
- * or any other) or interruption keeps the full card so it stays visible.
+ * The thread only uses Chrome, in any phase, with nothing to act on or warn about, so the
+ * live card shrinks to a one-line strip: there is no capture to show and no app granted. A
+ * recent failure (a Busy refusal, an unknown outcome or any other) or interruption keeps
+ * the full card so it stays visible.
  */
-export function isIdleChromeReservation(state: IdleChromeReservationState): boolean {
+export function isChromeOnlyHolder(state: ChromeOnlyHolderState): boolean {
   return (
-    canReleaseChrome(state) &&
+    !!state.holder?.browser &&
+    state.holder.state === "active" &&
     !state.pendingTakeover &&
     (state.recentActivityStatus === undefined || state.recentActivityStatus === "completed") &&
     !state.paused &&

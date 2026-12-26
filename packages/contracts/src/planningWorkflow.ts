@@ -2,21 +2,30 @@ import { FilesystemPath } from "./baseSchemas";
 import { Schema } from "effect";
 
 import {
+  CommandId,
   IsoDateTime,
+  MessageId,
+  NonNegativeInt,
   ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
+  TurnId,
   makeEntityId,
 } from "./baseSchemas";
 import { ProviderModelOptions } from "./model";
 import { ProviderKind } from "./providerKind";
 import { ProviderStartOptions } from "./providerStartOptions";
 import { WorkflowArchiveRestorations } from "./workflowArchive";
+import { WorkflowStageDispatchCommandId } from "./workflowStageDispatch";
+import {
+  WORKFLOW_MAX_ADDITIONAL_PARTICIPANTS,
+  WorkflowParticipantId,
+} from "./workflowParticipants";
 
 export const PlanningWorkflowId = makeEntityId("PlanningWorkflowId");
 export type PlanningWorkflowId = typeof PlanningWorkflowId.Type;
 
-export const WorkflowBranchId = Schema.Literals(["a", "b"]);
+export const WorkflowBranchId = WorkflowParticipantId;
 export type WorkflowBranchId = typeof WorkflowBranchId.Type;
 
 export const WorkflowReviewSlot = Schema.Literals(["cross", "self"]);
@@ -69,8 +78,16 @@ export const WorkflowModelSlot = Schema.Struct({
 });
 export type WorkflowModelSlot = typeof WorkflowModelSlot.Type;
 
+/** Actors beyond A and B, in roster order (C, D, ...). */
+export const AdditionalWorkflowModelSlots = Schema.Array(WorkflowModelSlot).check(
+  Schema.isMaxLength(WORKFLOW_MAX_ADDITIONAL_PARTICIPANTS),
+);
+export type AdditionalWorkflowModelSlots = typeof AdditionalWorkflowModelSlots.Type;
+
 export const WorkflowReview = Schema.Struct({
   slot: WorkflowReviewSlot,
+  /** Reviewing branch. Persisted only on runs with more than two authors. */
+  reviewerBranchId: Schema.optional(WorkflowBranchId),
   threadId: ThreadId,
   outputFilePath: Schema.NullOr(TrimmedNonEmptyString),
   status: WorkflowStepStatus,
@@ -93,6 +110,8 @@ export const WorkflowCodeReview = Schema.Struct({
   threadId: ThreadId,
   status: WorkflowStepStatus,
   error: Schema.NullOr(Schema.String),
+  pinnedTurnId: Schema.optional(TurnId),
+  pinnedAssistantMessageId: Schema.optional(MessageId),
   retryCount: Schema.Number.pipe(Schema.withDecodingDefault(() => 0)),
   lastRetryAt: Schema.NullOr(IsoDateTime).pipe(Schema.withDecodingDefault(() => null)),
   updatedAt: IsoDateTime,
@@ -141,6 +160,19 @@ export const WorkflowBranch = Schema.Struct({
   revisionFormatRepairAttempts: Schema.optional(Schema.Number).pipe(
     Schema.withDecodingDefault(() => 0),
   ),
+  /** Condense turns sent since the revision was captured, because its plan overflowed the merge. */
+  condenseAttempts: Schema.optional(Schema.Number).pipe(Schema.withDecodingDefault(() => 0)),
+  /** The branch's share of the merge, in characters, while a condense turn is in flight. */
+  condenseTargetChars: Schema.optional(Schema.NullOr(Schema.Number)).pipe(
+    Schema.withDecodingDefault(() => null),
+  ),
+  /**
+   * Identity of the condense turn in flight, saved before it is dispatched: a restart resends
+   * this same command, and a fresh attempt or a format repair gets a new one.
+   */
+  condenseCommandKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)).pipe(
+    Schema.withDecodingDefault(() => null),
+  ),
   lastRetryAt: Schema.NullOr(IsoDateTime).pipe(Schema.withDecodingDefault(() => null)),
   updatedAt: IsoDateTime,
 });
@@ -164,6 +196,8 @@ export const WorkflowMerge = Schema.Struct({
 export type WorkflowMerge = typeof WorkflowMerge.Type;
 
 export const WorkflowImplementation = Schema.Struct({
+  localWorkspaceRoot: Schema.optional(FilesystemPath),
+  implementationDispatchCommandId: WorkflowStageDispatchCommandId,
   implementationSlot: WorkflowModelSlot,
   threadId: Schema.NullOr(ThreadId),
   branch: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)).pipe(
@@ -177,6 +211,16 @@ export const WorkflowImplementation = Schema.Struct({
   ).pipe(Schema.withDecodingDefault(() => "full-access")),
   implementationTurnId: Schema.NullOr(TrimmedNonEmptyString),
   revisionTurnId: Schema.NullOr(TrimmedNonEmptyString),
+  revisionAttempt: Schema.optional(NonNegativeInt),
+  revisionDispatchCommandId: WorkflowStageDispatchCommandId,
+  revisionCompaction: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        requestId: CommandId,
+        recordCommandId: CommandId,
+      }),
+    ),
+  ),
   codeReviewEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
   codeReviews: Schema.Array(WorkflowCodeReview),
   status: WorkflowImplementationStatus,
@@ -277,6 +321,8 @@ export const PlanningWorkflow = Schema.Struct({
   selfReviewEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
   branchA: WorkflowBranch,
   branchB: WorkflowBranch,
+  /** Authors beyond A and B (C, D), in roster order. Omitted on two-author runs. */
+  additionalBranches: Schema.optional(Schema.Array(WorkflowBranch).check(Schema.isMaxLength(2))),
   merge: WorkflowMerge,
   implementation: Schema.NullOr(WorkflowImplementation).pipe(
     Schema.withDecodingDefault(() => null),

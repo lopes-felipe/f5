@@ -2,6 +2,7 @@ import type { OrchestrationEvent, ProjectId, ThreadId } from "@t3tools/contracts
 import type { QueryClient } from "@tanstack/react-query";
 
 import { projectQueryKeys } from "./projectQueryKeys";
+import { chatAssetQueryKeys, invalidateChatAssetQueries } from "./chatAssetQueryKeys";
 import { providerQueryKeys } from "./providerQueryKeys";
 import { isWorkspaceWatchReliable } from "./workspaceWatch";
 
@@ -30,6 +31,7 @@ export function invalidateAllWorkspaceQueries(queryClient: QueryClient): void {
   void queryClient.invalidateQueries({ queryKey: providerQueryKeys.all });
   void queryClient.invalidateQueries({ queryKey: providerQueryKeys.fileContentAll });
   void queryClient.invalidateQueries({ queryKey: projectQueryKeys.all });
+  void invalidateChatAssetQueries(queryClient, chatAssetQueryKeys.all);
 }
 
 function invalidateWorkspaceListings(queryClient: QueryClient, workspace: ThreadWorkspace): void {
@@ -63,6 +65,7 @@ export function invalidateWorkspaceForEvent(
   void queryClient.invalidateQueries({
     queryKey: providerQueryKeys.checkpointDiffPrefix(threadId),
   });
+  void invalidateChatAssetQueries(queryClient, chatAssetQueryKeys.workspace(workspace.cwd));
 
   const listedFiles =
     event.type === "thread.turn-diff-completed" && event.payload.status === "ready"

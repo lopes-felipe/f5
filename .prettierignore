@@ -3,3 +3,5 @@ apps/web/src/routeTree.gen.ts
 apps/web/public/mockServiceWorker.js
 # F5 writes the upstream ledger with canonical JSON; CI rejects any other byte form.
 upstream/
+# Protocol snapshots keep one entry per line; scripts/check-protocol-compat.ts writes them.
+packages/contracts/protocol-snapshots/

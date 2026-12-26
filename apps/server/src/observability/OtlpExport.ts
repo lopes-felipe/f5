@@ -34,11 +34,13 @@ export function otlpResource(
   attributes: Readonly<Record<string, string>>,
   hostName: string = hostname(),
 ) {
+  const { "service.name": _serviceName, ...resourceAttributes } = attributes;
   return {
-    serviceName: attributes["service.name"] || "f5-server",
+    serviceName: "f5-server",
     serviceVersion: version,
     attributes: {
-      ...attributes,
+      ...resourceAttributes,
+      "service.namespace": "f5",
       "host.name": attributes["host.name"] || hostName,
       ...(profileId ? { "f5.profile.id": profileId } : {}),
     },

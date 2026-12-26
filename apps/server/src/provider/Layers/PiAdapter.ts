@@ -1,6 +1,8 @@
+import { readAgentProcessPolicy } from "../AgentProcessPolicy.ts";
 import { timeOrderedUuid } from "@t3tools/shared/ids";
 import type { NativeHistoryReconciliation } from "../ProviderNativeHistory.ts";
 import { randomUUID } from "node:crypto";
+import * as NodeOS from "node:os";
 import {
   ApprovalRequestId,
   EventId,
@@ -51,6 +53,11 @@ import type {
 import { parsePiCompactCommand } from "../pi/commands.ts";
 import { readPiCatalog, type PiCatalog } from "../pi/PiMetadata.ts";
 import { buildPiRpcLaunch, resolvePiLaunchArgs } from "../pi/launch.ts";
+import {
+  describeMcpHubOmissions,
+  type McpHubOmission,
+  type McpHubShape,
+} from "../../mcp/hub/McpHub.ts";
 import { materializePiMcpExtension } from "../pi/materializeExtension.ts";
 import { makePiRpcConnection, PiRpcError, type PiRpcConnection } from "../pi/PiRpc.ts";
 import {
@@ -64,6 +71,7 @@ import { PiAssistantOutput } from "../pi/PiAssistantOutput.ts";
 import { PiNativeWake, PI_NATIVE_WAKE_ADMISSION_MS } from "../pi/PiNativeWake.ts";
 import type { ProviderContinuationRequest } from "../ProviderContinuationRequests.ts";
 import { PiTurnState, type PiTurnAction } from "../pi/PiTurnState.ts";
+import { providerRetryDelayMs } from "../providerRetryDelay.ts";
 import { PiUiRequests, type PendingPiUiRequest } from "../pi/PiUiRequests.ts";
 import {
   capturePiTurnTreeBoundary,
@@ -83,6 +91,11 @@ import {
 } from "../pi/PiHistory.ts";
 
 import { PiPromptQueue } from "../pi/PiPromptQueue.ts";
+import {
+  assertReadOnlyProjectConfig,
+  findPiProjectExtensionConflict,
+} from "../readOnlyProjectConfig.ts";
+import { updatePiExtensionStatuses } from "../pi/extensionStatuses.ts";
 
 interface PiContext {
   readonly threadId: ThreadId;
@@ -96,14 +109,19 @@ interface PiContext {
   baselineModel: { provider: string; modelId: string } | null;
   baselineThinking: string | undefined;
   appliedThinking: string | undefined;
+  appliedServiceTier?: string;
+  statusPublishScheduled?: boolean;
   readonly output: PiAssistantOutput;
   readonly usage: PiTurnUsage;
   readonly tools: Map<string, { name: string; args: unknown; done: boolean }>;
   readonly barriers: Map<string, Deferred.Deferred<unknown, PiRpcError>>;
   readonly readOnly: boolean;
+  /** A workflow stage, not just a plan-mode chat: only stages refuse repository extensions. */
+  readonly workflowStage: boolean;
   wake: PiNativeWake | null;
   wakeTimer: Fiber.Fiber<void> | undefined;
   lastTurnId: TurnId | undefined;
+  retryTurnId?: string;
   activeCommandId: CommandId | undefined;
   lastCommandId: CommandId | undefined;
   continuationEligible: boolean;
@@ -125,8 +143,11 @@ export interface PiAdapterOptions {
   ) => Effect.Effect<boolean>;
   readonly onCatalog?: (catalog: PiCatalog) => Effect.Effect<void>;
   readonly beforeLaunch?: Effect.Effect<void, PiRpcError, Scope.Scope>;
+  readonly mcpHub?: McpHubShape;
   readonly createMcpSession?: (
     threadId: ThreadId,
+    /** Read-only workflow stages get only the thread tools that read. */
+    access: "full" | "read-only",
   ) => Effect.Effect<{ endpoint: string; authorizationHeader: string }, PiRpcError, Scope.Scope>;
 }
 type EventBody<E = ProviderRuntimeEvent> = E extends ProviderRuntimeEvent
@@ -136,6 +157,7 @@ type EventBody<E = ProviderRuntimeEvent> = E extends ProviderRuntimeEvent
 /** One owned RPC process per session, including native continuation admission. */
 export const makePiAdapter = (settings: PiSettings, options: PiAdapterOptions) =>
   Effect.gen(function* () {
+    const processPriority = yield* readAgentProcessPolicy;
     const rootScope = yield* Effect.scope;
     const fs = yield* FileSystem.FileSystem;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -160,6 +182,17 @@ export const makePiAdapter = (settings: PiSettings, options: PiAdapterOptions) =
             : requestError(method, `Pi ${method} failed. Refresh the session before retrying.`),
         ),
       );
+    /** Refuses a read-only stage in a workspace whose own Pi extensions would run code. */
+    const assertPiReadOnlyWorkspace = (cwd: string, operation: "startSession" | "sendTurn") =>
+      assertReadOnlyProjectConfig({
+        provider: "pi",
+        providerName: "Pi",
+        operation,
+        find: () =>
+          findPiProjectExtensionConflict(cwd, {
+            homeDir: options.environment.HOME?.trim() || NodeOS.homedir(),
+          }),
+      }).pipe(Effect.mapError((error) => requestError(operation, error.issue)));
     const stamp = (ctx: PiContext, body: EventBody): ProviderRuntimeEvent =>
       ({
         eventId: EventId.make(timeOrderedUuid()),
@@ -697,6 +730,26 @@ export const makePiAdapter = (settings: PiSettings, options: PiAdapterOptions) =
     const nativeEvent = (ctx: PiContext, event: PiRpcRecord) =>
       Effect.gen(function* () {
         if (ctx.closed) return;
+        if (event.type === "extension_ui_request" && event.method === "setStatus") {
+          const previous = ctx.session.extensionStatuses ?? [];
+          const statuses = updatePiExtensionStatuses(previous, event);
+          if (statuses !== previous) {
+            ctx.session = { ...ctx.session, extensionStatuses: statuses };
+            if (!ctx.statusPublishScheduled) {
+              ctx.statusPublishScheduled = true;
+              yield* Effect.gen(function* () {
+                yield* Effect.sleep("500 millis");
+                ctx.statusPublishScheduled = false;
+                if (!ctx.closed)
+                  yield* emit(ctx, {
+                    type: "session.configured",
+                    payload: { config: { extensionStatuses: ctx.session.extensionStatuses ?? [] } },
+                  });
+              }).pipe(Effect.forkIn(ctx.scope));
+            }
+          }
+          return;
+        }
         const delivery = ctx.prompts.observe(event, ctx.turns.activeTurnId !== undefined);
         if (delivery.consumed) return;
         for (const record of delivery.send) {
@@ -739,6 +792,32 @@ export const makePiAdapter = (settings: PiSettings, options: PiAdapterOptions) =
           if (ctx.closed) return;
         }
         if (ctx.turns.activeTurnId) {
+          if (event.type === "auto_retry_start") {
+            ctx.retryTurnId = ctx.turns.activeTurnId;
+            const message =
+              (typeof event.errorMessage === "string" && event.errorMessage.trim()) ||
+              "Pi provider request failed.";
+            yield* emit(ctx, {
+              type: "session.state.changed",
+              providerRetry: {
+                status: "running",
+                message,
+                delayMs: providerRetryDelayMs(event.delayMs),
+              },
+              payload: { state: "running", reason: "auto_retry" },
+            });
+          } else if (
+            ctx.retryTurnId === ctx.turns.activeTurnId &&
+            (event.type === "message_update" ||
+              (event.type === "auto_retry_end" && event.success === true))
+          ) {
+            delete ctx.retryTurnId;
+            yield* emit(ctx, {
+              type: "session.state.changed",
+              providerRetry: { status: "settled" },
+              payload: { state: "running", reason: "auto_retry:recovered" },
+            });
+          }
           if (!ctx.usage.observe(event))
             return yield* stop(ctx, "Pi usage output exceeded its message limit.", true);
           const projected = ctx.output.observe(event);
@@ -877,6 +956,19 @@ export const makePiAdapter = (settings: PiSettings, options: PiAdapterOptions) =
           ctx.ready = wasReady;
         }
         if (selected) ctx.session = { ...ctx.session, model: selected };
+        const serviceTier = getModelSelectionStringOptionValue(input.modelSelection, "serviceTier");
+        if (serviceTier?.includes("\n") || serviceTier?.includes("\r"))
+          return yield* requestError("model", "Invalid Pi service tier.");
+        const nextTier = input.modelSelection
+          ? (serviceTier ?? "default")
+          : (ctx.appliedServiceTier ?? "default");
+        if (nextTier !== (ctx.appliedServiceTier ?? "default")) {
+          yield* ctx.rpc.request({
+            type: "prompt",
+            message: "/f5-service-tier" + (nextTier !== "default" ? " " + nextTier : ""),
+          });
+          ctx.appliedServiceTier = nextTier;
+        }
       });
     const startSession: ProviderAdapterShape<ProviderAdapterError>["startSession"] = (input) =>
       owned(
@@ -904,6 +996,8 @@ export const makePiAdapter = (settings: PiSettings, options: PiAdapterOptions) =
                   "startSession",
                   parsed.ok ? "A Pi workspace is required." : parsed.message,
                 );
+              if (input.workflowExecutionProfile)
+                yield* assertPiReadOnlyWorkspace(cwd, "startSession");
               const resume =
                 input.resumeCursor === undefined
                   ? undefined
@@ -922,19 +1016,71 @@ export const makePiAdapter = (settings: PiSettings, options: PiAdapterOptions) =
                   if (!piVersionSupportsF5(version))
                     return yield* requestError("startSession", "Pi 0.80.5 or newer is required.");
                   const mcpSession = options.createMcpSession
-                    ? yield* options.createMcpSession(input.threadId)
+                    ? yield* options.createMcpSession(
+                        input.threadId,
+                        input.workflowExecutionProfile ? "read-only" : "full",
+                      )
                     : undefined;
+                  // Project MCP servers reach Pi through F5's hub; read-only workflow
+                  // turns never get them.
+                  const projectMcpServers = input.workflowExecutionProfile
+                    ? undefined
+                    : input.providerOptions?.mcpServers;
+                  const wantsHub =
+                    projectMcpServers !== undefined && Object.keys(projectMcpServers).length > 0;
+                  const hubAttachment =
+                    options.mcpHub && extensionPath !== undefined && wantsHub
+                      ? options.mcpHub.attach({
+                          threadId: input.threadId,
+                          ...(input.projectId ? { projectId: input.projectId } : {}),
+                          provider: "pi",
+                          accountKey: options.instanceId,
+                          servers: projectMcpServers,
+                          environment: options.environment,
+                          cwd,
+                          // The F5 bridge owns the `mcp__f5__` tool namespace.
+                          reservedNames: new Set(["f5"]),
+                        })
+                      : undefined;
+                  if (hubAttachment) {
+                    yield* Effect.addFinalizer(() => Effect.promise(() => hubAttachment.dispose()));
+                  }
+                  // Servers Pi did not get, reported once the session is configured.
+                  const hubOmissions: ReadonlyArray<McpHubOmission> = hubAttachment
+                    ? hubAttachment.omitted
+                    : wantsHub
+                      ? Object.keys(projectMcpServers).map((serverName) => ({
+                          serverName,
+                          reason:
+                            extensionPath === undefined
+                              ? "was skipped because the F5 Pi extension is unavailable"
+                              : "was skipped because F5's MCP hub is unavailable in this runtime",
+                        }))
+                      : [];
                   const launch = buildPiRpcLaunch({
                     launchArgs: parsed.args,
                     environment: options.environment,
                     extensionPath,
                     mcpSession,
+                    ...(hubAttachment
+                      ? {
+                          userMcpServers: hubAttachment.endpoints.map((endpoint) => ({
+                            name: endpoint.serverName,
+                            url: endpoint.url,
+                            token: endpoint.token,
+                            timeoutMs: endpoint.toolTimeoutMs,
+                            startupTimeoutMs: endpoint.startupTimeoutMs,
+                          })),
+                        }
+                      : {}),
                     runtimeMode: input.runtimeMode,
                     readOnly:
                       input.interactionMode === "plan" ||
                       input.workflowExecutionProfile !== undefined,
                   });
                   const rpc = yield* makePiRpcConnection({
+                    processPriority,
+                    owner: { kind: "agent", threadId: input.threadId, label: "Pi" },
                     command: settings.binaryPath || "pi",
                     args: launch.args,
                     cwd,
@@ -961,6 +1107,7 @@ export const makePiAdapter = (settings: PiSettings, options: PiAdapterOptions) =
                     readOnly:
                       input.interactionMode === "plan" ||
                       input.workflowExecutionProfile !== undefined,
+                    workflowStage: input.workflowExecutionProfile !== undefined,
                     activeCommandId: undefined,
                     lastCommandId: undefined,
                     continuationEligible: false,
@@ -1049,11 +1196,15 @@ export const makePiAdapter = (settings: PiSettings, options: PiAdapterOptions) =
                     payload: {
                       config: {
                         models: catalog.models,
+                        extensionStatuses: ctx.session.extensionStatuses ?? [],
                         slashCommands: catalog.slashCommands,
                         skills: catalog.skills,
                       },
                     },
                   });
+                  const mcpOmissions = describeMcpHubOmissions("Pi", hubOmissions);
+                  if (mcpOmissions)
+                    yield* emit(ctx, { type: "config.warning", payload: mcpOmissions });
                   if (options.onCatalog) yield* options.onCatalog(catalog);
                   return ctx.session;
                 }),
@@ -1107,6 +1258,14 @@ export const makePiAdapter = (settings: PiSettings, options: PiAdapterOptions) =
                   "sendTurn",
                   "Restart the Pi session before changing its read-only policy.",
                 );
+              // Extensions the workspace gained since the stage started would load on a restart.
+              // Plan-mode chats are read-only too, but only workflow stages refuse extensions, as
+              // at start; a stage's turn counts even when it omits the profile.
+              if (
+                (ctx.workflowStage || input.workflowExecutionProfile !== undefined) &&
+                ctx.session.cwd
+              )
+                yield* assertPiReadOnlyWorkspace(ctx.session.cwd, "sendTurn");
               yield* applySelection(ctx, input);
               const attachments = input.resolvedAttachments ?? [];
               const images: { type: "image"; data: string; mimeType: string }[] = [];
@@ -1246,7 +1405,7 @@ export const makePiAdapter = (settings: PiSettings, options: PiAdapterOptions) =
       );
     const adapter: ProviderAdapterShape<ProviderAdapterError> = {
       provider: "pi",
-      capabilities: { sessionModelSwitch: "in-session" },
+      capabilities: { sessionModelSwitch: "in-session", enforcesReadOnlyWorkflow: true },
       // Mirrors sendTurn: compaction and leading `/name` commands run as commands.
       classifyTurnInput: (_threadId, text) =>
         parsePiCompactCommand(text) !== null || leadingSlashCommandName(text) !== undefined
@@ -1254,19 +1413,57 @@ export const makePiAdapter = (settings: PiSettings, options: PiAdapterOptions) =
           : "prompt",
       startSession,
       sendTurn,
-      interruptTurn: (threadId) =>
+      interruptTurn: (threadId, expectedTurnId) =>
         wrap(
           "interruptTurn",
           Effect.gen(function* () {
             const ctx = yield* requireSession(threadId);
             if (ctx.wake)
               return yield* stop(ctx, "Pi native continuation interrupted by the user.");
-            if (ctx.turns.activeTurnId && ctx.prompts.compacting) {
+            if (expectedTurnId && ctx.turns.activeTurnId !== expectedTurnId) return;
+            const turnId = ctx.turns.activeTurnId;
+            if (!turnId) return;
+            const stopCompaction = Effect.suspend(() => {
               ctx.prompts.clear();
-              return yield* stop(ctx, "Pi compaction interrupted by the user.");
-            }
-            const abort = ctx.turns.interrupt();
-            if (abort) yield* ctx.rpc.send(abort);
+              return stop(ctx, "Pi compaction interrupted by the user.");
+            });
+            if (ctx.prompts.compacting) return yield* stopCompaction;
+
+            // Older Pi versions can replay queued prompts after abort. Versions without
+            // clear_queue still get the same abort after the rejection or timeout.
+            const result = yield* ctx.rpc
+              .request({ type: "clear_queue" }, 2_000)
+              .pipe(Effect.orElseSucceed(() => undefined));
+            const count = ["steering", "followUp"].reduce((count, key) => {
+              const messages = piRecordField(result, key);
+              return (
+                count +
+                (Array.isArray(messages)
+                  ? messages.filter((message) => typeof message === "string").length
+                  : 0)
+              );
+            }, 0);
+            yield* ctx.eventGate.withPermit(
+              Effect.gen(function* () {
+                if (ctx.closed) return;
+                if (count > 0) {
+                  yield* emit(ctx, {
+                    type: "runtime.warning",
+                    turnId: TurnId.make(turnId),
+                    payload: {
+                      category: "provider",
+                      detail: { noticeTitle: "Pi queue cleared" },
+                      message: `Stop cleared ${count} queued ${count === 1 ? "message" : "messages"} Pi had not read.`,
+                    },
+                  });
+                }
+                // The turn can settle while Pi answers clear_queue.
+                if (ctx.turns.activeTurnId !== turnId) return;
+                if (ctx.prompts.compacting) return yield* stopCompaction;
+                const abort = ctx.turns.interrupt();
+                if (abort) yield* ctx.rpc.send(abort);
+              }),
+            );
           }),
         ),
       respondToRequest: (threadId, requestId, decision) => respond(threadId, requestId, decision),

@@ -37,6 +37,7 @@ import {
 } from "./homeItems";
 import type { HomePreviewKeys } from "./HomeInlineActions";
 import type { HomePreviewActions, HomePreviewHandle } from "./HomePreviewPane";
+import { HomeQueuedTurns } from "./HomeQueuedTurns";
 import type { HomeProjectSelection } from "./HomeProjectPickerPlaceholder";
 import { HomeQueueList } from "./HomeQueueList";
 import { HomeQuickStart } from "./HomeQuickStart";
@@ -462,6 +463,7 @@ export function HomeMissionControl() {
         inputRef={composerRef}
       />
       <HomeStatusStrip prsNeedingYou={prsNeedingYou} />
+      <HomeQueuedTurns threads={threads} openThread={openThread} />
 
       {hasItems ? (
         <div className="flex min-h-0 flex-1 gap-3">

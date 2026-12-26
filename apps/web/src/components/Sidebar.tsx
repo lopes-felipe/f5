@@ -1,4 +1,11 @@
-import { FolderPlusIcon, KeyboardIcon, PlusIcon, SettingsIcon } from "lucide-react";
+import {
+  ActivityIcon,
+  FolderPlusIcon,
+  KeyboardIcon,
+  type LucideIcon,
+  PlusIcon,
+  SettingsIcon,
+} from "lucide-react";
 import { useShortcutsDialogStore } from "../shortcutsDialogStore";
 import { attachSidebarTree, SIDEBAR_TREE_PROPS } from "../lib/sidebarTree";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -25,8 +32,12 @@ import {
   type ResolvedKeybindingsConfig,
 } from "@t3tools/contracts";
 import { useQueries, useQuery } from "@tanstack/react-query";
+import { projectRepositoriesQueryOptions } from "./RepositoryPicker";
 import { useLocation, useNavigate, useParams, useRouter } from "@tanstack/react-router";
+import { type PreloadablePath, usePreloadRouteOnIntent } from "../hooks/usePreloadRouteOnIntent";
 import { type AppSettings, useAppSettingsSelector } from "../appSettings";
+import { projectChoices } from "../lib/projectChoices";
+import { updateProjectVisibility } from "./ProjectPinButton";
 import { selectProjectDraftThread, useComposerDraftStore } from "../composerDraftStore";
 import { useStartupReady } from "../lib/startupReady";
 import { cn, newCommandId } from "../lib/utils";
@@ -34,10 +45,12 @@ import { getMostRecentProject, getMostRecentThreadForProject } from "../lib/thre
 import { isTerminalFocused } from "../lib/terminalFocus";
 import { useStore } from "../store";
 import { resolveShortcutCommand, shortcutLabelForCommand } from "../keybindings";
-import { gitStatusQueryOptions } from "../lib/gitReactQuery";
+import { gitStatusQueryOptions, useObservedChatGitStatus } from "../lib/gitReactQuery";
+import { environmentAllows } from "../environmentCapabilities";
 import { resolveThreadPullRequests, threadBranchPullRequest } from "../lib/threadPullRequests";
 import {
   linkedPullRequestLookupCwd,
+  linkedRepositoryCwd,
   useLinkedPullRequestStates,
 } from "../hooks/useLinkedPullRequestStates";
 import { serverConfigQueryOptions } from "../lib/serverReactQuery";
@@ -85,6 +98,7 @@ import { setWorkflowArchived } from "../archiveActions";
 import {
   findShelfBucketForThread,
   polledSidebarGitStatusCwds,
+  sharedFolderWorkflowThreadIds,
   sidebarPullRequestLinkTargets,
   reconcileFrozenOrder,
   type SidebarShelfBucket,
@@ -119,6 +133,7 @@ import {
 } from "./sidebar/sidebarLists";
 import { useDesktopUpdate } from "./sidebar/useDesktopUpdate";
 import { SidebarPeekProvider, SidebarPeekScrollDismissArea } from "./sidebar/SidebarPeekCard";
+import { SidebarFolderDrop } from "./sidebar/SidebarFolderDrop";
 import { SidebarRecentView } from "./sidebar/SidebarRecentView";
 import { bucketRecentSidebarItems, collectRecentSidebarItems } from "./sidebar/sidebarRecent";
 import { useLocalStorage } from "../hooks/useLocalStorage";
@@ -195,6 +210,7 @@ export default function Sidebar() {
   const navigate = useNavigate();
   // Read at click time: an object selector here re-rendered the sidebar on every router update.
   const router = useRouter();
+  const preloadSettingsOnIntent = usePreloadRouteOnIntent("/settings");
   const pathname = useLocation({ select: (loc) => loc.pathname });
   const appSettings = useAppSettingsSelector(selectSidebarSettings);
   const threadPreviewLimit = appSettings.sidebarThreadPreviewCount;
@@ -242,7 +258,10 @@ export default function Sidebar() {
   );
   const clearSelection = useThreadSelectionStore((s) => s.clearSelection);
   const multipleThreadsSelected = useThreadSelectionStore((s) => s.selectedThreadIds.size >= 2);
-  const listedProjects = useMemo(() => withoutScratchProjects(projects), [projects]);
+  const listedProjects = useMemo(
+    () => projectChoices(withoutScratchProjects(projects)),
+    [projects],
+  );
   const firstProjectId = listedProjects[0]?.id ?? null;
   const mostRecentProjectId = useMemo(
     () =>
@@ -284,15 +303,31 @@ export default function Sidebar() {
     () => new Map(projects.map((project) => [project.id, project] as const)),
     [projects],
   );
+  const sharedFolderThreadIds = useMemo(
+    () =>
+      sharedFolderWorkflowThreadIds({
+        planningWorkflows,
+        codeReviewWorkflows,
+        investigationWorkflows,
+      }),
+    [codeReviewWorkflows, investigationWorkflows, planningWorkflows],
+  );
   const threadGitTargets = useMemo(
     () =>
-      threads.map((thread) => ({
-        threadId: thread.id,
-        branch: thread.branch,
-        archived: thread.archivedAt !== null,
-        cwd: threadWorkspaceCwd(thread, projectById.get(thread.projectId)) ?? null,
-      })),
-    [projectById, threads],
+      threads
+        .filter((thread) => !thread.environmentId || thread.environmentId === "local")
+        .map((thread) => ({
+          threadId: thread.id,
+          // A workflow thread in the shared project folder has no branch PR of its own: its
+          // recorded branch is the folder's checkout. Only its linked PRs (the reviewed PR) count.
+          branch:
+            thread.worktreePath === null && sharedFolderThreadIds.has(thread.id)
+              ? null
+              : thread.branch,
+          archived: thread.archivedAt !== null,
+          cwd: threadWorkspaceCwd(thread, projectById.get(thread.projectId)) ?? null,
+        })),
+    [projectById, sharedFolderThreadIds, threads],
   );
   const threadGitStatusCwds = useMemo(
     () => [
@@ -305,9 +340,11 @@ export default function Sidebar() {
     ],
     [threadGitTargets],
   );
+  const activeChatGit = useObservedChatGitStatus(routeThreadId);
+  const activeChatCwd = activeChatGit?.cwd ?? null;
   const polledGitStatusCwds = useMemo(
-    () => polledSidebarGitStatusCwds(threadGitTargets, routeThreadId),
-    [routeThreadId, threadGitTargets],
+    () => polledSidebarGitStatusCwds(threadGitTargets, routeThreadId, activeChatCwd),
+    [activeChatCwd, routeThreadId, threadGitTargets],
   );
   const threadGitStatusQueries = useQueries({
     queries: threadGitStatusCwds.map((cwd) => ({
@@ -316,13 +353,14 @@ export default function Sidebar() {
         autoRefresh: appSettings.gitStatusAutoRefreshIntervalSeconds > 0,
         staleTimeMs: 30_000,
         refetchIntervalMs: appSettings.gitStatusAutoRefreshIntervalSeconds * 1000,
-        // Rows only show the branch's PR, so they never fetch from the remote.
         includeRemote: false,
         // Focus and reconnect respect the 30 s stale time instead of refetching every row.
         refetchOnFocus: true,
         refetchOnReconnect: true,
         priority: "background",
       }),
+      // The active chat owns this query. Its exact key can differ from the local poll.
+      ...(activeChatGit?.cwd === cwd ? { queryKey: activeChatGit.queryKey } : {}),
       enabled: polledGitStatusCwds.has(cwd),
     })),
   });
@@ -337,7 +375,10 @@ export default function Sidebar() {
       const status = query?.data;
       if (status) {
         statusByCwd.set(cwd, status);
-      } else if (query?.status === "pending" && polledGitStatusCwds.has(cwd)) {
+      } else if (
+        query?.status === "pending" &&
+        (polledGitStatusCwds.has(cwd) || cwd === activeChatCwd)
+      ) {
         pendingCwds.add(cwd);
       }
     }
@@ -352,7 +393,13 @@ export default function Sidebar() {
       }
     }
     return { prByThreadId: map, prPendingThreadIds: pending };
-  }, [polledGitStatusCwds, threadGitStatusCwds, threadGitStatusQueries, threadGitTargets]);
+  }, [
+    activeChatCwd,
+    polledGitStatusCwds,
+    threadGitStatusCwds,
+    threadGitStatusQueries,
+    threadGitTargets,
+  ]);
   const threadPullRequestLookupCwds = useMemo(
     () =>
       new Map(
@@ -363,6 +410,42 @@ export default function Sidebar() {
       ),
     [projectById, threads],
   );
+  const projectsWithExternalLinks = useMemo(
+    () => [
+      ...new Set(
+        threads.flatMap((thread) =>
+          thread.pullRequests?.some((link) => link.repositoryPath?.startsWith(".f5-repositories/"))
+            ? [thread.projectId]
+            : [],
+        ),
+      ),
+    ],
+    [threads],
+  );
+  const externalRepositoryQueries = useQueries({
+    queries: projectsWithExternalLinks.map((projectId) =>
+      projectRepositoriesQueryOptions(projectId),
+    ),
+  });
+  const externalCwdsByProject = useMemo(
+    () =>
+      new Map(
+        projectsWithExternalLinks.map(
+          (projectId, index) =>
+            [
+              projectId,
+              Object.fromEntries(
+                (externalRepositoryQueries[index]?.data ?? []).flatMap((repository) =>
+                  repository.externalSource
+                    ? [[repository.relativePath, repository.externalSource]]
+                    : [],
+                ),
+              ),
+            ] as const,
+        ),
+      ),
+    [externalRepositoryQueries, projectsWithExternalLinks],
+  );
   const linkedPullRequestTargets = useMemo(
     () =>
       sidebarPullRequestLinkTargets(
@@ -370,11 +453,12 @@ export default function Sidebar() {
           id: thread.id,
           archived: thread.archivedAt !== null,
           lookupCwd: threadPullRequestLookupCwds.get(thread.id) ?? null,
+          externalCwds: externalCwdsByProject.get(thread.projectId),
           pullRequests: thread.pullRequests,
         })),
         routeThreadId,
       ),
-    [routeThreadId, threadPullRequestLookupCwds, threads],
+    [externalCwdsByProject, routeThreadId, threadPullRequestLookupCwds, threads],
   );
   const linkedPullRequestState = useLinkedPullRequestStates(linkedPullRequestTargets);
   // The branch PR and the thread's links, merged once per change instead of once per row render.
@@ -389,19 +473,53 @@ export default function Sidebar() {
               resolveThreadPullRequests({
                 branchPr: prByThreadId.get(thread.id) ?? null,
                 links: thread.pullRequests,
-                linkState: (url) => linkedPullRequestState(lookupCwd, url),
+                linkState: (url, path) =>
+                  linkedPullRequestState(
+                    linkedRepositoryCwd(
+                      lookupCwd,
+                      path,
+                      externalCwdsByProject.get(thread.projectId),
+                    ),
+                    url,
+                  ),
               }),
             ),
           ] as const;
         }),
       ),
-    [linkedPullRequestState, prByThreadId, threadPullRequestLookupCwds, threads],
+    [
+      externalCwdsByProject,
+      linkedPullRequestState,
+      prByThreadId,
+      threadPullRequestLookupCwds,
+      threads,
+    ],
+  );
+  // Threads with a linked PR whose state is still loading: like a branch PR's git status,
+  // "no PR" isn't known for them yet.
+  const linkPendingThreadIds = useMemo(
+    () =>
+      new Set(
+        threads.flatMap((thread) => {
+          const lookupCwd = threadPullRequestLookupCwds.get(thread.id) ?? null;
+          const externalCwds = externalCwdsByProject.get(thread.projectId);
+          return thread.pullRequests?.some((link) =>
+            linkedPullRequestState.isPending(
+              linkedRepositoryCwd(lookupCwd, link.repositoryPath, externalCwds),
+              link.url,
+            ),
+          )
+            ? [thread.id]
+            : [];
+        }),
+      ),
+    [externalCwdsByProject, linkedPullRequestState, threadPullRequestLookupCwds, threads],
   );
   const indicatorsForThread: SidebarIndicatorsForThread = (thread) => ({
     threadStatus: pillForStatus(threadStatusById.get(thread.id) ?? "none"),
     isUnread: unreadThreadIds.has(thread.id),
     prStatus: prStatusByThreadId.get(thread.id) ?? null,
-    prPending: prPendingThreadIds.has(thread.id),
+    prPending: prPendingThreadIds.has(thread.id) || linkPendingThreadIds.has(thread.id),
   });
   const projectSidebarListsById = useMemo(
     () =>
@@ -735,27 +853,46 @@ export default function Sidebar() {
     },
   );
 
+  const toggleProjectPin = useStableCallback((project: Project) => {
+    void updateProjectVisibility(project.id, { pinned: !project.pinned }).catch((error) => {
+      toastManager.add({
+        type: "error",
+        title: "Could not update project pin",
+        description: String(error),
+      });
+    });
+  });
+
   const handleProjectContextMenu = useStableCallback(
     async (projectId: ProjectId, position: { x: number; y: number }) => {
       const api = readNativeApi();
       if (!api) return;
       // The home for threads without a project has no path, worktrees or identity to change.
-      const scratch = isScratchProject(projects.find((entry) => entry.id === projectId));
+      const menuProject = projects.find((entry) => entry.id === projectId);
+      const scratch = isScratchProject(menuProject);
+      const local = environmentAllows(menuProject?.environmentId, "localPath");
       const clicked = await api.contextMenu.show(
         scratch
           ? [{ id: "settle-idle", label: "Settle idle threads" }]
-          : [
-              { id: "worktrees", label: "Worktrees…" },
-              { id: "settle-idle", label: "Settle idle threads" },
-              { id: "settings", label: "Project settings…" },
-              { id: "change-path", label: "Change project path..." },
-              { id: "rename", label: "Rename project" },
-              { id: "delete", label: "Remove project", destructive: true },
-            ],
+          : (
+              [
+                { id: "toggle-pin", label: menuProject?.pinned ? "Unpin project" : "Pin project" },
+                { id: "worktrees", label: "Worktrees…" },
+                { id: "settle-idle", label: "Settle idle threads" },
+                { id: "settings", label: "Project settings…" },
+                { id: "change-path", label: "Change project path..." },
+                { id: "rename", label: "Rename project" },
+                { id: "delete", label: "Remove project", destructive: true },
+              ] as const
+            ).filter((item) => local || ["toggle-pin", "rename", "delete"].includes(item.id)),
         position,
       );
       const project = projects.find((entry) => entry.id === projectId);
       if (!project) return;
+      if (clicked === "toggle-pin") {
+        toggleProjectPin(project);
+        return;
+      }
       if (clicked === "settle-idle") {
         try {
           const result = await api.threadSettlement.settleProjectIdle({ projectId });
@@ -946,8 +1083,21 @@ export default function Sidebar() {
         firstProjectId,
       });
 
+      if (command === "project.togglePin") {
+        const project = projects.find((entry) => entry.id === projectId);
+        if (!project || isScratchProject(project)) return;
+        event.preventDefault();
+        toggleProjectPin(project);
+        return;
+      }
+
       if (command === "workflow.new") {
-        if (!projectId || isScratchProject(projects.find((entry) => entry.id === projectId)))
+        const project = projects.find((entry) => entry.id === projectId);
+        if (
+          !projectId ||
+          isScratchProject(project) ||
+          !environmentAllows(project?.environmentId, "workflows")
+        )
           return;
         event.preventDefault();
         event.stopPropagation();
@@ -1260,126 +1410,128 @@ export default function Sidebar() {
           onViewChange={setSidebarView}
         />
 
-        <SidebarPeekScrollDismissArea className="contents">
-          <SidebarContent className="gap-0">
-            <SidebarArm64Warning update={desktopUpdate} />
-            {sidebarSearchQuery.trim().length > 0 ? (
-              <SidebarThreadSearchResults
-                query={sidebarSearchQuery}
-                projects={projects}
-                threads={threads}
-                {...(routeThreadId ? { activeThreadId: routeThreadId } : {})}
-                onResultOpened={handleSidebarSearchResultOpened}
-              />
-            ) : null}
-            <div className={cn("px-2", sidebarSearchQuery.trim().length > 0 && "hidden")}>
-              <SidebarAttentionSection
-                threads={attentionThreads}
-                projectsById={projectsById}
-                routeThreadId={routeThreadId}
-                indicatorsForThread={indicatorsForThread}
-                actions={threadActions}
-              />
-            </div>
-            <SidebarGroup
-              className={cn("px-2 pt-0 pb-2", sidebarSearchQuery.trim().length > 0 && "hidden")}
-            >
-              {sidebarView === "projects" ? (
-                <div
-                  className="flex h-5 items-center justify-between gap-2 pr-1.5 pl-2"
-                  data-testid="sidebar-projects-label"
-                >
-                  <span className="text-[10.5px] font-medium tracking-wide text-muted-foreground uppercase">
-                    Projects
-                  </span>
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <button
-                          type="button"
-                          aria-label="Add project"
-                          aria-pressed={addProject.showPathEntry}
-                          className="inline-flex size-5 items-center justify-center rounded-md text-muted-foreground transition-colors duration-(--duration-fast) hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                          onClick={addProject.handleStartAddProject}
-                        />
-                      }
-                    >
-                      <FolderPlusIcon className="size-3.5" />
-                    </TooltipTrigger>
-                    <TooltipPopup side="right">Add project</TooltipPopup>
-                  </Tooltip>
-                </div>
-              ) : null}
-
-              {addProject.showPathEntry && <SidebarAddProjectForm controller={addProject} />}
-
-              {sidebarView === "recent" ? (
-                <SidebarRecentView
+        <SidebarFolderDrop>
+          <SidebarPeekScrollDismissArea className="contents">
+            <SidebarContent className="gap-0">
+              <SidebarArm64Warning update={desktopUpdate} />
+              {sidebarSearchQuery.trim().length > 0 ? (
+                <SidebarThreadSearchResults
+                  query={sidebarSearchQuery}
                   projects={projects}
-                  listsByProjectId={projectSidebarListsById}
-                  statusById={threadStatusById}
-                  now={nowHour}
-                  liveActivityHours={liveActivityHours}
-                  frozenItemKeys={sidebarHoverFreezeSnapshot?.recentItemKeys}
-                  threadPreviewLimit={threadPreviewLimit}
-                  draftThreadsByThreadId={draftThreadsByThreadId}
-                  persistedThreadIds={persistedThreadIds}
-                  routeThreadId={routeThreadId}
-                  pathname={pathname}
-                  expandWorkflowThreadsByDefault={appSettings.expandWorkflowThreadsByDefault}
-                  workflowExpandedById={workflowExpandedById}
-                  indicatorsForThread={indicatorsForThread}
-                  threadActions={threadActions}
-                  projectActions={projectActions}
+                  threads={threads}
+                  {...(routeThreadId ? { activeThreadId: routeThreadId } : {})}
+                  onResultOpened={handleSidebarSearchResultOpened}
                 />
-              ) : (
-                <DndContext
-                  sensors={projectDnDSensors}
-                  collisionDetection={projectCollisionDetection}
-                  modifiers={[restrictToVerticalAxis, restrictToFirstScrollableAncestor]}
-                  onDragStart={handleProjectDragStart}
-                  onDragEnd={handleProjectDragEnd}
-                  onDragCancel={handleProjectDragCancel}
-                >
-                  <SidebarMenu
-                    {...SIDEBAR_TREE_PROPS}
-                    aria-label="Threads and projects"
-                    ref={attachSidebarTree}
-                    className="gap-4"
-                  >
-                    {projects.filter(isScratchProject).map(renderProjectItem)}
-                    <SortableContext
-                      items={listedProjects.map((project) => project.id)}
-                      strategy={verticalListSortingStrategy}
-                    >
-                      {listedProjects.map(renderProjectItem)}
-                    </SortableContext>
-                  </SidebarMenu>
-                </DndContext>
-              )}
-
-              {!startupReady && projects.length === 0 && !addProject.showPathEntry ? (
-                <StartupSidebarSkeleton />
-              ) : startupReady && projects.length === 0 && !addProject.showPathEntry ? (
-                <div className="mx-1 mt-2 flex flex-col items-center gap-2 rounded-xl border border-dashed border-border px-3 py-5 text-center">
-                  <p className="text-ui text-muted-foreground">No projects yet</p>
-                  <Button size="sm" variant="outline" onClick={addProject.handleStartAddProject}>
-                    <PlusIcon className="size-4" />
-                    Add a project
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="link"
-                    data-testid="sidebar-start-without-project"
-                    onClick={() => void startScratchThread()}
-                  >
-                    or start without a project
-                  </Button>
-                </div>
               ) : null}
-            </SidebarGroup>
-          </SidebarContent>
-        </SidebarPeekScrollDismissArea>
+              <div className={cn("px-2", sidebarSearchQuery.trim().length > 0 && "hidden")}>
+                <SidebarAttentionSection
+                  threads={attentionThreads}
+                  projectsById={projectsById}
+                  routeThreadId={routeThreadId}
+                  indicatorsForThread={indicatorsForThread}
+                  actions={threadActions}
+                />
+              </div>
+              <SidebarGroup
+                className={cn("px-2 pt-0 pb-2", sidebarSearchQuery.trim().length > 0 && "hidden")}
+              >
+                {sidebarView === "projects" ? (
+                  <div
+                    className="flex h-5 items-center justify-between gap-2 pr-1.5 pl-2"
+                    data-testid="sidebar-projects-label"
+                  >
+                    <span className="text-[10.5px] font-medium tracking-wide text-muted-foreground uppercase">
+                      Projects
+                    </span>
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <button
+                            type="button"
+                            aria-label="Add project"
+                            aria-pressed={addProject.showPathEntry}
+                            className="inline-flex size-5 items-center justify-center rounded-md text-muted-foreground transition-colors duration-(--duration-fast) hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                            onClick={addProject.handleStartAddProject}
+                          />
+                        }
+                      >
+                        <FolderPlusIcon className="size-3.5" />
+                      </TooltipTrigger>
+                      <TooltipPopup side="right">Add project</TooltipPopup>
+                    </Tooltip>
+                  </div>
+                ) : null}
+
+                {addProject.showPathEntry && <SidebarAddProjectForm controller={addProject} />}
+
+                {sidebarView === "recent" ? (
+                  <SidebarRecentView
+                    projects={projects}
+                    listsByProjectId={projectSidebarListsById}
+                    statusById={threadStatusById}
+                    now={nowHour}
+                    liveActivityHours={liveActivityHours}
+                    frozenItemKeys={sidebarHoverFreezeSnapshot?.recentItemKeys}
+                    threadPreviewLimit={threadPreviewLimit}
+                    draftThreadsByThreadId={draftThreadsByThreadId}
+                    persistedThreadIds={persistedThreadIds}
+                    routeThreadId={routeThreadId}
+                    pathname={pathname}
+                    expandWorkflowThreadsByDefault={appSettings.expandWorkflowThreadsByDefault}
+                    workflowExpandedById={workflowExpandedById}
+                    indicatorsForThread={indicatorsForThread}
+                    threadActions={threadActions}
+                    projectActions={projectActions}
+                  />
+                ) : (
+                  <DndContext
+                    sensors={projectDnDSensors}
+                    collisionDetection={projectCollisionDetection}
+                    modifiers={[restrictToVerticalAxis, restrictToFirstScrollableAncestor]}
+                    onDragStart={handleProjectDragStart}
+                    onDragEnd={handleProjectDragEnd}
+                    onDragCancel={handleProjectDragCancel}
+                  >
+                    <SidebarMenu
+                      {...SIDEBAR_TREE_PROPS}
+                      aria-label="Threads and projects"
+                      ref={attachSidebarTree}
+                      className="gap-4"
+                    >
+                      {projects.filter(isScratchProject).map(renderProjectItem)}
+                      <SortableContext
+                        items={listedProjects.map((project) => project.id)}
+                        strategy={verticalListSortingStrategy}
+                      >
+                        {listedProjects.map(renderProjectItem)}
+                      </SortableContext>
+                    </SidebarMenu>
+                  </DndContext>
+                )}
+
+                {!startupReady && projects.length === 0 && !addProject.showPathEntry ? (
+                  <StartupSidebarSkeleton />
+                ) : startupReady && projects.length === 0 && !addProject.showPathEntry ? (
+                  <div className="mx-1 mt-2 flex flex-col items-center gap-2 rounded-xl border border-dashed border-border px-3 py-5 text-center">
+                    <p className="text-ui text-muted-foreground">No projects yet</p>
+                    <Button size="sm" variant="outline" onClick={addProject.handleStartAddProject}>
+                      <PlusIcon className="size-4" />
+                      Add a project
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="link"
+                      data-testid="sidebar-start-without-project"
+                      onClick={() => void startScratchThread()}
+                    >
+                      or start without a project
+                    </Button>
+                  </div>
+                ) : null}
+              </SidebarGroup>
+            </SidebarContent>
+          </SidebarPeekScrollDismissArea>
+        </SidebarFolderDrop>
 
         <SidebarSeparator />
         <AlertDialog
@@ -1449,6 +1601,7 @@ export default function Sidebar() {
                     ) : null}
                   </TooltipPopup>
                 </Tooltip>
+                <SidebarFooterPageButton path="/system" label="System status" icon={ActivityIcon} />
                 <div className="shrink-0">
                   <Tooltip>
                     <TooltipTrigger
@@ -1457,6 +1610,7 @@ export default function Sidebar() {
                           variant="ghost"
                           size="icon-sm"
                           aria-label="Settings"
+                          {...preloadSettingsOnIntent}
                           onClick={() =>
                             void navigate({
                               to: "/settings",
@@ -1476,6 +1630,37 @@ export default function Sidebar() {
           </SidebarFooter>
         </div>
       </SidebarPeekProvider>
+    </div>
+  );
+}
+
+/** A footer icon button for a page that left Settings (System status). */
+function SidebarFooterPageButton(props: {
+  readonly path: Extract<PreloadablePath, "/system">;
+  readonly label: string;
+  readonly icon: LucideIcon;
+}) {
+  const navigate = useNavigate();
+  const preloadOnIntent = usePreloadRouteOnIntent(props.path);
+  const Icon = props.icon;
+  return (
+    <div className="shrink-0">
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={props.label}
+              {...preloadOnIntent}
+              onClick={() => void navigate({ to: props.path })}
+            />
+          }
+        >
+          <Icon aria-hidden="true" className="size-4" />
+        </TooltipTrigger>
+        <TooltipPopup side="top">{props.label}</TooltipPopup>
+      </Tooltip>
     </div>
   );
 }

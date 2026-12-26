@@ -33,20 +33,23 @@ export function ThreadNoticeStack(props: { notices: ReadonlyArray<ThreadNotice> 
   const [expanded, setExpanded] = useState(false);
   if (props.notices.length === 0) return null;
   const hiddenCount = Math.max(0, props.notices.length - THREAD_NOTICE_STACK_VISIBLE_COUNT);
-  const visible = expanded
-    ? props.notices
-    : props.notices.slice(0, THREAD_NOTICE_STACK_VISIBLE_COUNT);
+  const renderNotice = (notice: ThreadNotice) => (
+    <div
+      key={notice.id}
+      className="[&>[data-slot=alert]]:rounded-none [&>[data-slot=alert]]:border-0"
+    >
+      {notice.content}
+    </div>
+  );
 
   return (
     <div data-slot="thread-notice-stack" className="divide-y divide-border">
-      {visible.map((notice) => (
-        <div
-          key={notice.id}
-          className="[&>[data-slot=alert]]:rounded-none [&>[data-slot=alert]]:border-0"
-        >
-          {notice.content}
+      {props.notices.slice(0, THREAD_NOTICE_STACK_VISIBLE_COUNT).map(renderNotice)}
+      {expanded && hiddenCount > 0 ? (
+        <div data-slot="thread-notice-expansion" className="divide-y divide-border">
+          {props.notices.slice(THREAD_NOTICE_STACK_VISIBLE_COUNT).map(renderNotice)}
         </div>
-      ))}
+      ) : null}
       {hiddenCount > 0 ? (
         <button
           type="button"

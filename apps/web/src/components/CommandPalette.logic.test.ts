@@ -32,6 +32,14 @@ describe("buildNewThreadInProjectItems", () => {
   const last = project("last");
   const scratch = project("scratch", "scratch");
 
+  it("keeps favorites before the current project and omits archived projects", () => {
+    const { items } = build(
+      [first, { ...last, pinned: true }, current, { ...scratch, archived: true }],
+      current.id,
+    );
+    expect(items.map((item) => item.title)).toEqual(["last", "current", "No project", "first"]);
+  });
+
   function build(projects: Project[], currentProjectId: Project["id"] | null) {
     const runProject = vi.fn(async (_project: Project) => undefined);
     const runScratch = vi.fn(async () => undefined);
@@ -125,39 +133,30 @@ function makeThread(overrides: Partial<Thread> = {}): Thread {
 }
 
 describe("buildThreadActionItems", () => {
-  it("orders threads by most recent activity and formats timestamps", () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-03-25T12:00:00.000Z"));
+  it("orders threads by most recent activity and keeps their raw activity times", () => {
+    const items = buildThreadActionItems({
+      threads: [
+        makeThread({
+          id: ThreadId.makeUnsafe("thread-older"),
+          title: "Older thread",
+          lastInteractionAt: "2026-03-24T12:00:00.000Z",
+        }),
+        makeThread({
+          id: ThreadId.makeUnsafe("thread-newer"),
+          title: "Newer thread",
+          createdAt: "2026-03-20T00:00:00.000Z",
+          lastInteractionAt: "2026-03-20T00:00:00.000Z",
+        }),
+      ],
+      projectTitleById: new Map([[PROJECT_ID, "Project"]]),
+      icon: null,
+      runThread: async (_thread) => undefined,
+    });
 
-    try {
-      const items = buildThreadActionItems({
-        threads: [
-          makeThread({
-            id: ThreadId.makeUnsafe("thread-older"),
-            title: "Older thread",
-            lastInteractionAt: "2026-03-24T12:00:00.000Z",
-          }),
-          makeThread({
-            id: ThreadId.makeUnsafe("thread-newer"),
-            title: "Newer thread",
-            createdAt: "2026-03-20T00:00:00.000Z",
-            lastInteractionAt: "2026-03-20T00:00:00.000Z",
-          }),
-        ],
-        projectTitleById: new Map([[PROJECT_ID, "Project"]]),
-        icon: null,
-        runThread: async (_thread) => undefined,
-      });
-
-      expect(items.map((item) => item.value)).toEqual([
-        "thread:thread-older",
-        "thread:thread-newer",
-      ]);
-      expect(items[0]?.timestamp).toBe("1d ago");
-      expect(items[1]?.timestamp).toBe("5d ago");
-    } finally {
-      vi.useRealTimers();
-    }
+    expect(items.map((item) => item.value)).toEqual(["thread:thread-older", "thread:thread-newer"]);
+    // Raw ISO times: the row renders the live "1d ago" label.
+    expect(items[0]?.timestampAt).toBe("2026-03-24T12:00:00.000Z");
+    expect(items[1]?.timestampAt).toBe("2026-03-20T00:00:00.000Z");
   });
 
   it("ranks thread title matches ahead of contextual project-name matches", () => {
@@ -313,6 +312,21 @@ describe("buildNestedSearchItems", () => {
   it("matches only the combined title and shows at most three", () => {
     expect(search("/path/", false).map(([label]) => label)).toEqual(["Actions"]);
     expect(search("choose theme:", false)[0]?.[1]).toHaveLength(3);
+  });
+
+  it("keeps an excluded submenu's options out of the root search", () => {
+    const beside = {
+      ...newThreadIn,
+      value: "action:open-thread-beside",
+      title: "Open thread beside...",
+      groups: [{ value: "threads", label: "Threads", items: [action("beside:a", "Roadmap")] }],
+    };
+    expect(buildNestedSearchItems([beside], "roadmap").map((item) => item.title)).toEqual([
+      "Open thread beside Roadmap",
+    ]);
+    expect(
+      buildNestedSearchItems([{ ...beside, excludeFromNestedSearch: true }], "roadmap"),
+    ).toEqual([]);
   });
 
   it("falls back to the full search from a submenu with no match", () => {

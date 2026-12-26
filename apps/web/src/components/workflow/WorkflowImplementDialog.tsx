@@ -1,4 +1,4 @@
-import { ProviderDriverKind } from "@t3tools/contracts";
+import { defaultInstanceIdForDriver, ProviderDriverKind } from "@t3tools/contracts";
 import { getWorkflowModelCapabilities } from "../../providerModels";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type {
@@ -10,23 +10,31 @@ import type {
 } from "@t3tools/contracts";
 import { RUNTIME_MODE_VALUES } from "@t3tools/contracts";
 import { normalizeModelSlug } from "@t3tools/shared/model";
-import { runtimeModeCapabilities } from "@t3tools/shared/runtimeMode";
+import {
+  runtimeModeCapabilities,
+  supportedRuntimeModeAtOrBelow,
+} from "@t3tools/shared/runtimeMode";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDownIcon } from "lucide-react";
 
 import { useAppSettings } from "../../appSettings";
 import { gitBranchesQueryOptions } from "../../lib/gitReactQuery";
 import { useProjectThreadEnvModeResolver } from "../../lib/projectConfigReactQuery";
-import { serverConfigQueryOptions } from "../../lib/serverReactQuery";
+import {
+  serverConfigQueryOptions,
+  selectServerProvidersAndSettings,
+} from "../../lib/serverReactQuery";
 import { getModelPreferences, recordModelSelection } from "../../modelPreferencesStore";
 import { readNativeApi } from "../../nativeApi";
 import { useStore } from "../../store";
 import { resolveProviderOptionsForDispatch } from "../../providerOptionsForDispatch";
 import {
-  getCustomModelOptionsByProvider,
+  getComposerModelOptionsByInstance,
   getProviderDispatchModelsByProvider,
   resolveComposerPickerModel,
 } from "../ChatView.logic";
+import { useSettings } from "../../hooks/useSettings";
+import { selectModelCatalogSettings } from "../chat/composer/useComposerDispatchSettings";
 import { Button } from "../ui/button";
 import {
   Combobox,
@@ -46,7 +54,11 @@ import {
   DialogPopup,
   DialogTitle,
 } from "../ui/dialog";
-import { normalizeWorkflowSlotModelOptions, getSingleProviderModelOptions } from "./workflowSlots";
+import {
+  normalizeWorkflowSlotModelOptions,
+  getSingleProviderModelOptions,
+  workflowModelOptionsByProvider,
+} from "./workflowSlots";
 import { SlotRow } from "./SlotRow";
 import { WorkflowOptionCheckbox, WorkflowOptionField, WorkflowOptions } from "./WorkflowOptions";
 import { RUNTIME_MODE_PRESENTATION } from "../chat/runtimeModePresentation";
@@ -162,7 +174,10 @@ export function WorkflowImplementDialog(props: {
   onOpenChange: (open: boolean) => void;
 }) {
   const { settings } = useAppSettings();
-  const serverConfigQuery = useQuery(serverConfigQueryOptions());
+  const serverConfigQuery = useQuery({
+    ...serverConfigQueryOptions(),
+    select: selectServerProvidersAndSettings,
+  });
   const resolveProjectThreadEnvMode = useProjectThreadEnvModeResolver();
   const initialDefaults = resolveImplementationDefaults(props.workflow);
   const [provider, setProvider] = useState<ProviderKind>(initialDefaults.provider);
@@ -176,14 +191,30 @@ export function WorkflowImplementDialog(props: {
   const [baseBranch, setBaseBranch] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const modelOptionsByProvider = useMemo(
+  const catalogSettings = useSettings(selectModelCatalogSettings);
+  // The composer's picker options, so the implementation slot lists exactly what threads list.
+  const modelOptionsByInstance = useMemo(
     () =>
-      getCustomModelOptionsByProvider(
+      getComposerModelOptionsByInstance(
         settings,
+        catalogSettings,
         serverConfigQuery.data?.providers,
         serverConfigQuery.data?.settings,
       ),
-    [settings, serverConfigQuery.data?.providers, serverConfigQuery.data?.settings],
+    [
+      catalogSettings,
+      settings,
+      serverConfigQuery.data?.providers,
+      serverConfigQuery.data?.settings,
+    ],
+  );
+  const modelOptionsByProvider = useMemo(
+    () =>
+      workflowModelOptionsByProvider(
+        modelOptionsByInstance,
+        serverConfigQuery.data?.providers ?? [],
+      ),
+    [modelOptionsByInstance, serverConfigQuery.data?.providers],
   );
   const dispatchModelsByProvider = useMemo(
     () =>
@@ -203,11 +234,23 @@ export function WorkflowImplementDialog(props: {
   );
   const projectCwd = project?.cwd ?? null;
 
+  // The workflow runs on the provider's default instance, so its snapshot decides per-instance
+  // modes such as native Antigravity Auto.
+  const availableRuntimeModes = serverConfigQuery.data?.providers?.find(
+    (entry) => entry.instanceId === defaultInstanceIdForDriver(ProviderDriverKind.make(provider)),
+  )?.availableRuntimeModes;
+  const capabilities = useMemo(
+    () => runtimeModeCapabilities(provider, availableRuntimeModes),
+    [provider, availableRuntimeModes],
+  );
+  // Narrow an unsupported mode automatically, but never widen it: when only wider modes exist,
+  // the user picks one and Start stays disabled until then.
   useEffect(() => {
-    if (!runtimeModeCapabilities(provider).has(runtimeMode)) {
-      setRuntimeMode("full-access");
-    }
-  }, [provider, runtimeMode]);
+    if (capabilities.has(runtimeMode)) return;
+    const narrower = supportedRuntimeModeAtOrBelow(capabilities, runtimeMode);
+    if (narrower) setRuntimeMode(narrower);
+  }, [capabilities, runtimeMode]);
+  const runtimeModeUnsupported = !capabilities.has(runtimeMode);
 
   useEffect(() => {
     if (props.open && !wasOpenRef.current) {
@@ -253,7 +296,8 @@ export function WorkflowImplementDialog(props: {
   }, [model, provider, selection, serverConfigQuery.data]);
 
   const needsBaseBranch = envMode === "worktree" && !baseBranch;
-  const submitDisabled = submitting || needsBaseBranch || serverConfigQuery.data === undefined;
+  const submitDisabled =
+    submitting || needsBaseBranch || runtimeModeUnsupported || serverConfigQuery.data === undefined;
 
   const onSubmit = async () => {
     const api = readNativeApi();
@@ -321,7 +365,7 @@ export function WorkflowImplementDialog(props: {
             provider={provider}
             model={selection}
             modelOptions={modelOptions}
-            modelOptionsByProvider={modelOptionsByProvider}
+            modelOptionsByInstance={modelOptionsByInstance}
             onProviderModelChange={(nextProvider, nextModel) => {
               setProvider(nextProvider);
               setModel(nextModel);
@@ -399,7 +443,11 @@ export function WorkflowImplementDialog(props: {
           >
             <WorkflowOptionField
               label="Access mode"
-              hint={RUNTIME_MODE_PRESENTATION[runtimeMode].description}
+              hint={
+                runtimeModeUnsupported
+                  ? "This provider does not offer this access mode. Choose one to continue."
+                  : RUNTIME_MODE_PRESENTATION[runtimeMode].description
+              }
             >
               <select
                 id="workflow-runtime-mode"
@@ -408,11 +456,7 @@ export function WorkflowImplementDialog(props: {
                 onChange={(event) => setRuntimeMode(event.currentTarget.value as RuntimeMode)}
               >
                 {RUNTIME_MODE_VALUES.map((mode) => (
-                  <option
-                    key={mode}
-                    value={mode}
-                    disabled={!runtimeModeCapabilities(provider).has(mode)}
-                  >
+                  <option key={mode} value={mode} disabled={!capabilities.has(mode)}>
                     {RUNTIME_MODE_PRESENTATION[mode].label}
                   </option>
                 ))}
@@ -422,7 +466,7 @@ export function WorkflowImplementDialog(props: {
               checked={codeReviewEnabled}
               onCheckedChange={setCodeReviewEnabled}
               label="Code review after implementation"
-              description="After implementation completes, both planning models review the code before feedback is applied."
+              description="After implementation completes, every planning model reviews the code before feedback is applied."
             />
           </WorkflowOptions>
           {error ? <p className="text-ui text-destructive-foreground">{error}</p> : null}

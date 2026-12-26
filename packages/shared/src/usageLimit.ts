@@ -37,6 +37,21 @@ export function usageLimitFailureKey(
   return null;
 }
 
+/** Identity of one expired-login failure; resending is idempotent per key. */
+export function authFailureKey(
+  failure:
+    | {
+        readonly providerInstanceId: string;
+        readonly turnId: string | null;
+        readonly occurredAt: string;
+      }
+    | null
+    | undefined,
+): string | null {
+  if (!failure) return null;
+  return `instance:${failure.providerInstanceId}:turn:${failure.turnId ?? "none"}:at:${failure.occurredAt}`;
+}
+
 export function codexRateLimitWindowLabel(
   window: Pick<CodexAccountRateLimitWindow, "windowDurationMins">,
   fallback: string,
@@ -129,7 +144,7 @@ export function quotaWindowsFromSection(section: AccountUsageSection): Array<Quo
         label: window.label,
         usedPercent: window.usedPercent,
         resetsAt: window.resetsAt,
-        durationMinutes: null,
+        durationMinutes: window.durationMinutes ?? null,
       }));
     case "claude-usage":
       if (!section.snapshot.data.limitsAvailable) return [];

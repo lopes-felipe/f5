@@ -437,20 +437,45 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
       }).pipe(Effect.provide(makeKeybindingsLayer())),
   );
 
+  it.effect("keeps an individual unassignment across startup default cleanup", () =>
+    Effect.gen(function* () {
+      const { keybindingsConfigPath } = yield* ServerConfig;
+      const unassigned = { key: "f6", command: "workspace.focusNext", when: "false" } as const;
+      yield* writeKeybindingsConfig(keybindingsConfigPath, [unassigned]);
+      const keybindings = yield* Keybindings;
+      yield* keybindings.syncDefaultKeybindingsOnStartup;
+      assert.deepEqual(yield* readKeybindingsConfig(keybindingsConfigPath), [unassigned]);
+      const state = yield* keybindings.loadConfigState;
+      const bindings = state.keybindings.filter(({ command }) => command === "workspace.focusNext");
+      assert.strictEqual(bindings.length, 2);
+      assert.deepEqual(bindings.find(({ shortcut }) => !shortcut.modKey)?.whenAst, {
+        type: "identifier",
+        name: "false",
+      });
+      assert.isUndefined(bindings.find(({ shortcut }) => shortcut.modKey)?.whenAst);
+    }).pipe(Effect.provide(makeKeybindingsLayer())),
+  );
+
   it.effect("does not persist defaults when a custom shortcut conflicts with a default", () =>
     Effect.gen(function* () {
       const { keybindingsConfigPath } = yield* ServerConfig;
-      yield* writeKeybindingsConfig(keybindingsConfigPath, [
-        { key: "mod+j", command: "script.custom-action.run" },
-      ]);
+      const custom = [
+        { key: "mod+shift+b", command: "script.custom-action.run" },
+        { key: "mod+shift+b", command: "script.custom-composer.run", when: "composerFocus" },
+      ] as const;
+      yield* writeKeybindingsConfig(keybindingsConfigPath, custom);
 
-      yield* Effect.gen(function* () {
-        const keybindings = yield* Keybindings;
-        yield* keybindings.syncDefaultKeybindingsOnStartup;
-      });
+      const keybindings = yield* Keybindings;
+      yield* keybindings.syncDefaultKeybindingsOnStartup;
 
-      const persisted = yield* readKeybindingsConfig(keybindingsConfigPath);
-      assert.deepEqual(persisted, [{ key: "mod+j", command: "script.custom-action.run" }]);
+      assert.deepEqual(yield* readKeybindingsConfig(keybindingsConfigPath), custom);
+      const state = yield* keybindings.loadConfigState;
+      assert.deepEqual(
+        state.keybindings
+          .filter(({ shortcut }) => shortcut.key === "b" && shortcut.modKey && shortcut.shiftKey)
+          .map(({ command }) => command),
+        ["agents.toggle", "script.custom-action.run", "script.custom-composer.run"],
+      );
     }).pipe(Effect.provide(makeKeybindingsLayer())),
   );
 
@@ -575,7 +600,7 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
     }).pipe(Effect.provide(makeKeybindingsLayer())),
   );
 
-  it.effect("returns pre-write issues for every keybinding mutation RPC operation", () =>
+  it.effect("preserves unreadable rules and reports their current positions after edits", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const { keybindingsConfigPath } = yield* ServerConfig;
@@ -584,6 +609,7 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
         JSON.stringify([
           { key: "mod+r", command: "script.run-tests.run" },
           { key: "mod+shift+d+o", command: "terminal.new" },
+          { key: "mod+k", command: "future.command", extra: { keep: true } },
         ]),
       );
 
@@ -600,19 +626,26 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
         const removed = yield* keybindings.removeKeybindingRule({
           target: { key: "mod+shift+t", command: "terminal.toggle" },
         });
+        const upserted = yield* keybindings.upsertKeybindingRule({
+          key: "mod+shift+r",
+          command: "script.run-tests.run",
+        });
+        assert.deepEqual(JSON.parse(yield* fs.readFileString(keybindingsConfigPath)), [
+          { key: "mod+shift+d+o", command: "terminal.new" },
+          { key: "mod+k", command: "future.command", extra: { keep: true } },
+          { key: "mod+shift+r", command: "script.run-tests.run" },
+        ]);
         const reset = yield* keybindings.resetKeybindingRules;
-        return [added, updated, removed, reset] as const;
+        return [added, updated, removed, upserted, reset] as const;
       });
 
-      for (const state of states) {
-        assert.deepEqual(state.issues, [
-          {
-            kind: "keybindings.invalid-entry",
-            index: 1,
-            message: state.issues[0]?.message ?? "",
-          },
-        ]);
-      }
+      assert.deepEqual(
+        states.map(({ issues }) =>
+          issues.map((issue) => issue.kind === "keybindings.invalid-entry" && issue.index),
+        ),
+        [[1, 2], [1, 2], [1, 2], [0, 1], []],
+      );
+      assert.deepEqual(JSON.parse(yield* fs.readFileString(keybindingsConfigPath)), []);
     }).pipe(Effect.provide(makeKeybindingsLayer())),
   );
 
@@ -724,12 +757,12 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
         Effect.provide(Layer.fresh(KeybindingsLive)),
         Effect.provideService(FileSystem.FileSystem, {
           ...fs,
-          writeFileString: (path) =>
+          open: (path) =>
             Effect.fail(
               PlatformError.systemError({
                 _tag: "PermissionDenied",
                 module: "FileSystem",
-                method: "writeFileString",
+                method: "open",
                 pathOrDescriptor: path,
                 description: "Test directory is not writable",
               }),

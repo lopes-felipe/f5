@@ -83,16 +83,26 @@ try {
   });
   await log.close();
   const owned = child;
+  const readToken = () =>
+    fs
+      .readFile(path.join(env.F5_STATE_DIR, "web-auth-token"), "utf8")
+      .catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+        return undefined;
+      });
   await waitForCliBootstrap(
     `http://127.0.0.1:${port}`,
     () => owned.exitCode !== null || owned.signalCode !== null,
     () => fs.readFile(path.join(directory, "server.log"), "utf8"),
+    undefined,
+    readToken,
   );
   const web = await fetch(`http://127.0.0.1:${port}/`);
   if (!web.ok || !(await web.text()).includes("<html"))
     throw new Error("Standalone web assets are unavailable.");
   // Exercises the owned child with no Node/Bun or provider CLIs on PATH.
   const backup = await fetch(`http://127.0.0.1:${port}/api/storage/backup`, {
+    headers: { Authorization: "Bearer " + (await readToken()) },
     signal: AbortSignal.timeout(30_000),
   });
   if (!backup.ok || backup.headers.get("content-type") !== "application/x-f5-backup")

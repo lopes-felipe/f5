@@ -1,4 +1,9 @@
-import type { SDKMessage, PermissionMode, McpServerStatus } from "@anthropic-ai/claude-agent-sdk";
+import type {
+  SDKMessage,
+  PermissionMode,
+  McpServerStatus,
+  RewindFilesResult,
+} from "@anthropic-ai/claude-agent-sdk";
 
 /** SDK query fake shared by adapter and process-crash tests. */
 export class FakeClaudeQuery implements AsyncIterable<SDKMessage> {
@@ -25,7 +30,7 @@ export class FakeClaudeQuery implements AsyncIterable<SDKMessage> {
     return { output: "isolated shell output", total_bytes: 30, truncated: true };
   };
   public readonly rewindFilesCalls: Array<{ uuid: string; dryRun: boolean }> = [];
-  public rewindFilesResult = {
+  public rewindFilesResult: RewindFilesResult = {
     canRewind: true,
     filesChanged: ["sample.txt"],
     insertions: 1,
@@ -135,9 +140,11 @@ export class FakeClaudeQuery implements AsyncIterable<SDKMessage> {
   };
 
   public setPermissionModeWait: Promise<void> | undefined;
-  readonly setPermissionMode = async (mode: PermissionMode): Promise<void> => {
+  public permissionModeResponse: { mode?: PermissionMode } | undefined;
+  readonly setPermissionMode = async (mode: PermissionMode) => {
     this.setPermissionModeCalls.push(mode);
     await this.setPermissionModeWait;
+    return this.permissionModeResponse;
   };
 
   public applyFlagSettingsWait: Promise<void> | undefined;

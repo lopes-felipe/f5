@@ -1,6 +1,7 @@
 import type { OrchestrationThread, ProviderKind, WorkflowModelSlot } from "@t3tools/contracts";
 import {
   estimateModelContextWindowTokens,
+  normalizeModelSlug,
   roughTokenEstimateFromCharacters,
 } from "@t3tools/shared/model";
 
@@ -9,28 +10,84 @@ import { OrchestrationCommandInvariantError } from "./Errors.ts";
 
 export const WORKFLOW_AUTHORITATIVE_ARTIFACT_TOKEN_SHARE = 0.5;
 export const WORKFLOW_RENDERED_MESSAGE_CHAR_LIMIT = 116_000;
+/** At most this many review turns of one run are in flight at once. */
+export const WORKFLOW_MAX_ACTIVE_REVIEW_TURNS = 4;
+/** Smallest per-plan length a run with more than two authors may be created with. */
+export const WORKFLOW_MIN_PLAN_CHAR_BUDGET = 12_000;
+/** Smallest share of a fan-in prompt (consolidation, synthesis) one artifact may get. */
+export const WORKFLOW_FAN_IN_MIN_ARTIFACT_CHARS = 4_000;
+/** Largest share any one fan-in artifact gets, matching `truncateWorkflowPromptArtifact`. */
+export const WORKFLOW_FAN_IN_MAX_ARTIFACT_CHARS = 60_000;
 
-export function workflowPromptFitError(input: {
-  readonly prompt: string;
+export type WorkflowFitThread = Partial<
+  Pick<
+    OrchestrationThread,
+    "estimatedContextTokens" | "model" | "modelSelection" | "modelContextWindowTokens"
+  >
+> & {
+  readonly session?:
+    | (Pick<NonNullable<OrchestrationThread["session"]>, "providerName"> &
+        Partial<
+          Pick<
+            NonNullable<OrchestrationThread["session"]>,
+            "modelContextWindowTokens" | "providerInstanceId"
+          >
+        >)
+    | null;
+};
+
+interface WorkflowArtifactFitInput {
   readonly artifacts: ReadonlyArray<string>;
   readonly targetSlot: WorkflowModelSlot;
-  readonly thread?: Pick<OrchestrationThread, "estimatedContextTokens"> | null;
+  readonly thread?: WorkflowFitThread | null;
+  readonly contextUsageTokens?: number;
+  readonly contextWindowTokens?: number;
+  readonly promptFramingTokens?: number;
+}
+
+type WorkflowPromptFitInput = WorkflowArtifactFitInput & {
+  readonly prompt: string;
   readonly artifactLabel: string;
   readonly enforceArtifactBudget: boolean;
-}): OrchestrationCommandInvariantError | null {
+};
+
+export function workflowPromptFit(
+  input: WorkflowPromptFitInput,
+):
+  | { readonly kind: "fits" }
+  | { readonly kind: "rendered-ceiling" | "artifact-budget"; readonly detail: string } {
   if (input.prompt.length > WORKFLOW_RENDERED_MESSAGE_CHAR_LIMIT) {
-    return new OrchestrationCommandInvariantError({
-      commandType: "workflow.turn.start",
+    return {
+      kind: "rendered-ceiling",
       detail: `${input.artifactLabel} rendered prompt is ${input.prompt.length} characters; maximum is ${WORKFLOW_RENDERED_MESSAGE_CHAR_LIMIT}.`,
-    });
+    };
   }
-  if (!input.enforceArtifactBudget) return null;
+  if (!input.enforceArtifactBudget && input.contextUsageTokens === undefined)
+    return { kind: "fits" };
   const fit = workflowArtifactFit(input);
-  return fit.fits
+  const availableTokens = input.enforceArtifactBudget
+    ? fit.availableTokens
+    : contextHeadroom(input);
+  return fit.estimatedTokens <= availableTokens
+    ? { kind: "fits" }
+    : {
+        kind: "artifact-budget",
+        detail: `${input.artifactLabel} requires an estimated ${fit.estimatedTokens} tokens; only ${availableTokens} ${input.enforceArtifactBudget ? "authoritative-artifact " : ""}tokens are available.`,
+      };
+}
+
+export function workflowPromptFitError(
+  input: WorkflowPromptFitInput & { readonly artifactBudgetRecovery?: string },
+): OrchestrationCommandInvariantError | null {
+  const fit = workflowPromptFit(input);
+  return fit.kind === "fits"
     ? null
     : new OrchestrationCommandInvariantError({
         commandType: "workflow.turn.start",
-        detail: `${input.artifactLabel} requires an estimated ${fit.estimatedTokens} tokens; only ${fit.availableTokens} authoritative-artifact tokens are available.`,
+        detail:
+          fit.kind === "artifact-budget" && input.artifactBudgetRecovery
+            ? `${fit.detail} ${input.artifactBudgetRecovery}`
+            : fit.detail,
       });
 }
 
@@ -140,16 +197,21 @@ function isConsumableAssistantMessage(
 }
 
 function latestTurnAssistantMessage(
-  thread: WorkflowConsumableThread | null | undefined,
+  thread: Pick<WorkflowConsumableThread, "messages"> & {
+    readonly latestTurn: Pick<
+      NonNullable<WorkflowConsumableThread["latestTurn"]>,
+      "turnId" | "assistantMessageId"
+    >;
+  },
+  requireMatchingTurn: boolean,
 ): WorkflowConsumableThread["messages"][number] | null {
-  if (!thread?.latestTurn) {
-    return null;
-  }
-
   const preferredAssistantMessageId = thread.latestTurn.assistantMessageId;
   if (preferredAssistantMessageId) {
     const preferred = thread.messages.find((message) => message.id === preferredAssistantMessageId);
-    if (isConsumableAssistantMessage(preferred)) {
+    if (
+      isConsumableAssistantMessage(preferred) &&
+      (!requireMatchingTurn || preferred.turnId === thread.latestTurn.turnId)
+    ) {
       return preferred;
     }
   }
@@ -159,7 +221,7 @@ function latestTurnAssistantMessage(
       .toReversed()
       .find(
         (message) =>
-          message.turnId === thread.latestTurn?.turnId && isConsumableAssistantMessage(message),
+          message.turnId === thread.latestTurn.turnId && isConsumableAssistantMessage(message),
       ) ?? null
   );
 }
@@ -193,22 +255,36 @@ export function latestAssistantText(thread: {
 
 export function getFinishedConsumableLatestTurn(
   thread: WorkflowConsumableThread | null | undefined,
+): ReturnType<typeof getFinishedConsumableTurn> {
+  return getFinishedConsumableTurn(thread, thread?.latestTurn, false);
+}
+
+export function getFinishedConsumableTurn(
+  thread: Omit<WorkflowConsumableThread, "latestTurn"> | null | undefined,
+  turn:
+    | (Pick<
+        NonNullable<WorkflowConsumableThread["latestTurn"]>,
+        "turnId" | "assistantMessageId"
+      > & { readonly state: string })
+    | null
+    | undefined,
+  requireMatchingTurn = true,
 ): {
   readonly turnId: NonNullable<WorkflowConsumableThread["latestTurn"]>["turnId"];
   readonly assistantMessageId: WorkflowConsumableThread["messages"][number]["id"];
   readonly assistantText: string;
 } | null {
-  if (!thread?.latestTurn || thread.latestTurn.state !== "completed") {
+  if (!thread || turn?.state !== "completed") {
     return null;
   }
-  if (
-    thread.session?.status === "running" &&
-    thread.session.activeTurnId === thread.latestTurn.turnId
-  ) {
+  if (thread.session?.status === "running" && thread.session.activeTurnId === turn.turnId) {
     return null;
   }
 
-  const assistantMessage = latestTurnAssistantMessage(thread);
+  const assistantMessage = latestTurnAssistantMessage(
+    { messages: thread.messages, latestTurn: turn },
+    requireMatchingTurn,
+  );
   if (!assistantMessage) {
     return null;
   }
@@ -219,7 +295,7 @@ export function getFinishedConsumableLatestTurn(
   }
 
   return {
-    turnId: thread.latestTurn.turnId,
+    turnId: turn.turnId,
     assistantMessageId: assistantMessage.id,
     assistantText,
   };
@@ -288,16 +364,19 @@ export function formatAssistantFeedback(
     readonly reasoningText?: string | undefined;
   },
   combinedReasoningHeading = "Reviewer reasoning",
+  preserveWhitespace = false,
 ): AssistantFeedback | null {
-  const text = message.text.trim();
-  const reasoning = (message.reasoningText ?? "").trim();
-  if (text.length === 0 && reasoning.length === 0) {
+  const trimmedText = message.text.trim();
+  const trimmedReasoning = (message.reasoningText ?? "").trim();
+  const text = preserveWhitespace ? message.text : trimmedText;
+  const reasoning = preserveWhitespace ? (message.reasoningText ?? "") : trimmedReasoning;
+  if (!trimmedText && !trimmedReasoning) {
     return null;
   }
-  if (text.length === 0) {
+  if (!trimmedText) {
     return { text: reasoning, source: "reasoning-only" };
   }
-  if (reasoning.length === 0) {
+  if (!trimmedReasoning) {
     return { text, source: "text-only" };
   }
   return {
@@ -393,6 +472,36 @@ export function reviewFeedbackForPinnedTurn(
     : feedback;
 }
 
+/**
+ * Shares a character budget among artifacts: shortest first, each gets
+ * `min(length, floor(remaining / itemsLeft))`, capped at `maxShare` (the fan-in maximum
+ * by default). Short artifacts stay whole and leave their unused share to the longer ones.
+ * Returns each artifact's allowance in input order and the smallest allowance an oversized
+ * artifact got (`null` when every artifact fits whole).
+ */
+export function allocateArtifactCharBudget(
+  lengths: ReadonlyArray<number>,
+  budget: number,
+  maxShare: number = WORKFLOW_FAN_IN_MAX_ARTIFACT_CHARS,
+): { readonly allowances: number[]; readonly smallestExcerpt: number | null } {
+  const allowances = Array.from({ length: lengths.length }, () => 0);
+  let remaining = Math.max(0, Math.floor(budget));
+  let smallestExcerpt: number | null = null;
+  const order = lengths
+    .map((length, index) => ({ length, index }))
+    .toSorted((left, right) => left.length - right.length || left.index - right.index);
+  for (const [position, entry] of order.entries()) {
+    const share = Math.min(maxShare, Math.floor(remaining / (order.length - position)));
+    const allowance = Math.min(entry.length, share);
+    allowances[entry.index] = allowance;
+    remaining -= allowance;
+    if (allowance < entry.length) {
+      smallestExcerpt = smallestExcerpt === null ? allowance : Math.min(smallestExcerpt, allowance);
+    }
+  }
+  return { allowances, smallestExcerpt };
+}
+
 export function truncateWorkflowPromptArtifact(text: string, maxChars = 60_000): string {
   if (text.length <= maxChars) {
     return text;
@@ -407,20 +516,65 @@ export function truncateWorkflowPromptArtifact(text: string, maxChars = 60_000):
   }).output;
 }
 
-export function workflowArtifactFit(input: {
-  readonly artifacts: ReadonlyArray<string>;
-  readonly targetSlot: WorkflowModelSlot;
-  readonly thread?: Pick<OrchestrationThread, "estimatedContextTokens"> | null;
-}): { fits: boolean; estimatedTokens: number; availableTokens: number } {
-  const contextWindow = estimateModelContextWindowTokens(
-    input.targetSlot.model,
-    input.targetSlot.provider,
-  );
+/**
+ * Where a workflow turn on `slot` will run in `thread`: the thread's session when
+ * it is the same model on the same provider and instance, and the context window
+ * that turn gets. A provider-reported window (session first, then the thread's
+ * last report) wins over static metadata only for that matching model. Planning
+ * revisions and Apply Reviews both size their prompts with this.
+ */
+export function workflowContextTarget<T extends WorkflowFitThread>(
+  slot: WorkflowModelSlot,
+  thread: T | null | undefined,
+): {
+  readonly session: NonNullable<T["session"]> | null;
+  readonly matchingThread: boolean;
+  readonly contextWindowTokens: number;
+} {
+  const staticWindow = estimateModelContextWindowTokens(slot.model, slot.provider);
+  if (!thread) return { session: null, matchingThread: false, contextWindowTokens: staticWindow };
+  const matchingModel =
+    normalizeModelSlug(thread.model, slot.provider) ===
+    normalizeModelSlug(slot.model, slot.provider);
+  const matchingInstance =
+    !thread.modelSelection ||
+    thread.session?.providerInstanceId == null ||
+    thread.session.providerInstanceId === thread.modelSelection.instanceId;
+  const session =
+    matchingModel && matchingInstance && thread.session?.providerName === slot.provider
+      ? (thread.session as NonNullable<T["session"]>)
+      : null;
+  const matchingThread =
+    matchingModel && (thread.session?.providerName == null || session !== null);
+  return {
+    session,
+    matchingThread,
+    contextWindowTokens:
+      (session?.modelContextWindowTokens || undefined) ??
+      (matchingThread ? thread.modelContextWindowTokens || undefined : undefined) ??
+      staticWindow,
+  };
+}
+
+function contextHeadroom(input: WorkflowArtifactFitInput): number {
+  const contextWindow =
+    input.contextWindowTokens ??
+    workflowContextTarget(input.targetSlot, input.thread).contextWindowTokens;
   const outputReserve = Math.max(8_000, Math.floor(contextWindow * 0.15));
-  const contextTokens = input.thread?.estimatedContextTokens ?? 0;
-  const availableAfterContext = Math.max(0, contextWindow - outputReserve - contextTokens);
+  const contextTokens = input.contextUsageTokens ?? input.thread?.estimatedContextTokens ?? 0;
+  return Math.max(
+    0,
+    contextWindow - outputReserve - contextTokens - (input.promptFramingTokens ?? 0),
+  );
+}
+
+export function workflowArtifactFit(input: WorkflowArtifactFitInput): {
+  fits: boolean;
+  estimatedTokens: number;
+  availableTokens: number;
+} {
   const availableTokens = Math.floor(
-    availableAfterContext * WORKFLOW_AUTHORITATIVE_ARTIFACT_TOKEN_SHARE,
+    contextHeadroom(input) * WORKFLOW_AUTHORITATIVE_ARTIFACT_TOKEN_SHARE,
   );
   const estimatedTokens = input.artifacts.reduce(
     (total, artifact) => total + roughTokenEstimateFromCharacters(artifact.length),

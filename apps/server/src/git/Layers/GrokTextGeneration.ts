@@ -4,7 +4,7 @@ import {
   type GrokSettings,
   type ModelSelection,
 } from "@t3tools/contracts";
-import { sanitizeBranchFragment, sanitizeFeatureBranchName } from "@t3tools/shared/git";
+import { sanitizeFeatureBranchName } from "@t3tools/shared/git";
 import { createModelSelection } from "@t3tools/shared/model";
 import { Effect, Option, Ref, Schema } from "effect";
 import { ChildProcessSpawner } from "effect/unstable/process";
@@ -17,6 +17,7 @@ import {
 } from "../Services/TextGeneration.ts";
 import {
   buildBranchNamePrompt,
+  toBranchNameGenerationResult,
   buildCommitMessagePrompt,
   buildPrContentPrompt,
   buildThreadTitlePrompt,
@@ -33,6 +34,7 @@ import {
   makeGrokAcpRuntime,
   resolveGrokAcpBaseModelId,
 } from "../../provider/acp/GrokAcpSupport.ts";
+import type { AcpSessionRuntimeShape } from "../../provider/acp/AcpSessionRuntime.ts";
 
 const GROK_TIMEOUT_MS = 180_000;
 const DEFAULT_GROK_MODEL_SELECTION = createModelSelection(
@@ -82,6 +84,14 @@ export const makeGrokTextGeneration = Effect.fn("makeGrokTextGeneration")(functi
     normalizeModel: (model: string) => string;
     defaultModelSelection: ModelSelection;
     useAccountDefaultModel?: boolean;
+    /**
+     * Replaces the generic model write, for runtimes with their own selection rules. It may
+     * return an effect that restores the previous selection; it runs after the prompt.
+     */
+    applyModelSelection?: (
+      runtime: AcpSessionRuntimeShape,
+      modelSelection: ModelSelection,
+    ) => Effect.Effect<Effect.Effect<void> | void, EffectAcpErrors.AcpError | Error>;
   },
 ) {
   const resolveSelection = (selection: ModelSelection | undefined, model?: string) =>
@@ -121,7 +131,13 @@ export const makeGrokTextGeneration = Effect.fn("makeGrokTextGeneration")(functi
         childProcessSpawner: commandSpawner,
         cwd,
         clientInfo: { name: "t3-code-git-text", version: "0.0.0" },
+        // Override always-approve in user config; background generation grants no tools.
+        runtimeMode: "approval-required",
       });
+
+      yield* runtime.handleRequestPermission(() =>
+        Effect.succeed({ outcome: { outcome: "cancelled" as const } }),
+      );
 
       yield* runtime.handleSessionUpdate((notification) => {
         const update = notification.update;
@@ -135,33 +151,54 @@ export const makeGrokTextGeneration = Effect.fn("makeGrokTextGeneration")(functi
         return Ref.update(outputRef, (current) => current + content.text);
       });
 
+      let restoreSelection: Effect.Effect<void> = Effect.void;
       const promptResult = yield* Effect.gen(function* () {
         const started = yield* runtime.start();
-        yield* applyGrokAcpModelSelection({
-          runtime,
-          ...(options ? { defaultModelId: options.defaultModelSelection.model } : {}),
-          // Custom runtimes (custom ACP, Antigravity) write the model config option.
-          currentModelId: currentGrokModelIdFromSessionSetup(
-            started.sessionSetupResult,
-            options ? "config-option" : "model-state",
-          ),
-          requestedModelId:
-            options?.useAccountDefaultModel && resolvedModel === options.defaultModelSelection.model
-              ? undefined
-              : resolvedModel,
-          mapError: (cause) =>
-            mapGrokAcpError(
-              operation,
-              "Failed to set Grok ACP base model for text generation.",
-              cause,
+        if (options?.applyModelSelection) {
+          restoreSelection =
+            (yield* options
+              .applyModelSelection(runtime, modelSelection)
+              .pipe(
+                Effect.mapError((cause) =>
+                  cause instanceof Error && !("_tag" in cause)
+                    ? new TextGenerationError({ operation, detail: cause.message })
+                    : mapGrokAcpError(
+                        operation,
+                        "Failed to set the model for text generation.",
+                        cause as EffectAcpErrors.AcpError,
+                      ),
+                ),
+              )) ?? Effect.void;
+        } else
+          yield* applyGrokAcpModelSelection({
+            runtime,
+            ...(options ? { defaultModelId: options.defaultModelSelection.model } : {}),
+            // Custom runtimes (custom ACP, Antigravity) write the model config option.
+            currentModelId: currentGrokModelIdFromSessionSetup(
+              started.sessionSetupResult,
+              options ? "config-option" : "model-state",
             ),
-        });
+            requestedModelId:
+              options?.useAccountDefaultModel &&
+              resolvedModel === options.defaultModelSelection.model
+                ? undefined
+                : resolvedModel,
+            mapError: (cause) =>
+              mapGrokAcpError(
+                operation,
+                "Failed to set Grok ACP base model for text generation.",
+                cause,
+              ),
+          });
 
         return yield* runtime.prompt({
           prompt: [{ type: "text", text: prompt }],
         });
       }).pipe(
         Effect.timeoutOption(GROK_TIMEOUT_MS),
+        // Put back what the selection changed, whether the prompt succeeded or not, while the
+        // runtime is still open.
+        Effect.ensuring(Effect.suspend(() => restoreSelection)),
         Effect.flatMap(
           Option.match({
             onNone: () =>
@@ -284,9 +321,7 @@ export const makeGrokTextGeneration = Effect.fn("makeGrokTextGeneration")(functi
       modelSelection: resolveSelection(input.modelSelection, input.model),
     });
 
-    return {
-      branch: sanitizeBranchFragment(generated.branch),
-    };
+    return toBranchNameGenerationResult(generated);
   });
 
   const generateThreadTitle: TextGenerationShape["generateThreadTitle"] = Effect.fn(

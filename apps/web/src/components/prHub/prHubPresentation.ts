@@ -195,7 +195,7 @@ export function isPrStalled(pr: TrackedPullRequest, hours: number, now = Date.no
   );
 }
 
-export function waitingLabel(pr: TrackedPullRequest, now = Date.now()): string | null {
+export function waitingLabel(pr: TrackedPullRequest, now: number): string | null {
   if (
     !pr.waitingSince ||
     !Number.isFinite(Date.parse(pr.waitingSince)) ||

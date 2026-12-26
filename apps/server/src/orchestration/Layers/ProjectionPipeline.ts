@@ -306,14 +306,16 @@ function resolveProjectedMessageState(
   readonly skillCall?: ProjectionThreadMessage["skillCall"] | undefined;
   readonly attachments?: ReadonlyArray<ChatAttachment> | undefined;
 } {
-  const text =
-    existingMessage && payload.streaming
+  const text = payload.replace
+    ? payload.text
+    : existingMessage && payload.streaming
       ? `${existingMessage.text}${payload.text}`
       : existingMessage && payload.text.length === 0
         ? existingMessage.text
         : payload.text;
-  const reasoningText =
-    payload.reasoningText !== undefined
+  const reasoningText = payload.replace
+    ? payload.reasoningText
+    : payload.reasoningText !== undefined
       ? existingMessage && payload.streaming
         ? `${existingMessage.reasoningText ?? ""}${payload.reasoningText}`
         : existingMessage && payload.reasoningText.length === 0
@@ -474,6 +476,8 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
     estimatedContextTokens: number | null,
   ) => {
     const payload = event.payload;
+    if (event.metadata.importedHistoryEstimatedTokens !== undefined)
+      return Effect.succeed(event.metadata.importedHistoryEstimatedTokens);
     // The message projector already verified the full identity and appended
     // this exact metadata-free delta inside the same command transaction.
     if (estimatedContextTokens !== null && appendedStreamingEvents.has(event))
@@ -548,6 +552,8 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
           yield* projectionProjectRepository.upsert({
             ...existingRow.value,
             ...(event.payload.title !== undefined ? { title: event.payload.title } : {}),
+            ...(event.payload.pinned !== undefined ? { pinned: event.payload.pinned } : {}),
+            ...(event.payload.archived !== undefined ? { archived: event.payload.archived } : {}),
             ...(event.payload.workspaceRoot !== undefined
               ? { workspaceRoot: event.payload.workspaceRoot }
               : {}),
@@ -740,6 +746,7 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
             branch: event.payload.branch,
             worktreePath: event.payload.worktreePath,
             scratchPath: event.payload.scratchPath,
+            ...(event.payload.sideChatOf ? { sideChatOf: event.payload.sideChatOf } : {}),
             latestTurnId: null,
             tasks: [],
             tasksTurnId: null,
@@ -1154,8 +1161,20 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
             ...existingRow.value,
             compaction: event.payload.compaction,
             estimatedContextTokens: event.payload.compaction.estimatedTokens,
+            ...(event.payload.compaction.freshSessionRecordId
+              ? { modelContextWindowTokens: event.payload.compaction.modelContextWindowTokens }
+              : {}),
             lastInteractionAt: event.occurredAt,
             updatedAt: event.occurredAt,
+          });
+          return;
+        }
+
+        case "thread.imported-messages-removed": {
+          yield* projectionThreadRepository.touchActivity({
+            threadId: event.payload.threadId,
+            estimatedContextTokens: event.payload.estimatedContextTokens,
+            occurredAt: event.occurredAt,
           });
           return;
         }
@@ -1300,9 +1319,21 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
             )
               return;
           }
+          const newestTerminal =
+            existingRow.value.latestTurnId === null
+              ? yield* projectionTurnRepository.getLatestTerminalByThreadId({
+                  threadId: event.payload.threadId,
+                })
+              : Option.none();
           yield* projectionThreadRepository.upsert({
             ...existingRow.value,
-            latestTurnId: event.payload.turnId,
+            latestTurnId:
+              existingRow.value.latestTurnId ??
+              (Option.isSome(newestTerminal) &&
+              (newestTerminal.value.completedAt ?? newestTerminal.value.requestedAt) >=
+                event.payload.completedAt
+                ? newestTerminal.value.turnId
+                : event.payload.turnId),
             lastInteractionAt: event.occurredAt,
             updatedAt: event.occurredAt,
           });
@@ -1391,6 +1422,17 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
   ) =>
     Effect.gen(function* () {
       switch (event.type) {
+        case "thread.imported-messages-removed": {
+          const { threadId, messageIds } = event.payload;
+          if (messageIds.length === 0) return;
+          yield* sql`
+            DELETE FROM projection_thread_messages
+            WHERE thread_id = ${threadId} AND message_id IN ${sql.in(messageIds)}
+          `.pipe(
+            Effect.mapError(toPersistenceSqlError("ProjectionPipeline.removeImportedMessages")),
+          );
+          return;
+        }
         case "thread.message-sent": {
           appendedStreamingEvents.delete(event);
           if (
@@ -1439,9 +1481,23 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
             ...(nextMessage.skillCall !== undefined ? { skillCall: nextMessage.skillCall } : {}),
             ...(nextAttachments !== undefined ? { attachments: [...nextAttachments] } : {}),
             isStreaming: event.payload.streaming,
-            createdAt: existingMessage?.createdAt ?? event.payload.createdAt,
+            createdAt:
+              event.metadata.source === "agent-history-import"
+                ? event.payload.createdAt
+                : (existingMessage?.createdAt ?? event.payload.createdAt),
             updatedAt: event.payload.updatedAt,
           });
+          if (
+            event.metadata.source === "agent-history-import" &&
+            event.payload.replace &&
+            existingMessage?.role === "user" &&
+            event.payload.role !== "user"
+          ) {
+            yield* sql`
+              DELETE FROM thread_message_authorship
+              WHERE thread_id = ${event.payload.threadId} AND message_id = ${event.payload.messageId}
+            `.pipe(Effect.mapError(toPersistenceSqlError("ProjectionPipeline.authorship:remove")));
+          }
           if (event.payload.role === "user") {
             const source =
               event.payload.authorship ??
@@ -1907,6 +1963,7 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
             lastError: event.payload.session.lastError,
             lastErrorId: event.payload.session.lastErrorId ?? null,
             usageLimit: event.payload.session.usageLimit ?? null,
+            authFailure: event.payload.session.authFailure ?? null,
             lastErrorOccurredAt: event.payload.session.lastErrorOccurredAt ?? null,
             lastErrorRetryability: event.payload.session.lastErrorRetryability ?? null,
             estimatedContextTokens:
@@ -1915,10 +1972,30 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
             modelContextWindowTokens:
               event.payload.session.modelContextWindowTokens ??
               (Option.isSome(existingRow) ? existingRow.value.modelContextWindowTokens : null),
+            autoCompactThreshold:
+              event.payload.session.autoCompactThreshold !== undefined
+                ? event.payload.session.autoCompactThreshold
+                : Option.isSome(existingRow) &&
+                    existingRow.value.providerName === event.payload.session.providerName &&
+                    existingRow.value.providerInstanceId ===
+                      event.payload.session.providerInstanceId
+                  ? (existingRow.value.autoCompactThreshold ?? null)
+                  : null,
             tokenUsageSource:
               event.payload.session.tokenUsageSource ??
               (Option.isSome(existingRow) ? existingRow.value.tokenUsageSource : null),
             // Omitted keeps the current snapshot, null clears it, older never wins.
+            extensionStatuses:
+              event.payload.session.status === "stopped"
+                ? []
+                : (event.payload.session.extensionStatuses ??
+                  (Option.isSome(existingRow) &&
+                  existingRow.value.providerName === event.payload.session.providerName &&
+                  existingRow.value.providerInstanceId ===
+                    (event.payload.session.providerInstanceId ?? null)
+                    ? existingRow.value.extensionStatuses
+                    : undefined) ??
+                  []),
             capabilities:
               mergeSessionCapabilities(
                 Option.isSome(existingRow) ? existingRow.value.capabilities : undefined,
@@ -1974,6 +2051,14 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
           }
           yield* projectionThreadSessionRepository.upsert({
             ...existingRow.value,
+            ...(event.payload.compaction.freshSessionRecordId
+              ? {
+                  status: "stopped" as const,
+                  activeTurnId: null,
+                  capabilities: null,
+                  modelContextWindowTokens: event.payload.compaction.modelContextWindowTokens,
+                }
+              : {}),
             estimatedContextTokens: event.payload.compaction.estimatedTokens,
             tokenUsageSource: "estimated",
             updatedAt: event.occurredAt,
@@ -2331,10 +2416,14 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
               state:
                 existingTurn.value.state === "running" || existingTurn.value.state === "interrupted"
                   ? existingTurn.value.state
-                  : nextState,
+                  : event.payload.status === "missing"
+                    ? existingTurn.value.state
+                    : nextState,
               checkpointTurnCount: event.payload.checkpointTurnCount,
               checkpointRef: event.payload.checkpointRef,
               checkpointStatus: event.payload.status,
+              checkpointOverlappedAt:
+                event.payload.checkpointOverlappedAt ?? existingTurn.value.checkpointOverlappedAt,
               checkpointFiles: event.payload.files,
               startedAt: existingTurn.value.startedAt ?? event.payload.completedAt,
               requestedAt: existingTurn.value.requestedAt ?? event.payload.completedAt,
@@ -2358,6 +2447,7 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
             checkpointTurnCount: event.payload.checkpointTurnCount,
             checkpointRef: event.payload.checkpointRef,
             checkpointStatus: event.payload.status,
+            checkpointOverlappedAt: event.payload.checkpointOverlappedAt,
             checkpointFiles: event.payload.files,
           });
           return;
@@ -2554,9 +2644,10 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
         link.repository,
         link.number,
       ]);
-      yield* sql`INSERT INTO projection_thread_pull_requests(link_id, thread_id, provider, host, repository, number, title, url, updated_at)
-      VALUES (${linkId}, ${threadId}, ${link.provider}, ${link.host}, ${link.repository}, ${link.number}, ${link.title}, ${link.url}, ${event.occurredAt})
-      ON CONFLICT(link_id) DO UPDATE SET title = excluded.title, url = excluded.url, updated_at = excluded.updated_at`.pipe(
+      yield* sql`INSERT INTO projection_thread_pull_requests(link_id, thread_id, provider, host, repository, number, title, url, updated_at, repository_path)
+      VALUES (${linkId}, ${threadId}, ${link.provider}, ${link.host}, ${link.repository}, ${link.number}, ${link.title}, ${link.url}, ${event.occurredAt}, ${link.repositoryPath ?? null})
+      ON CONFLICT(link_id) DO UPDATE SET title = excluded.title, url = excluded.url, updated_at = excluded.updated_at,
+        repository_path = COALESCE(excluded.repository_path, projection_thread_pull_requests.repository_path)`.pipe(
         Effect.mapError(toPersistenceSqlError("ProjectionPipeline.threadPullRequests:upsert")),
       );
     });
@@ -2679,6 +2770,7 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
     {
       name: ORCHESTRATION_PROJECTOR_NAMES.threadMessages,
       eventTypes: [
+        "thread.imported-messages-removed",
         "thread.message-sent",
         "thread.message-reasoning-tokens-added",
         "thread.reverted",
@@ -2768,6 +2860,7 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
         "thread.created",
         "thread.deleted",
         "thread.file-change-recorded",
+        "thread.imported-messages-removed",
         "thread.interaction-mode-set",
         "thread.legacy-pins-imported",
         "thread.message-sent",

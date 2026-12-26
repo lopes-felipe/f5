@@ -16,6 +16,22 @@ import {
 } from "./commandSummary";
 
 describe("commandSummary", () => {
+  it("gives commandless cards status labels while preserving specific tool titles", () => {
+    expect(
+      resolveCommandExecutionSummaryText({ command: "", title: "Ran command", status: "running" }),
+    ).toBe("Running command");
+    expect(
+      resolveCommandExecutionSummaryText({ command: "", title: "Ran command", status: "failed" }),
+    ).toBe("Failed command");
+    expect(
+      resolveCommandExecutionSummaryText({
+        command: "",
+        title: "Monitor build",
+        status: "running",
+      }),
+    ).toBe("Monitor build");
+  });
+
   it.each([
     String.raw`"C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe" -Command 'Get-Content AGENTS.md'`,
     String.raw`"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'Get-Content AGENTS.md'`,
@@ -71,10 +87,19 @@ describe("commandSummary", () => {
     'pwsh -Command "unterminated',
     '"C:\\Program Files\\pwsh.exe -Command echo hello',
     "my-pwsh.exe -Command 'echo hello'",
-    "cmd.exe /d /s /c dir",
     "bun run typecheck",
   ])("preserves unsupported or malformed invocations: %s", (command) => {
     expect(displayCommandExecutionCommand(command)).toBe(command);
+  });
+
+  it.each([
+    ['cmd.exe /c "npm test"', "npm test"],
+    ["cmd.exe /d /s /c dir", "dir"],
+    ['"C:\\Windows\\System32\\cmd.exe" /C "echo hello"', "echo hello"],
+    ["cmd.exe /c npm test", "cmd.exe /c npm test"],
+    ["cmd.exe /c dir && echo other", "cmd.exe /c dir && echo other"],
+  ])("displays Windows command wrappers without losing arguments: %s", (command, expected) => {
+    expect(displayCommandExecutionCommand(command)).toBe(expected);
   });
 
   it("normalizes resolved provider command and detail payloads", () => {

@@ -4,6 +4,10 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 
 import type { ProjectWatchedPathChange } from "@t3tools/contracts";
+import { Duration, Effect, Metric } from "effect";
+
+const reconcileChecks = Metric.counter("f5_workspace_watch_reconcile_checks_total");
+const reconcileDuration = Metric.timer("f5_workspace_watch_reconcile_duration");
 
 /**
  * Ref-counted watches on workspace files and directories that clients have
@@ -111,14 +115,16 @@ async function resolvesInsideWorkspace(root: string, absolutePath: string): Prom
 
 async function statSignature(absolutePath: string, kind: WorkspaceWatchKind) {
   try {
-    const stat = await fsp.stat(absolutePath);
+    // BigInt stats: NTFS file IDs carry a sequence number in their high bits, so as a double they
+    // lose their low bits and a file replaced by a save can report the old file's ino.
+    const stat = await fsp.stat(absolutePath, { bigint: true });
     if (kind === "directory" ? !stat.isDirectory() : !stat.isFile()) return null;
-    if (kind === "file") return `${stat.ino}:${stat.mtimeMs}:${stat.size}`;
+    if (kind === "file") return `${stat.ino}:${stat.mtimeNs}:${stat.size}`;
     // Entry names as well as mtime: a directory's mtime can miss a rename where
     // timestamps are coarse or lazily updated (NTFS ticks, FAT, network shares).
     const names = (await fsp.readdir(absolutePath)).toSorted();
     const listing = createHash("sha1").update(names.join("\0")).digest("base64url");
-    return `${stat.ino}:${stat.mtimeMs}:${listing}`;
+    return `${stat.ino}:${stat.mtimeNs}:${listing}`;
   } catch {
     return null;
   }
@@ -465,6 +471,7 @@ export class WorkspaceWatchRegistry<S> {
   private startReconciliation(): void {
     if (this.reconciliationTimer) return;
     this.reconciliationTimer = setInterval(() => {
+      const timings: Promise<number>[] = [];
       for (const entry of this.entries.values()) {
         // Failed watches already poll. Do not accumulate observations behind
         // slow I/O or a pending native event's debounce.
@@ -477,9 +484,29 @@ export class WorkspaceWatchRegistry<S> {
           !entry.debounceTimer
         ) {
           entry.needsRearm = true;
-          void this.check(entry);
+          const started = performance.now();
+          timings.push(
+            this.check(entry).then(
+              () => performance.now() - started,
+              () => performance.now() - started,
+            ),
+          );
         }
       }
+      if (timings.length)
+        void Promise.all(timings).then((durations) => {
+          Effect.runSync(
+            Metric.update(reconcileChecks, durations.length).pipe(
+              Effect.andThen(
+                Effect.forEach(
+                  durations,
+                  (duration) => Metric.update(reconcileDuration, Duration.millis(duration)),
+                  { discard: true },
+                ),
+              ),
+            ),
+          );
+        });
     }, this.pollIntervalMs);
     this.reconciliationTimer.unref?.();
   }

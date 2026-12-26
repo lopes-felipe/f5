@@ -33,6 +33,7 @@ import {
   TurnId,
   type OrchestrationEvent,
 } from "@t3tools/contracts";
+import { roughTokenEstimateFromCharacters } from "@t3tools/shared/model";
 import {
   Deferred,
   Effect,
@@ -58,7 +59,10 @@ import {
   type OrchestrationEventStoreShape,
 } from "../../persistence/Services/OrchestrationEventStore.ts";
 import { ControlDeliveryClock, OrchestrationEngineLive } from "./OrchestrationEngine.ts";
-import { OrchestrationProjectionPipelineLive } from "./ProjectionPipeline.ts";
+import {
+  ORCHESTRATION_PROJECTOR_NAMES,
+  OrchestrationProjectionPipelineLive,
+} from "./ProjectionPipeline.ts";
 import { OrchestrationProjectionSnapshotQueryLive } from "./ProjectionSnapshotQuery.ts";
 import { OrchestrationEngineService } from "../Services/OrchestrationEngine.ts";
 import {
@@ -201,6 +205,125 @@ function now() {
 }
 
 describe("OrchestrationEngine", () => {
+  it("accepts overlapping imports once, removes obsolete slots, and protects a resumed session", async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "f5-import-retry-"));
+    const dbPath = path.join(directory, "state.sqlite");
+    let system = await createPersistentOrchestrationSystem({ dbPath });
+    const threadId = ThreadId.makeUnsafe("import:retry");
+    const projectId = asProjectId("import-retry");
+    const at = now();
+    const tailAt = new Date(Date.parse(at) + 1_000).toISOString();
+    const dispatch = (command: Parameters<typeof system.engine.dispatch>[0]) =>
+      system.run(system.engine.dispatch(command));
+    const importThread = {
+      type: "thread.import",
+      projectId,
+      threadId,
+      title: "Imported history",
+      model: "gpt-5-codex",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdAt: at,
+      expectedWorkspaceRoot: process.cwd(),
+    } as const;
+    try {
+      await dispatch({
+        type: "project.create",
+        commandId: CommandId.makeUnsafe("import-project"),
+        projectId,
+        title: "Imports",
+        workspaceRoot: process.cwd(),
+        createdAt: at,
+      });
+      await dispatch({
+        ...importThread,
+        commandId: CommandId.makeUnsafe("import-original"),
+        messages: [
+          { role: "user", text: "Original", createdAt: at },
+          { role: "assistant", text: "Old tail", createdAt: tailAt },
+        ],
+      });
+      await dispatch({
+        ...importThread,
+        commandId: CommandId.makeUnsafe("import-role-change"),
+        messages: [
+          { role: "assistant", text: "Updated first message", createdAt: at },
+          { role: "assistant", text: "Old tail", createdAt: tailAt },
+        ],
+      });
+      expect(
+        await system.run(
+          system.sql`SELECT * FROM thread_message_authorship WHERE thread_id = ${threadId}`,
+        ),
+      ).toEqual([]);
+      expect(
+        (await system.run(system.snapshotQuery.getSnapshot())).threads[0]?.lastInteractionAt,
+      ).toBe(tailAt);
+      expect((await system.run(system.engine.getReadModel())).threads[0]?.lastInteractionAt).toBe(
+        tailAt,
+      );
+      const replacement = {
+        ...importThread,
+        truncated: true,
+        messages: [{ role: "user" as const, text: "New history", createdAt: at }],
+      };
+      const results = await Promise.all(
+        ["refresh-one", "refresh-two"].map((id) =>
+          dispatch({ ...replacement, commandId: CommandId.makeUnsafe(id) }),
+        ),
+      );
+      expect(results[0]).toEqual(results[1]);
+      const snapshot = await system.run(system.snapshotQuery.getSnapshot());
+      expect(snapshot.threads[0]?.messages.map((message) => message.text)).toEqual(["New history"]);
+      expect(snapshot.threads[0]?.activities.map((activity) => activity.kind)).toEqual([
+        "history-truncated",
+      ]);
+      const finalText = "Retained after another refresh";
+      await dispatch({
+        ...replacement,
+        commandId: CommandId.makeUnsafe("import-replace-after-truncation"),
+        messages: [{ role: "user", text: finalText, createdAt: at }],
+      });
+      await system.run(system.sql`
+        DELETE FROM projection_state WHERE projector = ${ORCHESTRATION_PROJECTOR_NAMES.threads}
+      `);
+      await system.dispose();
+      system = await createPersistentOrchestrationSystem({ dbPath });
+      const rebuilt = await system.run(system.snapshotQuery.getSnapshot());
+      expect(rebuilt.threads[0]?.estimatedContextTokens).toBe(
+        roughTokenEstimateFromCharacters(finalText.length),
+      );
+
+      await dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.makeUnsafe("import-session"),
+        threadId,
+        session: {
+          threadId,
+          status: "stopped",
+          providerName: "codex",
+          runtimeMode: "full-access",
+          activeTurnId: null,
+          lastError: null,
+          updatedAt: at,
+        },
+        createdAt: at,
+      });
+      await expect(
+        dispatch({
+          ...replacement,
+          commandId: CommandId.makeUnsafe("refresh-after-session"),
+          messages: [{ role: "user", text: "Unavailable refresh", createdAt: at }],
+        }),
+      ).rejects.toThrow("The imported thread has changed in F5");
+    } finally {
+      await system.dispose();
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it("preserves automated message authorship in live events, history and restarted snapshots", async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "f5-message-authorship-"));
     const dbPath = path.join(directory, "state.sqlite");
@@ -419,6 +542,179 @@ describe("OrchestrationEngine", () => {
     }
   });
 
+  it.each(["commits", "binding changed", "competing delivery"] as const)(
+    "%s the fresh-context record and resume cursor together",
+    async (scenario) => {
+      const system = await createOrchestrationSystem();
+      const fixture = workflowArchiveFixture("planning");
+      const { entry } = fixture;
+      if (entry.kind !== "planning") throw new Error("Expected a planning workflow");
+      const { projectId } = entry.workflow;
+      const threadId = entry.workflow.branchA.authorThreadId;
+      const at = entry.workflow.createdAt;
+      const workspaceRoot = process.cwd();
+      const dispatchCommandId = CommandId.makeUnsafe("apply-reviews-dispatch");
+      const requestId = CommandId.makeUnsafe("apply-reviews-summary");
+      const recordCommandId = CommandId.makeUnsafe("apply-reviews-record");
+      const instanceId = ProviderInstanceId.makeUnsafe("codex");
+      const oldCursor = JSON.stringify({ threadId: "old-native-conversation" });
+      try {
+        const dispatch = (command: Parameters<typeof system.engine.dispatch>[0]) =>
+          system.run(system.engine.dispatch(command));
+        await dispatch({
+          type: "project.create",
+          commandId: CommandId.makeUnsafe("recovery-project"),
+          projectId,
+          title: "Recovery",
+          workspaceRoot,
+          createdAt: at,
+        });
+        await dispatch({
+          type: "thread.create",
+          commandId: CommandId.makeUnsafe("recovery-thread"),
+          projectId,
+          threadId,
+          title: "Implementation",
+          model: "gpt-5-codex",
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdAt: at,
+        });
+        await dispatch({
+          type: "project.workflow.upsert",
+          commandId: CommandId.makeUnsafe("recovery-workflow"),
+          projectId,
+          createdAt: at,
+          workflow: {
+            ...entry.workflow,
+            implementation: {
+              threadId,
+              implementationSlot: { provider: "codex", model: "gpt-5-codex" },
+              implementationTurnId: "implementation-turn",
+              revisionTurnId: null,
+              revisionAttempt: 1,
+              revisionDispatchCommandId: dispatchCommandId,
+              revisionCompaction: { requestId, recordCommandId },
+              codeReviewEnabled: true,
+              codeReviews: [],
+              status: "applying_reviews",
+              error: null,
+              retryCount: 0,
+              lastRetryAt: null,
+              updatedAt: at,
+            },
+          },
+        });
+        await system.run(system.sql`
+          INSERT INTO provider_session_runtime (thread_id, provider_name, provider_instance_id, adapter_key,
+            status, last_seen_at, resume_cursor_json, runtime_payload_json)
+          VALUES (${threadId}, 'codex', ${instanceId}, 'codex', 'stopped', ${at},
+            ${oldCursor}, '{"sessionGeneration":3}')
+        `);
+        if (scenario === "commits") {
+          const stoppedAt = new Date(Date.parse(at) + 1_000).toISOString();
+          await dispatch({
+            type: "thread.session.set",
+            commandId: CommandId.makeUnsafe("implementation-provider-stopped"),
+            threadId,
+            session: {
+              threadId,
+              status: "stopped",
+              providerName: "codex",
+              runtimeMode: "full-access",
+              activeTurnId: null,
+              lastError: null,
+              updatedAt: stoppedAt,
+            },
+            createdAt: stoppedAt,
+          });
+          const thread = (await system.run(system.engine.getReadModel())).threads.find(
+            (entry) => entry.id === threadId,
+          );
+          expect(thread?.lastInteractionAt).toBe(at);
+        }
+        if (scenario === "competing delivery") {
+          await dispatch({
+            type: "thread.turn.start",
+            commandId: CommandId.makeUnsafe("competing-delivery"),
+            threadId,
+            message: {
+              messageId: MessageId.makeUnsafe("competing-message"),
+              role: "user",
+              text: "Other work",
+              attachments: [],
+            },
+            provider: "codex",
+            model: "gpt-5-codex",
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            createdAt: at,
+          });
+        }
+        const commit = dispatch({
+          type: "thread.compacted.record",
+          commandId: recordCommandId,
+          threadId,
+          createdAt: at,
+          freshSessionGuard: {
+            workflowId: entry.workflow.id,
+            requestId,
+            dispatchCommandId,
+            attempt: 1,
+            lastInteractionAt: at,
+            branch: null,
+            worktreePath: null,
+            workspaceRoot,
+            model: "gpt-5-codex",
+            binding: {
+              provider: "codex",
+              instanceId,
+              generation: scenario === "binding changed" ? 2 : 3,
+            },
+          },
+          compaction: {
+            summary: "Work already finished",
+            estimatedTokens: 11_567,
+            modelContextWindowTokens: 200_000,
+            trigger: "automatic",
+            createdAt: at,
+            direction: null,
+            pivotMessageId: null,
+            fromTurnCount: 1,
+            toTurnCount: 1,
+            freshSessionRecordId: recordCommandId,
+            retiredSessionGeneration: 3,
+          },
+        });
+        if (scenario === "commits") await commit;
+        else await expect(commit).rejects.toThrow("changed during context recovery");
+        const [binding] = await system.run(system.sql<{
+          cursor: string | null;
+          generation: number;
+        }>`
+          SELECT resume_cursor_json AS cursor,
+            json_extract(runtime_payload_json, '$.sessionGeneration') AS generation
+          FROM provider_session_runtime WHERE thread_id = ${threadId}
+        `);
+        const thread = (await system.run(system.engine.getReadModel())).threads.find(
+          (entry) => entry.id === threadId,
+        );
+        if (scenario === "commits") {
+          expect(binding).toMatchObject({ cursor: null, generation: 4 });
+          expect(thread?.compaction?.freshSessionRecordId).toBe(recordCommandId);
+          expect(thread?.estimatedContextTokens).toBe(11_567);
+        } else {
+          expect(binding).toMatchObject({ cursor: oldCursor, generation: 3 });
+          expect(thread?.compaction).toBeNull();
+        }
+      } finally {
+        await system.dispose();
+      }
+    },
+  );
+
   it.each(["planning", "codeReview", "investigation"] as const)(
     "persists and replays atomic %s workflow archive, restore and deletion",
     async (kind) => {
@@ -497,12 +793,9 @@ describe("OrchestrationEngine", () => {
           threadId: string;
           paused: number;
           reason: string;
-        }>`SELECT thread_id AS "threadId", paused, pause_reason_code AS reason
-          FROM next_turn_queue_state ORDER BY thread_id`);
-        expect(pauses).toEqual([
-          { threadId: fixture.a, paused: 1, reason: "thread_archived" },
-          { threadId: fixture.b, paused: 1, reason: "thread_archived" },
-        ]);
+        }>`SELECT thread_id AS "threadId", 1 AS paused, reason_code AS reason
+          FROM next_turn_queue_holds ORDER BY thread_id`);
+        expect(pauses).toEqual([]);
         await system.dispose();
         system = await createPersistentOrchestrationSystem({ dbPath });
         model = await system.run(system.engine.getReadModel());
@@ -513,10 +806,7 @@ describe("OrchestrationEngine", () => {
         model = await system.run(system.engine.getReadModel());
         expect(model.threads.every((thread) => thread.archivedAt === null)).toBe(true);
         expect(workflowEntries(model)[0]!.workflow.archiveRestorations).toEqual([]);
-        expect(await system.run(system.sql`SELECT paused FROM next_turn_queue_state`)).toEqual([
-          { paused: 1 },
-          { paused: 1 },
-        ]);
+        expect(await system.run(system.sql`SELECT kind FROM next_turn_queue_holds`)).toEqual([]);
         const deleteBase = {
           commandId: CommandId.makeUnsafe("delete-workflow"),
           projectId: project.id,
@@ -728,7 +1018,7 @@ describe("OrchestrationEngine", () => {
             branch: "bypass",
           }),
         ),
-      ).rejects.toThrow(/transition/);
+      ).rejects.toThrow(/workspace switch is still running/);
       const turn = {
         type: "thread.turn.start" as const,
         commandId: CommandId.makeUnsafe("blocked-turn"),
@@ -743,7 +1033,9 @@ describe("OrchestrationEngine", () => {
         runtimeMode: "approval-required" as const,
         createdAt,
       };
-      await expect(system.run(system.engine.dispatch(turn))).rejects.toThrow(/transition/);
+      await expect(system.run(system.engine.dispatch(turn))).rejects.toThrow(
+        /workspace switch is still running/,
+      );
       record = await system.run(
         system.transitions.update(record, {
           phase: "applied",
@@ -902,7 +1194,7 @@ describe("OrchestrationEngine", () => {
     }
   });
 
-  it("admits steers into the live turn on a drifted branch but not new turns", async () => {
+  it("admits new turns and steers on a worktree whose branch the agent switched", async () => {
     const target = await canonicalWorktreePath(
       fs.mkdtempSync(path.join(os.tmpdir(), "f5-engine-drift-")),
     );
@@ -988,26 +1280,21 @@ describe("OrchestrationEngine", () => {
           },
         }),
       );
-      const rejected = await system.run(
-        system.engine
-          .dispatch({ type: "thread.turn.start", ...turn("drift-start") })
-          .pipe(Effect.flip),
-      );
-      expect(rejected.message).toContain("does not match this repository and branch");
-      const steerError = await system.run(
-        system.engine
-          .dispatch({
-            type: "thread.turn.steer",
-            ...turn("drift-steer"),
-            expectedTurnId: liveTurn,
-          })
-          .pipe(
-            Effect.flip,
-            Effect.map((error) => error.message),
-            Effect.orElseSucceed(() => null),
+      const admitted = (command: Parameters<typeof system.engine.dispatch>[0]) =>
+        system.run(
+          system.engine.dispatch(command).pipe(
+            Effect.as(null),
+            Effect.catch((error) => Effect.succeed(error.message)),
           ),
-      );
-      expect(steerError).toBeNull();
+        );
+      expect(await admitted({ type: "thread.turn.start", ...turn("drift-start") })).toBeNull();
+      expect(
+        await admitted({
+          type: "thread.turn.steer",
+          ...turn("drift-steer"),
+          expectedTurnId: liveTurn,
+        }),
+      ).toBeNull();
     } finally {
       await system.dispose();
       fs.rmSync(target, { recursive: true, force: true });
@@ -2846,9 +3133,9 @@ it("reconciles proven native rewind turns durably while preserving other provide
       sql<{
         paused: number;
         reason: string;
-      }>`SELECT paused,pause_reason_code AS reason FROM next_turn_queue_state WHERE thread_id=${threadId}`,
+      }>`SELECT 1 AS paused,reason_code AS reason FROM next_turn_queue_holds WHERE thread_id=${threadId}`,
     );
-    expect(queue).toEqual([{ paused: 1, reason: "thread_reverted" }]);
+    expect(queue).toEqual([]);
     await expect(
       run(
         engine.dispatch({

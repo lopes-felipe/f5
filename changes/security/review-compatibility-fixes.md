@@ -1,0 +1,1 @@
+- Keep active HTML folder consent scoped to the selected file and allow waits to continue across approved preview navigations.

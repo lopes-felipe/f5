@@ -1,5 +1,6 @@
 import type { IpcMain } from "electron";
 import { describe, expect, it, vi } from "vitest";
+import { createAppIpcRegistrar } from "../ipcRegistry";
 
 import {
   PREVIEW_IPC_CHANNELS,
@@ -49,13 +50,36 @@ function makeHarness() {
     recordingDiscard: vi.fn(),
   } satisfies PreviewIpcOperations;
   const operationsForSender = vi.fn(() => operations);
-  registerPreviewIpc(ipcMain, operationsForSender);
+  const mainFrame = {};
+  const sender = { id: 17, mainFrame };
+  registerPreviewIpc(
+    createAppIpcRegistrar({
+      ipcMain,
+      authorize(event) {
+        if (event.sender.id !== sender.id || event.senderFrame !== mainFrame)
+          throw new Error("Unauthorized preview controls");
+        return "default";
+      },
+    }),
+    operationsForSender,
+  );
   const invoke = (channel: string, ...args: unknown[]) =>
-    handlers.get(channel)?.({ sender: { id: 17 } }, ...args);
-  return { handlers, invoke, operations, operationsForSender };
+    handlers.get(channel)?.({ sender, senderFrame: mainFrame }, ...args);
+  return { handlers, invoke, operations, operationsForSender, sender };
 }
 
 describe("registerPreviewIpc", () => {
+  it("authorizes every channel before resolving preview operations", () => {
+    const { handlers, operationsForSender, sender } = makeHarness();
+    for (const handler of handlers.values()) {
+      expect(() => handler({ sender, senderFrame: {} })).toThrow("Unauthorized preview controls");
+      expect(() => handler({ sender: { id: 42 }, senderFrame: sender.mainFrame })).toThrow(
+        "Unauthorized preview controls",
+      );
+    }
+    expect(operationsForSender).not.toHaveBeenCalled();
+  });
+
   it("keeps the established preview channels and payload ordering", () => {
     const { handlers, invoke, operations, operationsForSender } = makeHarness();
     expect(handlers.size).toBe(Object.keys(PREVIEW_IPC_CHANNELS).length);

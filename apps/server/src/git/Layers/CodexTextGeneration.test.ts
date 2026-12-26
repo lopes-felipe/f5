@@ -312,6 +312,29 @@ it.layer(CodexTextGenerationTestLayer)("CodexTextGenerationLive", (it) => {
       ),
     );
   }
+  it.effect("routes auxiliary prompts to the instance provider after filtering user flags", () =>
+    withFakeCodexEnv(
+      {
+        output: JSON.stringify({ subject: "Provider-bound", body: "" }),
+        argsMustContain: 'model_provider="team"',
+      },
+      Effect.gen(function* () {
+        const generation = yield* makeCodexTextGeneration({
+          binaryPath: "",
+          homePath: "",
+          launchArgs: '-c model_provider="wrong"',
+          modelProvider: "team",
+        });
+        const result = yield* generation.generateCommitMessage({
+          cwd: process.cwd(),
+          branch: null,
+          stagedSummary: "M file",
+          stagedPatch: "diff",
+        });
+        expect(result.subject).toBe("Provider-bound");
+      }),
+    ),
+  );
 
   it.effect("generates and sanitizes commit messages without branch by default", () =>
     withFakeCodexEnv(
@@ -472,6 +495,7 @@ it.layer(CodexTextGenerationTestLayer)("CodexTextGenerationLive", (it) => {
     withFakeCodexEnv(
       {
         output: JSON.stringify({
+          type: "feat",
           branch: "  Feat/Session  ",
         }),
         stdinMustNotContain: "Image attachments supplied to the model",
@@ -493,6 +517,7 @@ it.layer(CodexTextGenerationTestLayer)("CodexTextGenerationLive", (it) => {
     withFakeCodexEnv(
       {
         output: JSON.stringify({
+          type: "feat",
           branch: "fix/session-timeout",
         }),
         stdinMustNotContain: "Attachment metadata:",
@@ -514,6 +539,7 @@ it.layer(CodexTextGenerationTestLayer)("CodexTextGenerationLive", (it) => {
     withFakeCodexEnv(
       {
         output: JSON.stringify({
+          type: "feat",
           branch: "fix/ui-regression",
         }),
         requireImage: true,
@@ -553,6 +579,7 @@ it.layer(CodexTextGenerationTestLayer)("CodexTextGenerationLive", (it) => {
     withFakeCodexEnv(
       {
         output: JSON.stringify({
+          type: "feat",
           branch: "fix/ui-regression",
         }),
         requireImage: true,
@@ -600,6 +627,7 @@ it.layer(CodexTextGenerationTestLayer)("CodexTextGenerationLive", (it) => {
     withFakeCodexEnv(
       {
         output: JSON.stringify({
+          type: "feat",
           branch: "fix/ui-regression",
         }),
         requireImage: true,
@@ -772,6 +800,7 @@ it.layer(CodexTextGenerationTestLayer)("CodexTextGenerationLive", (it) => {
       withFakeCodexEnv(
         {
           output: JSON.stringify({
+            type: "feat",
             branch: "not-a-title",
           }),
         },

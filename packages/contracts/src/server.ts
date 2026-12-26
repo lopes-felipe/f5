@@ -1,4 +1,9 @@
-import { FilesystemPath, ForwardCompatibleArray, NonNegativeInt } from "./baseSchemas";
+import {
+  EnvironmentId,
+  FilesystemPath,
+  ForwardCompatibleArray,
+  NonNegativeInt,
+} from "./baseSchemas";
 import { Schema } from "effect";
 import { IsoDateTime, TrimmedNonEmptyString } from "./baseSchemas";
 import {
@@ -8,7 +13,7 @@ import {
 } from "./keybindings";
 import { EditorId } from "./editor";
 import { ModelCapabilities } from "./model";
-import { ProviderKind, ProviderStartOptions } from "./orchestration";
+import { ProviderKind, ProviderStartOptions, RuntimeMode } from "./orchestration";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance";
 import { ServerSettings } from "./settings";
 
@@ -83,6 +88,7 @@ export const ServerProviderModel = Schema.Struct({
   subProvider: Schema.optional(TrimmedNonEmptyString),
   isCustom: Schema.Boolean,
   isUnlisted: Schema.optional(Schema.Boolean),
+  isLegacy: Schema.optional(Schema.Boolean),
   capabilities: Schema.NullOr(ModelCapabilities),
 });
 export type ServerProviderModel = typeof ServerProviderModel.Type;
@@ -131,7 +137,7 @@ export type ServerProviderVersionAdvisoryStatus = typeof ServerProviderVersionAd
 export const ServerProviderUpdateCommand = Schema.Struct({
   executable: TrimmedNonEmptyString,
   args: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(() => [])),
-  channel: Schema.Literals(["npm", "homebrew", "self-update"]),
+  channel: Schema.Literals(["npm", "homebrew", "mise", "self-update"]),
   shell: Schema.optional(Schema.Literals(["posix", "powershell"])),
   pathPrepend: Schema.optional(FilesystemPath),
   cwd: Schema.optional(FilesystemPath),
@@ -141,7 +147,7 @@ export type ServerProviderUpdateCommand = typeof ServerProviderUpdateCommand.Typ
 
 export const ServerProviderVersionAdvisory = Schema.Struct({
   installChannel: Schema.optional(
-    Schema.Literals(["bundled", "npm", "homebrew", "self-update", "unmanaged", "remote"]),
+    Schema.Literals(["bundled", "npm", "homebrew", "mise", "self-update", "unmanaged", "remote"]),
   ),
   executablePath: Schema.optional(Schema.String),
   installKey: Schema.optional(Schema.String),
@@ -197,6 +203,8 @@ export const ProviderRuntimeCapabilities = Schema.Struct({
   instanceInventory: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   /** Deleting an F5 thread also removes the native transcript from the instance store. */
   nativeSessionCleanup: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+  /** The runtime can be confined to read-only tools for workflow review turns. */
+  readOnlyWorkflowTurns: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
 });
 export type ProviderRuntimeCapabilities = typeof ProviderRuntimeCapabilities.Type;
 
@@ -204,11 +212,23 @@ export const ServerProvider = Schema.Struct({
   runtimeCapabilities: Schema.optional(ProviderRuntimeCapabilities),
   instanceId: ProviderInstanceId,
   driver: ProviderDriverKind,
+  /**
+   * Harness of a driver with more than one (Cursor `acp` or `sdk`). Absent
+   * means the driver's legacy harness, which for Cursor is ACP.
+   */
+  harnessVariant: Schema.optional(Schema.Literals(["acp", "sdk"])),
+  /** Version of the harness runtime when it differs from the CLI `version`. */
+  harnessVersion: Schema.optional(TrimmedNonEmptyString),
   displayName: Schema.optional(TrimmedNonEmptyString),
   accentColor: Schema.optional(TrimmedNonEmptyString),
   badgeLabel: Schema.optional(TrimmedNonEmptyString),
   continuation: Schema.optional(ServerProviderContinuation),
   showInteractionModeToggle: Schema.optional(Schema.Boolean),
+  /**
+   * Runtime modes this instance supports, when it narrows or widens the per-driver default
+   * (for example native Auto, offered only once a session advertised it). Enforced server-side.
+   */
+  availableRuntimeModes: Schema.optional(Schema.Array(RuntimeMode)),
   enabled: Schema.Boolean,
   installed: Schema.Boolean,
   version: Schema.NullOr(TrimmedNonEmptyString),
@@ -229,6 +249,20 @@ export const ServerProvider = Schema.Struct({
       firstPartialAt: Schema.optional(IsoDateTime),
     }),
   ),
+  /**
+   * Provider health lines shown on the instance card (runtime source, catalog freshness,
+   * redacted failure classes). Values never carry credentials or raw error text.
+   */
+  healthDetails: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        label: TrimmedNonEmptyString,
+        value: TrimmedNonEmptyString,
+        /** When the value was observed, shown in the viewer's local time. */
+        at: Schema.optional(IsoDateTime),
+      }),
+    ),
+  ),
   models: Schema.Array(ServerProviderModel),
   updateRequiredModels: Schema.optional(
     Schema.Array(
@@ -245,6 +279,26 @@ export const ServerProvider = Schema.Struct({
   skills: Schema.Array(ServerProviderSkill).pipe(Schema.withDecodingDefault(() => [])),
 });
 export type ServerProvider = typeof ServerProvider.Type;
+
+/**
+ * Whether `providerAccount.*` sign-in, sign-out and status work for this instance: the CLI
+ * logins of Codex, Claude and Cursor's ACP harness, and Antigravity. Every other driver keeps
+ * its credentials in its own settings and has no account commands.
+ */
+export function providerSupportsAccountActions(
+  provider: Pick<ServerProvider, "driver" | "harnessVariant">,
+): boolean {
+  switch (provider.driver) {
+    case "codex":
+    case "claudeAgent":
+    case "antigravity":
+      return true;
+    case "cursor":
+      return provider.harnessVariant !== "sdk";
+    default:
+      return false;
+  }
+}
 
 export const ServerProviders = Schema.Array(ServerProvider);
 export type ServerProviders = typeof ServerProviders.Type;
@@ -319,6 +373,7 @@ const ServerCustomKeybindings = ForwardCompatibleKeybindingsConfig.pipe(
 );
 
 export const ServerConfig = Schema.Struct({
+  environmentId: Schema.optionalKey(EnvironmentId),
   cwd: FilesystemPath,
   keybindingsConfigPath: TrimmedNonEmptyString,
   keybindings: ResolvedKeybindingsConfig,
@@ -329,7 +384,28 @@ export const ServerConfig = Schema.Struct({
   // failing the whole config decode.
   availableEditors: ForwardCompatibleArray(EditorId),
   settings: Schema.optional(ServerSettings),
+  themeBackgrounds: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   diagnostics: Schema.optionalKey(DiagnosticsConfiguration),
+  /**
+   * Whether this host can run the Cursor SDK harness, so Add provider can offer
+   * or disable it before any SDK instance exists. Absent on older servers.
+   */
+  cursorSdkHarness: Schema.optionalKey(
+    Schema.Struct({
+      available: Schema.Boolean,
+      reason: Schema.optional(TrimmedNonEmptyString),
+    }),
+  ),
+  /**
+   * Privacy switches read from the server's environment. `doNotTrack` mirrors
+   * `DO_NOT_TRACK`; clients then skip their own background requests (remote file
+   * icons). Absent on older servers, which means false.
+   */
+  privacy: Schema.optionalKey(
+    Schema.Struct({
+      doNotTrack: Schema.Boolean,
+    }),
+  ),
 });
 export type ServerConfig = typeof ServerConfig.Type;
 
@@ -383,6 +459,7 @@ export const ServerConfigUpdatedPayload = Schema.Struct({
   issues: ServerConfigIssues,
   providers: ServerProviders,
   settings: Schema.optional(ServerSettings),
+  themeBackgrounds: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
 });
 export type ServerConfigUpdatedPayload = typeof ServerConfigUpdatedPayload.Type;
 
@@ -400,6 +477,15 @@ export const ServerCheckProviderUpdatesInput = Schema.Struct({
   instanceId: Schema.optional(ProviderInstanceId),
 });
 export type ServerCheckProviderUpdatesInput = typeof ServerCheckProviderUpdatesInput.Type;
+export const ServerRefreshProvidersInput = Schema.Struct({
+  instanceId: Schema.optional(ProviderInstanceId),
+  /**
+   * The user asked for a full refresh from Settings: drivers with an expensive catalog discovery
+   * (Antigravity) run it. Health checks, session restarts and update checks leave it unset.
+   */
+  discoverModels: Schema.optional(Schema.Boolean),
+});
+export type ServerRefreshProvidersInput = typeof ServerRefreshProvidersInput.Type;
 export const ServerRunProviderUpdateInput = Schema.Struct({ instanceId: ProviderInstanceId });
 export type ServerRunProviderUpdateInput = typeof ServerRunProviderUpdateInput.Type;
 export const ServerRunProviderUpdateResult = Schema.Struct({
@@ -481,3 +567,62 @@ export const ServerHealth = Schema.Struct({
   slowStatements: Schema.Array(ServerHealthSlowOperation),
 });
 export type ServerHealth = typeof ServerHealth.Type;
+
+export const DoctorCheckStatus = Schema.Literals(["ok", "warn", "error"]);
+export type DoctorCheckStatus = typeof DoctorCheckStatus.Type;
+
+export const DoctorCheckCategory = Schema.Literals([
+  "environment",
+  "database",
+  "providers",
+  "storage",
+]);
+export type DoctorCheckCategory = typeof DoctorCheckCategory.Type;
+
+export const DoctorCheck = Schema.Struct({
+  id: Schema.String,
+  category: DoctorCheckCategory,
+  title: Schema.String,
+  status: DoctorCheckStatus,
+  summary: Schema.String,
+  detail: Schema.optional(Schema.String),
+  hint: Schema.optional(Schema.String),
+});
+export type DoctorCheck = typeof DoctorCheck.Type;
+
+export const DoctorProviderSummary = Schema.Struct({
+  id: Schema.String,
+  label: Schema.String,
+  status: Schema.Literals(["ready", "warning", "error", "missing", "disabled"]),
+  version: Schema.NullOr(Schema.String),
+  summary: Schema.String,
+});
+export type DoctorProviderSummary = typeof DoctorProviderSummary.Type;
+
+/**
+ * Point-in-time diagnostic report returned by `f5 doctor` and `server.getDoctorReport`.
+ * Scrubs common credentials, tokens, emails, and user home paths; review before sharing publicly.
+ */
+export const ServerDoctorReport = Schema.Struct({
+  generatedAt: IsoDateTime,
+  overallStatus: DoctorCheckStatus,
+  runtime: Schema.Struct({
+    appVersion: Schema.String,
+    platform: Schema.String,
+    arch: Schema.String,
+    runtimeKind: Schema.Literals(["node", "bun"]),
+    runtimeVersion: Schema.String,
+    profileSlug: Schema.String,
+    profileName: Schema.String,
+    isDefaultProfile: Schema.Boolean,
+    mode: Schema.Literals(["web", "desktop", "cli"]),
+  }),
+  counts: Schema.Struct({
+    ok: NonNegativeInt,
+    warn: NonNegativeInt,
+    error: NonNegativeInt,
+  }),
+  providers: Schema.Array(DoctorProviderSummary),
+  checks: Schema.Array(DoctorCheck),
+});
+export type ServerDoctorReport = typeof ServerDoctorReport.Type;

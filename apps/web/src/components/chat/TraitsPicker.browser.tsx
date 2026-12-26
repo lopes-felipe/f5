@@ -104,6 +104,38 @@ describe("TraitsPicker", () => {
     expect(document.querySelectorAll("[data-effort-filled]")).toHaveLength(0);
   });
 
+  it("hides prompt-keyword efforts when asked and drops a stored one", async () => {
+    const promptEffort: ProviderOptionDescriptor = {
+      id: "effort",
+      label: "Effort",
+      type: "select",
+      options: [
+        { id: "low", label: "Low" },
+        { id: "high", label: "High", isDefault: true },
+        { id: "ultrathink", label: "Ultrathink" },
+      ],
+      promptInjectedValues: ["ultrathink"],
+    };
+    mounted = await render(
+      <TraitsPicker
+        provider={PROVIDER}
+        models={modelsWith([promptEffort])}
+        model={MODEL}
+        modelOptions={[{ id: "effort", value: "ultrathink" }]}
+        hiddenOptions={{ promptInjected: true }}
+        onModelOptionsChange={() => {}}
+      />,
+    );
+
+    // A stored keyword effort falls back to the default instead of showing.
+    await expect.element(page.getByRole("button")).toHaveTextContent("High");
+    await page.getByRole("button").click();
+    await vi.waitFor(() => {
+      expect(page.getByRole("menuitemradio").elements().length).toBe(2);
+    });
+    expect(document.body.textContent ?? "").not.toContain("Ultrathink");
+  });
+
   it("tints the trigger only when asked, as the composer does", async () => {
     mounted = await render(<PickerHarness models={modelsWith([KNOWN_EFFORT])} />);
     const trigger = page.getByRole("button");
@@ -116,6 +148,33 @@ describe("TraitsPicker", () => {
     mounted = await render(<PickerHarness models={modelsWith([KNOWN_EFFORT])} tintTrigger />);
     await expect.element(page.getByRole("button")).toHaveAttribute("data-effort-level", "high");
     expect(page.getByRole("button").element().className).toContain("bg-effort-high/10");
+  });
+
+  it("toggles Fast mode inside the standalone traits menu without closing it", async () => {
+    const onModelOptionsChange = vi.fn();
+    const models = modelsWith([KNOWN_EFFORT, FAST_MODE]);
+    mounted = await render(
+      <TraitsPicker
+        provider={PROVIDER}
+        models={models}
+        model={MODEL}
+        onModelOptionsChange={onModelOptionsChange}
+      />,
+    );
+
+    await page.getByRole("button").click();
+    const fastMode = page.getByRole("menuitemcheckbox", { name: "Fast Mode" });
+    await expect.element(fastMode).toHaveAttribute("aria-checked", "false");
+    await fastMode.click();
+
+    await vi.waitFor(() => {
+      expect(onModelOptionsChange).toHaveBeenLastCalledWith(
+        expect.arrayContaining([{ id: "fastMode", value: true }]),
+      );
+    });
+    // Still open: the switch row and the effort rows remain rendered.
+    expect(fastMode.element().isConnected).toBe(true);
+    expect(document.querySelectorAll('[role="menuitemradio"][data-effort-level]')).toHaveLength(2);
   });
 
   it("toggles Fast mode inside the compact composer menu without closing it", async () => {

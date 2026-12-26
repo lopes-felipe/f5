@@ -21,6 +21,8 @@ export interface BrowserPerformanceCounters extends BrowserPerformanceSnapshot {
   registerReader?: (name: "store" | "transport", read: () => Record<string, number>) => () => void;
   recordWork?: (name: Work, amount?: number) => void;
   recordGauge?: (name: Gauge, value: number) => void;
+  recordApplyMs?: (ms: number) => void;
+  takeApplySamples?: () => number[];
 }
 declare global {
   interface Window {
@@ -34,3 +36,4 @@ export const registerBrowserResourceReader = counters?.registerReader ?? (() => 
 export const recordBrowserWork = counters?.recordWork ?? noop;
 export const recordBrowserGauge = counters?.recordGauge ?? noop;
 export const recordTimelineRowRender = counters?.recordRow ?? noop;
+export const recordBrowserApplyMs = counters?.recordApplyMs;

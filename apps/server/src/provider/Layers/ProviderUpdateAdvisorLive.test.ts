@@ -63,6 +63,7 @@ function makeHarness(
     platform?: NodeJS.Platform;
     isolated?: boolean;
     settingsReadFailure?: boolean;
+    quietNetwork?: boolean;
   } = {},
 ) {
   return Effect.gen(function* () {
@@ -124,7 +125,7 @@ function makeHarness(
       snapshot: {} as ProviderInstance["snapshot"],
       adapter: {} as ProviderInstance["adapter"],
       textGeneration: {} as ProviderInstance["textGeneration"],
-      resolveInstallTarget: () => {
+      resolveInstallTarget: async () => {
         state.targetReads++;
         return state.targets.get(instanceId) ?? null;
       },
@@ -230,12 +231,11 @@ function makeHarness(
       Effect.provideService(ProviderRegistry, registry),
       Effect.provideService(ProviderService, providerService),
       Effect.provideService(HttpClient.HttpClient, http),
-      Effect.provideService(
-        ServerConfig,
-        options.isolated
-          ? { ...config, profile: { ...config.profile!, isDefault: false } }
-          : config,
-      ),
+      Effect.provideService(ServerConfig, {
+        ...config,
+        ...(options.isolated ? { profile: { ...config.profile!, isDefault: false } } : {}),
+        ...(options.quietNetwork ? { quietNetwork: true } : {}),
+      }),
     );
     const advisory = (instanceId: ProviderInstanceId = id) =>
       advisor.getAdvisoryFor({
@@ -296,6 +296,16 @@ function gate() {
 }
 
 describe("provider update advisor", () => {
+  it.effect("quiet mode stops automatic lookups and allows explicit checks", () =>
+    Effect.gen(function* () {
+      const { advisor, state } = yield* makeHarness({ enabled: true, quietNetwork: true });
+      yield* advisor.refreshAdvisories();
+      yield* TestClock.adjust("7 hours");
+      expect(state.httpCalls).toBe(0);
+      yield* advisor.refreshAdvisories({ mode: "explicit" });
+      expect(state.httpCalls).toBe(1);
+    }),
+  );
   it.effect(
     "keeps automatic checks off after a settings read failure while explicit checks still work",
     () =>
@@ -306,6 +316,44 @@ describe("provider update advisor", () => {
         yield* advisor.refreshAdvisories({ mode: "explicit" });
         expect(state.httpCalls).toBe(1);
       }),
+  );
+  it.effect("skips automatic registry lookups under DO_NOT_TRACK but runs explicit checks", () =>
+    Effect.gen(function* () {
+      vi.stubEnv("DO_NOT_TRACK", "1");
+      try {
+        const { advisor, state } = yield* makeHarness();
+        yield* advisor.refreshAdvisories();
+        yield* TestClock.adjust("7 hours");
+        expect(state.httpCalls).toBe(0);
+        yield* advisor.refreshAdvisories({ mode: "explicit" });
+        expect(state.httpCalls).toBe(1);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    }),
+  );
+  it.effect("keeps the scheduler idle under DO_NOT_TRACK after a manual result expires", () =>
+    Effect.gen(function* () {
+      vi.stubEnv("DO_NOT_TRACK", "1");
+      const clock = vi.spyOn(Date, "now");
+      try {
+        const { advisor, state } = yield* makeHarness({ enabled: true });
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust("5 seconds");
+        yield* advisor.refreshAdvisories({ mode: "explicit" });
+        expect(state.httpCalls).toBe(1);
+        // The manual result is long past its refresh time.
+        clock.mockReturnValue(Date.now() + 7 * 60 * 60 * 1000);
+        yield* TestClock.adjust("1 minute");
+        const reads = state.targetReads;
+        yield* TestClock.adjust("1 minute");
+        expect(state.targetReads).toBe(reads);
+        expect(state.httpCalls).toBe(1);
+      } finally {
+        clock.mockRestore();
+        vi.unstubAllEnvs();
+      }
+    }),
   );
   for (const failure of [
     new Error("spawn failed"),
@@ -327,8 +375,9 @@ describe("provider update advisor", () => {
           state.registryResult = null;
           state.instances = state.instances.map((instance) => ({ ...instance }));
           yield* advisor.noteRegistryChanged;
-          yield* Effect.yieldNow;
-          expect(state.registryCalls.length).toBeGreaterThan(calls);
+          yield* Effect.promise(() =>
+            vi.waitFor(() => expect(state.registryCalls.length).toBeGreaterThan(calls)),
+          );
           yield* advisor.refreshAdvisories({ mode: "explicit" });
           expect((yield* advisory()).canRunUpdate).toBe(true);
         }),
@@ -399,7 +448,7 @@ describe("provider update advisor", () => {
       yield* Effect.promise(() => pending.ready);
       state.instances = [
         ...state.instances,
-        { ...state.instances[0]!, instanceId: otherId, resolveInstallTarget: () => target },
+        { ...state.instances[0]!, instanceId: otherId, resolveInstallTarget: async () => target },
       ];
       state.snapshots = [
         ...state.snapshots,

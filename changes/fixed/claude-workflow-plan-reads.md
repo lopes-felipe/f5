@@ -1,0 +1,1 @@
+- Read-only Claude workflows can run approved Git and loop commands when the Auto classifier is unavailable. F5 still checks every shell command.

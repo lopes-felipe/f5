@@ -48,11 +48,27 @@ export interface GitManagerShape {
    */
   readonly pullRequestStateChanges?: Stream.Stream<string>;
   /**
+   * The repository's forge identity, from its remotes and Git config only. Unlike `status` it
+   * never fetches, refreshes the index or updates refs, so read-only callers can use it.
+   */
+  readonly sourceControlIdentity: (
+    cwd: string,
+  ) => Effect.Effect<GitStatusResult["sourceControl"], GitManagerServiceError>;
+
+  /**
    * Read current repository Git status plus open PR metadata when available.
    */
   readonly status: (
     input: GitStatusInput,
+    onInterim?: (status: GitStatusResult) => Effect.Effect<void>,
   ) => Effect.Effect<GitStatusResult, GitManagerServiceError>;
+  readonly invalidateStatus: (cwd?: string | null) => Effect.Effect<void>;
+  /**
+   * Called with the same argument after every `invalidateStatus`, so caches of
+   * derived Git state can drop it too. Returns an unsubscribe function.
+   * Optional so narrow test fakes need not implement it.
+   */
+  readonly onStatusInvalidated?: (listener: (cwd: string | null) => void) => () => void;
 
   /**
    * Resolve a pull request by URL/number against the current repository.

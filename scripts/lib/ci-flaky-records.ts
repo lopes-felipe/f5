@@ -12,6 +12,14 @@ export {
   truncateUtf8,
 } from "./ci-test-reports.ts";
 
+/** GitHub checks out to `<work>/<repo>/<repo>/`; keep the repository-relative part. */
+export function workspaceRelative(path: string, repoName: string): string {
+  const normalized = path.replaceAll("\\", "/");
+  const marker = `/${repoName}/${repoName}/`;
+  const index = normalized.indexOf(marker);
+  return index === -1 ? normalized : normalized.slice(index + marker.length);
+}
+
 const isString = (value: unknown): value is string => typeof value === "string";
 
 /** Validate rather than trust: these files also arrive as downloaded artifacts. */

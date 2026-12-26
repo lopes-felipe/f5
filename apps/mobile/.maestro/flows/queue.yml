@@ -1,0 +1,14 @@
+appId: io.github.lopesfelipe.f5.mobile
+---
+# The ⋯ menu opens the turn queue as a sheet; the fixture thread has nothing queued.
+- tapOn: "Conversation actions"
+- tapOn: "Turn queue"
+- extendedWaitUntil:
+    visible: "Nothing queued"
+    timeout: 15000
+- swipe:
+    start: "50%,12%"
+    end: "50%,95%"
+- extendedWaitUntil:
+    notVisible: "Nothing queued"
+    timeout: 5000

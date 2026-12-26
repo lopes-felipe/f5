@@ -1,5 +1,6 @@
 import { FilesystemPath } from "./baseSchemas";
 import { RuntimeUsageLimit } from "./usageLimit";
+import { UsageSpeed } from "./usage";
 import { Schema } from "effect";
 import {
   EventId,
@@ -39,6 +40,9 @@ const RuntimeEventRawSource = Schema.Literals([
   "acp.jsonrpc",
   "acp.cursor.extension",
   "acp.grok.extension",
+  /** Antigravity output F5 reads outside the protocol: a plan artifact, a question tool. */
+  "acp.antigravity.artifact",
+  "acp.antigravity.mcp",
   "opencode.sdk.event",
   "msp.jsonrpc",
 ]);
@@ -110,6 +114,8 @@ const RuntimeErrorClass = Schema.Literals([
   "transport_error",
   "permission_error",
   "validation_error",
+  /** The provider account's login expired or was rejected; signing in again fixes it. */
+  "auth_error",
   "unknown",
 ]);
 export type RuntimeErrorClass = typeof RuntimeErrorClass.Type;
@@ -264,6 +270,16 @@ const RuntimeWarningType = Schema.Literal("runtime.warning");
 const RuntimeErrorType = Schema.Literal("runtime.error");
 
 const ProviderRuntimeEventBase = Schema.Struct({
+  providerRetry: Schema.optional(
+    Schema.Union([
+      Schema.Struct({
+        status: Schema.Literal("running"),
+        message: TrimmedNonEmptyStringSchema,
+        delayMs: NonNegativeInt,
+      }),
+      Schema.Struct({ status: Schema.Literal("settled") }),
+    ]),
+  ),
   sessionGeneration: Schema.optional(NonNegativeInt),
   eventId: EventId,
   provider: ProviderKind,
@@ -323,6 +339,7 @@ export type ThreadMetadataUpdatedPayload = typeof ThreadMetadataUpdatedPayload.T
 
 const ThreadTokenUsageUpdatedPayload = Schema.Struct({
   usage: Schema.Unknown,
+  autoCompactThreshold: Schema.optional(Schema.NullOr(NonNegativeInt)),
   contextTokens: Schema.optional(NonNegativeInt),
   modelContextWindowTokens: Schema.optional(NonNegativeInt),
 });
@@ -389,6 +406,7 @@ const TurnCompletedPayload = Schema.Struct({
   usage: Schema.optional(Schema.Unknown),
   modelUsage: Schema.optional(UnknownRecordSchema),
   totalCostUsd: Schema.optional(Schema.Number),
+  usageSpeed: Schema.optional(UsageSpeed),
   errorMessage: Schema.optional(TrimmedNonEmptyStringSchema),
 });
 export type TurnCompletedPayload = typeof TurnCompletedPayload.Type;
@@ -468,6 +486,11 @@ const RequestOpenedPayload = Schema.Struct({
   detail: Schema.optional(TrimmedNonEmptyStringSchema),
   args: Schema.optional(Schema.Unknown),
   requestedPermissions: Schema.optional(UnknownRecordSchema),
+  /**
+   * The adapter already refused this request under a read-only workflow profile; nothing is
+   * pending and the provider was told no. Recorded so the timeline shows the attempt.
+   */
+  autoDeclined: Schema.optional(Schema.Boolean),
 });
 export type RequestOpenedPayload = typeof RequestOpenedPayload.Type;
 
@@ -501,6 +524,7 @@ const UserInputResolvedPayload = Schema.Struct({
 export type UserInputResolvedPayload = typeof UserInputResolvedPayload.Type;
 
 const TaskStartedPayload = Schema.Struct({
+  prompt: Schema.optional(Schema.String),
   nativeParentSessionId: Schema.optional(
     TrimmedNonEmptyStringSchema.check(Schema.isMaxLength(128)),
   ),

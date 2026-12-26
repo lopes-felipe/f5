@@ -9,12 +9,11 @@ import {
   createRoute,
   createRouter,
 } from "@tanstack/react-router";
-import { useMemo } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
-import { displayProfilePatchFor, parsePersistedAppSettings, useAppSettings } from "../appSettings";
+import { displayProfilePatchFor, parsePersistedAppSettings } from "../appSettings";
 import { ProjectId, ThreadId } from "@t3tools/contracts";
 import { ChatIndexRouteView } from "../components/home/ChatIndexRouteView";
 import { useCommandPaletteStore } from "../commandPaletteStore";
@@ -22,9 +21,7 @@ import { useComposerDraftStore } from "../composerDraftStore";
 import { useRecoveryStateStore } from "../recoveryStateStore";
 import { useStore } from "../store";
 import { SidebarProvider } from "../components/ui/sidebar";
-import { SettingsRouteContext } from "../components/settings/SettingsRouteContext";
 import { AboutSettings } from "../components/settings/categories/AboutSettings";
-import type { SettingsRouteValue } from "../components/settings/useSettingsRouteState";
 import type { Project, Thread } from "../types";
 
 const APP_SETTINGS_STORAGE_KEY = "t3code:app-settings:v1";
@@ -123,23 +120,10 @@ function seedStores(input?: {
 }
 
 function TestSettingsRoute() {
-  const { settings, defaults, updateSettings } = useAppSettings();
-  const value = useMemo(
-    () =>
-      ({
-        settings,
-        defaults,
-        updateSettings,
-      }) as unknown as SettingsRouteValue,
-    [defaults, settings, updateSettings],
-  );
-
   return (
-    <SettingsRouteContext.Provider value={value}>
-      <div data-testid="settings-route" className="p-6">
-        <AboutSettings />
-      </div>
-    </SettingsRouteContext.Provider>
+    <div data-testid="settings-route" className="p-6">
+      <AboutSettings />
+    </div>
   );
 }
 

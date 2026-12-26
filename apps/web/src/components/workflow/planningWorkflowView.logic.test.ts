@@ -54,10 +54,13 @@ describe("planningWorkflowView.logic", () => {
         error: "Revision failed",
         errorStage: "revision",
       },
+      branchB: { planTurnId: "plan-b", status: "revising" },
     });
 
     expect(collectPlanningWorkflowErrors(authoring)[0]?.step).toBe("Authoring · Branch A");
     expect(collectPlanningWorkflowErrors(revision)[0]?.step).toBe("Revision · Branch A");
+    expect(planningWorkflowStatusLabel(revision)).toBe("Error");
+    expect(canRetryFailedPlanningWorkflow(revision)).toBe(true);
   });
 
   it("uses the shared legacy fallback for authoring, reviews, and revision errors", () => {
@@ -106,5 +109,20 @@ describe("planningWorkflowView.logic", () => {
     });
 
     expect(planningWorkflowStatusLabel(workflow)).toBe("Revising");
+  });
+
+  it("labels branches condensing their plans to fit the merge", () => {
+    const condensing = createPlanningWorkflow({
+      branchA: { planTurnId: "plan-a", status: "revising", condenseTargetChars: 40_000 },
+      branchB: { planTurnId: "plan-b", status: "revised" },
+    });
+    expect(planningWorkflowStatusLabel(condensing)).toBe("Condensing for merge");
+
+    // A branch still revising from reviews keeps the run "Revising".
+    const mixed = createPlanningWorkflow({
+      branchA: { planTurnId: "plan-a", status: "revising", condenseTargetChars: 40_000 },
+      branchB: { planTurnId: "plan-b", status: "revising" },
+    });
+    expect(planningWorkflowStatusLabel(mixed)).toBe("Revising");
   });
 });

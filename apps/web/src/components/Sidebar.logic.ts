@@ -1,4 +1,16 @@
-import type { ProjectId, ThreadId } from "@t3tools/contracts";
+import type {
+  CodeReviewWorkflowSummary,
+  InvestigationWorkflowSummary,
+  PlanningWorkflowSummary,
+  ProjectId,
+  ThreadId,
+} from "@t3tools/contracts";
+import {
+  threadIdsForCodeReviewWorkflow,
+  threadIdsForInvestigationWorkflow,
+  threadIdsForPlanningWorkflow,
+} from "@t3tools/shared/workflowThreads";
+import { linkedRepositoryCwd } from "../hooks/useLinkedPullRequestStates";
 import {
   type ThreadStatusPill,
   hasUnseenCompletion,
@@ -375,12 +387,14 @@ export interface SidebarGitTarget {
 export function polledSidebarGitStatusCwds(
   targets: ReadonlyArray<SidebarGitTarget>,
   routeThreadId: ThreadId | null | undefined,
+  activeChatCwd?: string | null,
 ): ReadonlySet<string> {
   const cwds = new Set<string>();
   for (const target of targets)
     if (
       target.branch !== null &&
       target.cwd !== null &&
+      target.cwd !== activeChatCwd &&
       (!target.archived || target.threadId === routeThreadId)
     )
       cwds.add(target.cwd);
@@ -391,7 +405,10 @@ export interface SidebarPullRequestLinkThread {
   readonly id: ThreadId;
   readonly archived: boolean;
   readonly lookupCwd: string | null;
-  readonly pullRequests: ReadonlyArray<{ readonly url: string }> | undefined;
+  readonly externalCwds?: Readonly<Record<string, string>> | undefined;
+  readonly pullRequests:
+    | ReadonlyArray<{ readonly url: string; readonly repositoryPath?: string }>
+    | undefined;
 }
 
 /**
@@ -404,11 +421,42 @@ export function sidebarPullRequestLinkTargets(
 ): Array<{ cwd: string | null; url: string; enabled: boolean }> {
   return threads.flatMap((thread) =>
     (thread.pullRequests ?? []).map((link) => ({
-      cwd: thread.lookupCwd,
+      cwd: linkedRepositoryCwd(thread.lookupCwd, link.repositoryPath, thread.externalCwds),
       url: link.url,
       enabled: thread.lookupCwd !== null && (!thread.archived || thread.id === routeThreadId),
     })),
   );
+}
+
+/**
+ * Workflow threads whose branch PR isn't theirs when they run without a worktree: review,
+ * investigation and document threads, and a feature's plan authors, reviewers and merge.
+ * Those run in the shared project folder, so the branch F5 records for them is whatever that
+ * folder has checked out. A feature's implementation thread, and the reviews of it, keep
+ * their branch PR: a Local implementation works on that folder's branch itself.
+ */
+export function sharedFolderWorkflowThreadIds(input: {
+  readonly planningWorkflows: ReadonlyArray<PlanningWorkflowSummary>;
+  readonly codeReviewWorkflows: ReadonlyArray<CodeReviewWorkflowSummary>;
+  readonly investigationWorkflows: ReadonlyArray<InvestigationWorkflowSummary>;
+}): ReadonlySet<ThreadId> {
+  const ids = new Set<ThreadId>();
+  for (const workflow of input.codeReviewWorkflows) {
+    for (const id of threadIdsForCodeReviewWorkflow(workflow)) ids.add(id);
+  }
+  for (const workflow of input.investigationWorkflows) {
+    for (const id of threadIdsForInvestigationWorkflow(workflow)) ids.add(id);
+  }
+  for (const workflow of input.planningWorkflows) {
+    const implementation = new Set<ThreadId | null>([
+      workflow.implementation?.threadId ?? null,
+      ...(workflow.implementation?.codeReviews.map((review) => review.threadId) ?? []),
+    ]);
+    for (const id of threadIdsForPlanningWorkflow(workflow)) {
+      if (!implementation.has(id)) ids.add(id);
+    }
+  }
+  return ids;
 }
 
 export { hasUnseenCompletion, resolveThreadStatusPill, type ThreadStatusPill };

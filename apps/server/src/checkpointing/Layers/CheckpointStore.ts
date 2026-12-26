@@ -10,7 +10,8 @@ import { gitConfigArgs } from "@t3tools/shared/git";
  *
  * @module CheckpointStoreLive
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { lstat } from "node:fs/promises";
 
 import { Effect, Layer, FileSystem, Path, Schedule } from "effect";
 
@@ -19,9 +20,15 @@ import { copiedIndexTimestampSeconds } from "../../git/copiedIndex.ts";
 import { GitCommandError } from "../../git/Errors.ts";
 import { GitServiceLive } from "../../git/Layers/GitService.ts";
 import { GitService, type ExecuteGitInput } from "../../git/Services/GitService.ts";
-import { CheckpointStore, type CheckpointStoreShape } from "../Services/CheckpointStore.ts";
+import {
+  CheckpointStore,
+  type CheckpointStoreShape,
+  type DiffCheckpointsInput,
+} from "../Services/CheckpointStore.ts";
 import { CheckpointRef } from "@t3tools/contracts";
 import { batchLiteralPathspecs, isGitImport, parseNumstatPaths } from "../Diffs.ts";
+import { CHECKPOINT_REFS_PREFIX } from "../Utils.ts";
+import { checkpointStagingTimeoutMs } from "../captureTimeouts.ts";
 
 // Path lists are small next to patches; a bound keeps a pathological history from hanging diffs.
 const AUTHORED_PATHS_MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
@@ -29,6 +36,74 @@ const AUTHORED_PATHS_MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
 export const AUTHORED_PATHS_MAX_COMMITS = 200;
 const AUTHORED_PATHS_TIMEOUT_MS = 5_000;
 const AUTHORED_PATHS_CACHE_SIZE = 64;
+
+const FINGERPRINT_MAX_OUTPUT_BYTES = 1024 * 1024;
+const FINGERPRINT_MAX_ENTRIES = 2_000;
+
+/** The first `count` space-separated fields of a status record, then the rest (its path). */
+function splitStatusFields(record: string, count: number): string[] | null {
+  const parts: string[] = [];
+  let start = 0;
+  for (let index = 0; index < count; index++) {
+    const end = record.indexOf(" ", start);
+    if (end < 0) return null;
+    parts.push(record.slice(start, end));
+    start = end + 1;
+  }
+  parts.push(record.slice(start));
+  return parts;
+}
+
+/**
+ * Parses `git status --porcelain=v2 -z --branch` output for a workspace fingerprint, or
+ * returns null when the listing cannot describe what a capture would record: an unborn
+ * HEAD, a conflict, a submodule entry, a collapsed untracked directory (its own stat does
+ * not change when a file deep inside it does), a name that is not valid UTF-8, or more
+ * than {@link FINGERPRINT_MAX_ENTRIES} entries. Paths are relative to the repository root.
+ */
+export function parseFingerprintStatus(stdout: string): {
+  readonly head: string;
+  readonly records: ReadonlyArray<string>;
+  readonly paths: ReadonlyArray<string>;
+} | null {
+  const fields = stdout.split("\0");
+  let head: string | null = null;
+  const records: string[] = [];
+  const paths: string[] = [];
+  for (let index = 0; index < fields.length; index++) {
+    const field = fields[index]!;
+    if (field.length === 0) continue;
+    if (field.includes("�")) return null;
+    if (field.startsWith("# ")) {
+      if (field.startsWith("# branch.oid ")) head = field.slice("# branch.oid ".length);
+      continue;
+    }
+    if (field.startsWith("? ")) {
+      const entry = field.slice(2);
+      if (entry.endsWith("/")) return null;
+      records.push(field);
+      paths.push(entry);
+    } else if (field.startsWith("1 ") || field.startsWith("2 ")) {
+      const renamed = field.startsWith("2 ");
+      const parts = splitStatusFields(field, renamed ? 9 : 8);
+      if (parts === null || !parts[2]!.startsWith("N")) return null;
+      paths.push(parts.at(-1)!);
+      if (renamed) {
+        const original = fields[++index];
+        if (original === undefined || original.includes("�")) return null;
+        records.push(`${field}\0${original}`);
+        paths.push(original);
+      } else {
+        records.push(field);
+      }
+    } else {
+      return null;
+    }
+    if (records.length > FINGERPRINT_MAX_ENTRIES) return null;
+  }
+  if (head === null || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(head)) return null;
+  return { head, records: records.toSorted(), paths };
+}
 
 function isSafeCheckpointRef(ref: string): boolean {
   if (!ref.startsWith("refs/") || /\s/.test(ref)) return false;
@@ -57,6 +132,7 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
   const git = yield* GitService;
   /** The git-import filter's answer per checkpoint pair, oldest first. */
   const authoredPathsCache = new Map<string, ReadonlyArray<ReadonlyArray<string>> | null>();
+  const untrackedCacheSupport = new Map<string, boolean>();
 
   // Set fsync first: Git 2.36 ignores an unknown batch without resetting the method.
   // Git documents batch/fsync equivalence on macOS HFS+/APFS and Windows NTFS/ReFS;
@@ -169,7 +245,7 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
         ["sparse.expectFilesOutsideOfPatterns", "false"],
       ]);
 
-      yield* Effect.acquireUseRelease(
+      return yield* Effect.acquireUseRelease(
         fs.makeTempDirectory({ prefix: "t3-fs-checkpoint-" }),
         (tempDir) =>
           Effect.gen(function* () {
@@ -188,23 +264,48 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
             const capturedHead = yield* resolveHeadCommit(input.cwd);
             const headExists = capturedHead !== null;
             // An ignored workspace is a normal outcome, so settle it before any index work.
-            // Pass the path as an argument: outside a repository Git exits before reading
-            // stdin, and a late stdin write then fails with an unhandled EPIPE.
-            const ignoreCheck = yield* executeCapture({
+            // The working-tree root is never ignored. A subdirectory is probed as
+            // "../<name>" rather than ".", because Git adds a trailing slash to "." that a
+            // blank or whitespace-only ignore line (such as a CRLF blank line) matches.
+            const prefixResult = yield* executeCapture({
               operation,
               cwd: input.cwd,
-              args: ["check-ignore", "--no-index", "--", "."],
+              args: ["rev-parse", "--show-prefix"],
               allowNonZeroExit: true,
             });
-            if (ignoreCheck.code !== 0 && ignoreCheck.code !== 1) {
+            if (prefixResult.code !== 0) {
               return yield* new GitCommandError({
                 operation,
-                command: "git check-ignore",
+                command: "git rev-parse --show-prefix",
                 cwd: input.cwd,
-                detail: ignoreCheck.stderr.trim() || "git check-ignore failed.",
+                detail: prefixResult.stderr.trim() || "git rev-parse --show-prefix failed.",
               });
             }
-            const workspaceIgnored = ignoreCheck.code === 0 && ignoreCheck.stdout.trim() === ".";
+            const workspacePrefix = prefixResult.stdout.replace(/\n$/u, "");
+            const workspaceProbe =
+              workspacePrefix === ""
+                ? null
+                : `../${workspacePrefix.replace(/\/$/u, "").split("/").at(-1)}`;
+            let workspaceIgnored = false;
+            if (workspaceProbe !== null) {
+              // Pass the path as an argument: outside a repository Git exits before reading
+              // stdin, and a late stdin write then fails with an unhandled EPIPE.
+              const ignoreCheck = yield* executeCapture({
+                operation,
+                cwd: input.cwd,
+                args: ["check-ignore", "--no-index", "--", workspaceProbe],
+                allowNonZeroExit: true,
+              });
+              if (ignoreCheck.code !== 0 && ignoreCheck.code !== 1) {
+                return yield* new GitCommandError({
+                  operation,
+                  command: "git check-ignore",
+                  cwd: input.cwd,
+                  detail: ignoreCheck.stderr.trim() || "git check-ignore failed.",
+                });
+              }
+              workspaceIgnored = ignoreCheck.code === 0;
+            }
             // HEAD omits staged-only paths. Seed just this workspace's additions so
             // unrelated staged changes elsewhere in the repository stay out.
             const ignoredAdditions = workspaceIgnored
@@ -258,6 +359,10 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
               allowNonZeroExit: true,
             });
             const sparse = sparseResult.stdout.trim() === "true";
+            // `git status` never inspects assume-unchanged or skip-worktree entries, so a
+            // fingerprint can stand in for this capture only once the index is known to
+            // have none.
+            let indexFlagsClean = false;
             if (headExists) {
               const reused = yield* Effect.gen(function* () {
                 const source = yield* executeCapture({
@@ -320,6 +425,7 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
                     }
                   },
                 });
+                indexFlagsClean = !specialFlags;
                 if (specialFlags) return false;
                 if (sparse && skipped.length > 0) {
                   let hasSelected = false;
@@ -389,6 +495,31 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
               });
             }
 
+            let useUntrackedCache = untrackedCacheSupport.get(input.cwd);
+            if (useUntrackedCache === undefined) {
+              useUntrackedCache = yield* Effect.gen(function* () {
+                const workspaceInfo = yield* fs.stat(input.cwd);
+                const scratchInfo = yield* fs.stat(tempDir);
+                if (workspaceInfo.dev !== scratchInfo.dev) return false;
+                // Git creates mtime-test-* files in its work tree during the probe.
+                // Keep them out of the user's files even when Git is interrupted.
+                const result = yield* executeCaptureOnce({
+                  operation,
+                  cwd: input.cwd,
+                  args: ["--work-tree", tempDir, "update-index", "--test-untracked-cache"],
+                  env: commitEnv,
+                  allowNonZeroExit: true,
+                  // Git waits across multiple mtime ticks during this test.
+                  timeoutMs: 12_000,
+                });
+                return result.code === 0;
+              }).pipe(Effect.orElseSucceed(() => undefined));
+              if (useUntrackedCache !== undefined) {
+                if (untrackedCacheSupport.size >= 256)
+                  untrackedCacheSupport.delete(untrackedCacheSupport.keys().next().value!);
+                untrackedCacheSupport.set(input.cwd, useUntrackedCache);
+              }
+            }
             const stageFiles = (exclusions: ReadonlyArray<string>) =>
               executeCapture({
                 operation,
@@ -396,6 +527,8 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
                 args: [
                   ...durableWrite,
                   ...indexConfig,
+                  "-c",
+                  useUntrackedCache ? "core.untrackedCache=true" : "core.untrackedCache=false",
                   "add",
                   ...(sparse ? ["--sparse"] : []),
                   // add -A rejects an ignored directory even when it holds tracked files.
@@ -408,9 +541,12 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
                 // Durable object writes on NTFS can exceed the normal command
                 // deadline for large checkpoints. Keep staging bounded without
                 // weakening fsync or changing deadlines for other Git commands.
-                timeoutMs: platform === "win32" ? 120_000 : 30_000,
+                timeoutMs: checkpointStagingTimeoutMs(platform),
               });
-            yield* stageFiles([]).pipe(
+            const excluded = (input.excludePaths ?? []).map(
+              (entry) => ":(exclude,literal)" + entry,
+            );
+            yield* stageFiles(excluded).pipe(
               Effect.catch((error) => {
                 if (!/does not have a commit checked out/i.test(error.detail))
                   return Effect.fail(error);
@@ -450,7 +586,7 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
                     else if (head.code !== 0) return yield* error;
                   }
                   if (exclusions.length === 0) return yield* error;
-                  return exclusions;
+                  return [...excluded, ...exclusions];
                 }).pipe(
                   Effect.timeoutOrElse({
                     duration: "5 seconds",
@@ -525,8 +661,19 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
             yield* executeCapture({
               operation,
               cwd: input.cwd,
-              args: [...durableWrite, "update-ref", "--", input.checkpointRef, commitOid],
+              args: [
+                ...durableWrite,
+                ...gitConfigArgs([["core.hooksPath", tempDir]]),
+                "update-ref",
+                "--",
+                input.checkpointRef,
+                commitOid,
+              ],
             });
+            return {
+              commitOid,
+              reusable: !sparse && !workspaceIgnored && indexFlagsClean,
+            } as const;
           }),
         (tempDir) => fs.remove(tempDir, { recursive: true }),
       ).pipe(
@@ -547,6 +694,141 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
     resolveCheckpointCommit(input.cwd, input.checkpointRef).pipe(
       Effect.map((commit) => commit !== null),
     );
+
+  const fingerprintWorkspace: CheckpointStoreShape["fingerprintWorkspace"] = (input) =>
+    Effect.gen(function* () {
+      const operation = "CheckpointStore.fingerprintWorkspace";
+      const excludePaths = [...(input.excludePaths ?? [])].toSorted();
+      const pathspecs = ["--", ".", ...excludePaths.map((entry) => ":(exclude,literal)" + entry)];
+      // Never takes the index lock: this runs beside the user's own Git.
+      const env = { GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C", LANGUAGE: "C" };
+      const locations = yield* git.execute({
+        operation,
+        cwd: input.cwd,
+        args: ["rev-parse", "--show-toplevel", "--path-format=absolute", "--git-path", "index"],
+        env,
+      });
+      const [root = "", indexPath = ""] = locations.stdout.split(/\r?\n/);
+      if (root.length === 0 || indexPath.length === 0) return null;
+      const status = yield* git.execute({
+        operation,
+        cwd: input.cwd,
+        args: [
+          "status",
+          "--porcelain=v2",
+          "-z",
+          "--branch",
+          "--untracked-files=normal",
+          // A capture records a submodule's commit, never its worktree.
+          "--ignore-submodules=dirty",
+          ...pathspecs,
+        ],
+        env,
+        maxOutputBytes: FINGERPRINT_MAX_OUTPUT_BYTES,
+      });
+      const parsed = parseFingerprintStatus(status.stdout);
+      if (parsed === null) return null;
+      if (input.commitOid !== undefined) {
+        // The commit must change exactly the paths the listing shows as changed, so an
+        // edit made and undone while it was captured cannot pass for this state.
+        const committed = yield* git.execute({
+          operation,
+          cwd: input.cwd,
+          args: [
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            "--ignore-submodules=dirty",
+            parsed.head,
+            input.commitOid,
+            ...pathspecs,
+          ],
+          env,
+          maxOutputBytes: FINGERPRINT_MAX_OUTPUT_BYTES,
+        });
+        const changed = new Set(committed.stdout.split("\0").filter((entry) => entry.length > 0));
+        const listed = new Set(parsed.paths);
+        if (changed.size !== listed.size || [...listed].some((entry) => !changed.has(entry)))
+          return null;
+      }
+      const signature = (target: string, label: string) =>
+        lstat(target, { bigint: true }).then(
+          (stat) =>
+            `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.ino}:${stat.mode}:${label}`,
+          () => `absent:${label}`,
+        );
+      const [indexSignature, ...signatures] = yield* Effect.tryPromise(() =>
+        Promise.all([
+          // Setting assume-unchanged or skip-worktree rewrites the index, which `git
+          // status` would otherwise not notice.
+          signature(indexPath, "index"),
+          ...parsed.paths.map((entry) => signature(path.join(root, entry), entry)),
+        ]),
+      );
+      return createHash("sha256")
+        .update(
+          JSON.stringify([
+            parsed.head,
+            parsed.records,
+            indexSignature,
+            signatures.toSorted(),
+            excludePaths,
+          ]),
+        )
+        .digest("hex");
+    }).pipe(Effect.orElseSucceed(() => null));
+
+  const makeCheckpointHooksPath = (operation: string) => {
+    const directory = fs.makeTempDirectory({ prefix: "f5-checkpoint-hooks-" });
+    return directory.pipe(
+      Effect.mapError(
+        (cause) =>
+          new CheckpointInvariantError({
+            operation,
+            detail: "Could not create an empty Git hooks directory.",
+            cause,
+          }),
+      ),
+    );
+  };
+
+  const reuseCheckpoint: CheckpointStoreShape["reuseCheckpoint"] = (input) =>
+    Effect.gen(function* () {
+      const operation = "CheckpointStore.reuseCheckpoint";
+      if (
+        !isSafeCheckpointRef(input.sourceRef) ||
+        !isSafeCheckpointRef(input.targetRef) ||
+        !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(input.sourceOid)
+      )
+        return yield* new CheckpointInvariantError({
+          operation,
+          detail: "Invalid checkpoint ref or object id for reuse.",
+        });
+      const result = yield* Effect.acquireUseRelease(
+        makeCheckpointHooksPath(operation),
+        (hooksPath) =>
+          executeCapture({
+            operation,
+            cwd: input.cwd,
+            args: [
+              ...durableWrite,
+              ...gitConfigArgs([["core.hooksPath", hooksPath]]),
+              "update-ref",
+              "--stdin",
+            ],
+            stdin:
+              "start\n" +
+              `verify ${input.sourceRef} ${input.sourceOid}\n` +
+              `update ${input.targetRef} ${input.sourceOid}\n` +
+              "prepare\ncommit\n",
+            allowNonZeroExit: true,
+          }),
+        (hooksPath) => fs.remove(hooksPath, { recursive: true }).pipe(Effect.orDie),
+      );
+      return result.code === 0;
+    });
 
   const readCheckpointRefs: CheckpointStoreShape["readCheckpointRefs"] = (input) =>
     Effect.gen(function* () {
@@ -582,6 +864,40 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
       return resolved;
     });
 
+  const listCheckpointRefs: NonNullable<CheckpointStoreShape["listCheckpointRefs"]> = (input) =>
+    Effect.gen(function* () {
+      const result = yield* git.execute({
+        operation: "CheckpointStore.listCheckpointRefs",
+        cwd: input.cwd,
+        args: [
+          "for-each-ref",
+          "--format=%(refname)%09%(objectname)%09%(symref)",
+          `${CHECKPOINT_REFS_PREFIX}/`,
+        ],
+        maxOutputBytes: 64 * 1024 * 1024,
+      });
+      const resolved: Record<string, string> = {};
+      for (const line of result.stdout.split("\n")) {
+        if (!line) continue;
+        const [ref, oid, symref] = line.split("\t");
+        if (
+          !ref ||
+          !isSafeCheckpointRef(ref) ||
+          !oid ||
+          !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(oid)
+        )
+          return yield* new CheckpointInvariantError({
+            operation: "CheckpointStore.listCheckpointRefs",
+            detail: "Git returned an invalid checkpoint ref listing.",
+          });
+        // F5 never writes symbolic refs here; one listed with its target's
+        // object id must never be handed to a deletion.
+        if (symref) continue;
+        resolved[ref] = oid;
+      }
+      return resolved;
+    });
+
   const restoreCheckpoint: CheckpointStoreShape["restoreCheckpoint"] = (input) =>
     Effect.gen(function* () {
       const operation = "CheckpointStore.restoreCheckpoint";
@@ -596,6 +912,10 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
         return false;
       }
 
+      const pathspecs = [
+        ".",
+        ...(input.excludePaths ?? []).map((entry) => ":(exclude,literal)" + entry),
+      ];
       // Restoring away the last tracked file removes a nested workspace directory, and on
       // Windows the clean can remove './' and still exit 0. Recreate it after each step.
       const recreateWorkspace = fs.makeDirectory(input.cwd, { recursive: true }).pipe(
@@ -611,13 +931,13 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
       yield* git.execute({
         operation,
         cwd: input.cwd,
-        args: ["restore", "--source", commitOid, "--worktree", "--staged", "--", "."],
+        args: ["restore", "--source", commitOid, "--worktree", "--staged", "--", ...pathspecs],
       });
       yield* recreateWorkspace;
       yield* git.execute({
         operation,
         cwd: input.cwd,
-        args: ["clean", "-fd", "--", "."],
+        args: ["clean", "-fd", "--", ...pathspecs],
       });
       yield* recreateWorkspace;
 
@@ -626,14 +946,14 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
         yield* git.execute({
           operation,
           cwd: input.cwd,
-          args: ["reset", "--quiet", "--", "."],
+          args: ["reset", "--quiet", "--", ...pathspecs],
         });
       }
 
       return true;
     });
 
-  const diffCheckpoints: CheckpointStoreShape["diffCheckpoints"] = (input) =>
+  const diffCheckpoints = (input: DiffCheckpointsInput, onText?: (text: string) => void) =>
     Effect.gen(function* () {
       const operation = "CheckpointStore.diffCheckpoints";
 
@@ -657,18 +977,22 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
       }
 
       const whitespace = input.options?.ignoreWhitespace === true ? ["--ignore-all-space"] : [];
-      const patch = (pathspecs: ReadonlyArray<string>) =>
-        git
+      const prefix = input.options?.repositoryPath ? input.options.repositoryPath + "/" : "";
+      const patch = (pathspecs: ReadonlyArray<string>) => {
+        const decoder = new TextDecoder();
+        return git
           .execute({
             operation,
             cwd: input.cwd,
             args: [
+              "-c",
+              "diff.suppressBlankEmpty=false",
               "diff",
               "--patch",
               "--find-renames",
               "--relative",
-              "--src-prefix=a/",
-              "--dst-prefix=b/",
+              "--src-prefix=a/" + prefix,
+              "--dst-prefix=b/" + prefix,
               ...(input.options?.minimal === false ? [] : ["--minimal"]),
               "--no-color",
               ...whitespace,
@@ -677,8 +1001,23 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
               "--",
               ...pathspecs,
             ],
+            ...(onText
+              ? {
+                  timeoutMs: 5 * 60_000,
+                  useProcessPool: true,
+                  onStdoutChunk: (chunk: Uint8Array) =>
+                    onText(decoder.decode(chunk, { stream: true })),
+                }
+              : {}),
           })
-          .pipe(Effect.map((result) => result.stdout));
+          .pipe(
+            Effect.map((result) => {
+              if (!onText) return result.stdout;
+              onText(decoder.decode());
+              return "";
+            }),
+          );
+      };
 
       if (input.options?.excludeGitImports !== true) return yield* patch([]);
       // Filtering is best effort: when it cannot run, the complete diff still loads. Commits
@@ -701,7 +1040,7 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
       const patches = yield* Effect.forEach(
         batchLiteralPathspecs(retained),
         (pathspecs) => patch(pathspecs),
-        { concurrency: 4 },
+        { concurrency: onText ? 1 : 4 },
       );
       return patches.join("");
     });
@@ -837,21 +1176,36 @@ const makeCheckpointStore = Effect.fn("makeCheckpointStore")(function* (platform
           });
         deletions.push(`delete ${ref}${expected ? ` ${expected}` : ""}\n`);
       }
-      yield* git.execute({
-        operation,
-        cwd: input.cwd,
-        args: ["update-ref", "--stdin"],
-        stdin: `start\n${deletions.join("")}prepare\ncommit\n`,
-      });
+      yield* Effect.acquireUseRelease(
+        makeCheckpointHooksPath(operation),
+        (hooksPath) =>
+          git.execute({
+            operation,
+            cwd: input.cwd,
+            // --no-deref: a symbolic ref is deleted itself, never its target.
+            args: [
+              ...gitConfigArgs([["core.hooksPath", hooksPath]]),
+              "update-ref",
+              "--no-deref",
+              "--stdin",
+            ],
+            stdin: `start\n${deletions.join("")}prepare\ncommit\n`,
+          }),
+        (hooksPath) => fs.remove(hooksPath, { recursive: true }).pipe(Effect.orDie),
+      );
     });
 
   return {
     isGitRepository,
     captureCheckpoint,
+    fingerprintWorkspace,
+    reuseCheckpoint,
     hasCheckpointRef,
     readCheckpointRefs,
+    listCheckpointRefs,
     restoreCheckpoint,
     diffCheckpoints,
+    streamCheckpointDiff: (input, onText) => diffCheckpoints(input, onText).pipe(Effect.asVoid),
     deleteCheckpointRefs,
   } satisfies CheckpointStoreShape;
 });

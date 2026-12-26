@@ -14,11 +14,13 @@ import { Route as ChatIndexRouteImport } from './routes/_chat.index'
 import { Route as ChatWorktreesRouteImport } from './routes/_chat.worktrees'
 import { Route as ChatUsageRouteImport } from './routes/_chat.usage'
 import { Route as ChatUpstreamRouteImport } from './routes/_chat.upstream'
+import { Route as ChatSystemRouteImport } from './routes/_chat.system'
 import { Route as ChatSettingsRouteImport } from './routes/_chat.settings'
 import { Route as ChatScheduledRouteImport } from './routes/_chat.scheduled'
 import { Route as ChatPullRequestsRouteImport } from './routes/_chat.pull-requests'
 import { Route as ChatNewRouteImport } from './routes/_chat.new'
 import { Route as ChatBotsRouteImport } from './routes/_chat.bots'
+import { Route as ChatArchiveRouteImport } from './routes/_chat.archive'
 import { Route as ChatThreadIdRouteImport } from './routes/_chat.$threadId'
 import { Route as ChatWorkflowWorkflowIdRouteImport } from './routes/_chat.workflow.$workflowId'
 import { Route as ChatInvestigationWorkflowIdRouteImport } from './routes/_chat.investigation.$workflowId'
@@ -49,6 +51,11 @@ const ChatUpstreamRoute = ChatUpstreamRouteImport.update({
   path: '/upstream',
   getParentRoute: () => ChatRoute,
 } as any)
+const ChatSystemRoute = ChatSystemRouteImport.update({
+  id: '/system',
+  path: '/system',
+  getParentRoute: () => ChatRoute,
+} as any)
 const ChatSettingsRoute = ChatSettingsRouteImport.update({
   id: '/settings',
   path: '/settings',
@@ -72,6 +79,11 @@ const ChatNewRoute = ChatNewRouteImport.update({
 const ChatBotsRoute = ChatBotsRouteImport.update({
   id: '/bots',
   path: '/bots',
+  getParentRoute: () => ChatRoute,
+} as any)
+const ChatArchiveRoute = ChatArchiveRouteImport.update({
+  id: '/archive',
+  path: '/archive',
   getParentRoute: () => ChatRoute,
 } as any)
 const ChatThreadIdRoute = ChatThreadIdRouteImport.update({
@@ -105,11 +117,13 @@ const ChatCodeReviewWorkflowIdRoute =
 export interface FileRoutesByFullPath {
   '/': typeof ChatIndexRoute
   '/$threadId': typeof ChatThreadIdRoute
+  '/archive': typeof ChatArchiveRoute
   '/bots': typeof ChatBotsRoute
   '/new': typeof ChatNewRoute
   '/pull-requests': typeof ChatPullRequestsRoute
   '/scheduled': typeof ChatScheduledRoute
   '/settings': typeof ChatSettingsRoute
+  '/system': typeof ChatSystemRoute
   '/upstream': typeof ChatUpstreamRoute
   '/usage': typeof ChatUsageRoute
   '/worktrees': typeof ChatWorktreesRoute
@@ -120,11 +134,13 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/$threadId': typeof ChatThreadIdRoute
+  '/archive': typeof ChatArchiveRoute
   '/bots': typeof ChatBotsRoute
   '/new': typeof ChatNewRoute
   '/pull-requests': typeof ChatPullRequestsRoute
   '/scheduled': typeof ChatScheduledRoute
   '/settings': typeof ChatSettingsRoute
+  '/system': typeof ChatSystemRoute
   '/upstream': typeof ChatUpstreamRoute
   '/usage': typeof ChatUsageRoute
   '/worktrees': typeof ChatWorktreesRoute
@@ -138,11 +154,13 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_chat': typeof ChatRouteWithChildren
   '/_chat/$threadId': typeof ChatThreadIdRoute
+  '/_chat/archive': typeof ChatArchiveRoute
   '/_chat/bots': typeof ChatBotsRoute
   '/_chat/new': typeof ChatNewRoute
   '/_chat/pull-requests': typeof ChatPullRequestsRoute
   '/_chat/scheduled': typeof ChatScheduledRoute
   '/_chat/settings': typeof ChatSettingsRoute
+  '/_chat/system': typeof ChatSystemRoute
   '/_chat/upstream': typeof ChatUpstreamRoute
   '/_chat/usage': typeof ChatUsageRoute
   '/_chat/worktrees': typeof ChatWorktreesRoute
@@ -157,11 +175,13 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/$threadId'
+    | '/archive'
     | '/bots'
     | '/new'
     | '/pull-requests'
     | '/scheduled'
     | '/settings'
+    | '/system'
     | '/upstream'
     | '/usage'
     | '/worktrees'
@@ -172,11 +192,13 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/$threadId'
+    | '/archive'
     | '/bots'
     | '/new'
     | '/pull-requests'
     | '/scheduled'
     | '/settings'
+    | '/system'
     | '/upstream'
     | '/usage'
     | '/worktrees'
@@ -189,11 +211,13 @@ export interface FileRouteTypes {
     | '__root__'
     | '/_chat'
     | '/_chat/$threadId'
+    | '/_chat/archive'
     | '/_chat/bots'
     | '/_chat/new'
     | '/_chat/pull-requests'
     | '/_chat/scheduled'
     | '/_chat/settings'
+    | '/_chat/system'
     | '/_chat/upstream'
     | '/_chat/usage'
     | '/_chat/worktrees'
@@ -245,6 +269,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ChatUpstreamRouteImport
       parentRoute: typeof ChatRoute
     }
+    '/_chat/system': {
+      id: '/_chat/system'
+      path: '/system'
+      fullPath: '/system'
+      preLoaderRoute: typeof ChatSystemRouteImport
+      parentRoute: typeof ChatRoute
+    }
     '/_chat/settings': {
       id: '/_chat/settings'
       path: '/settings'
@@ -278,6 +309,13 @@ declare module '@tanstack/react-router' {
       path: '/bots'
       fullPath: '/bots'
       preLoaderRoute: typeof ChatBotsRouteImport
+      parentRoute: typeof ChatRoute
+    }
+    '/_chat/archive': {
+      id: '/_chat/archive'
+      path: '/archive'
+      fullPath: '/archive'
+      preLoaderRoute: typeof ChatArchiveRouteImport
       parentRoute: typeof ChatRoute
     }
     '/_chat/$threadId': {
@@ -320,11 +358,13 @@ declare module '@tanstack/react-router' {
 
 interface ChatRouteChildren {
   ChatThreadIdRoute: typeof ChatThreadIdRoute
+  ChatArchiveRoute: typeof ChatArchiveRoute
   ChatBotsRoute: typeof ChatBotsRoute
   ChatNewRoute: typeof ChatNewRoute
   ChatPullRequestsRoute: typeof ChatPullRequestsRoute
   ChatScheduledRoute: typeof ChatScheduledRoute
   ChatSettingsRoute: typeof ChatSettingsRoute
+  ChatSystemRoute: typeof ChatSystemRoute
   ChatUpstreamRoute: typeof ChatUpstreamRoute
   ChatUsageRoute: typeof ChatUsageRoute
   ChatWorktreesRoute: typeof ChatWorktreesRoute
@@ -337,11 +377,13 @@ interface ChatRouteChildren {
 
 const ChatRouteChildren: ChatRouteChildren = {
   ChatThreadIdRoute: ChatThreadIdRoute,
+  ChatArchiveRoute: ChatArchiveRoute,
   ChatBotsRoute: ChatBotsRoute,
   ChatNewRoute: ChatNewRoute,
   ChatPullRequestsRoute: ChatPullRequestsRoute,
   ChatScheduledRoute: ChatScheduledRoute,
   ChatSettingsRoute: ChatSettingsRoute,
+  ChatSystemRoute: ChatSystemRoute,
   ChatUpstreamRoute: ChatUpstreamRoute,
   ChatUsageRoute: ChatUsageRoute,
   ChatWorktreesRoute: ChatWorktreesRoute,

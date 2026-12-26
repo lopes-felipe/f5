@@ -30,7 +30,8 @@ final class AuthorizationTests: XCTestCase {
     ] {
       XCTAssertEqual(computerAppTier(id), "blocked")
     }
-    XCTAssertEqual(computerAppTier("com.1password.1password"), "view")
+    XCTAssertEqual(computerAppTier("com.1password.1password"), "blocked")
+    XCTAssertEqual(computerAppTier("com.agilebits.onepassword7"), "blocked")
     XCTAssertEqual(computerAppTier("com.apple.Terminal"), "click")
     XCTAssertTrue(computerAppIsBrowser("com.google.Chrome"))
   }

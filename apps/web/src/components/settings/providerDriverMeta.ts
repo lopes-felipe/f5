@@ -1,4 +1,18 @@
-import { ProviderDriverKind } from "@t3tools/contracts";
+import {
+  AcpSettings,
+  ANTIGRAVITY_AUTH_METHODS,
+  ANTIGRAVITY_EXPOSED_AUTH_METHODS,
+  AntigravitySettings,
+  ClaudeSettings,
+  CodexSettings,
+  CursorSettings,
+  GrokSettings,
+  MuseSettings,
+  OpenCodeSettings,
+  PiSettings,
+  ProviderDriverKind,
+} from "@t3tools/contracts";
+import type { Schema } from "effect";
 import {
   ACPRegistryIcon,
   Gemini,
@@ -22,11 +36,23 @@ import {
 export interface DriverFieldDef {
   readonly key: string;
   readonly label: string;
+  readonly schema: Schema.Decoder<unknown>;
   readonly placeholder?: string;
   readonly description?: string;
-  readonly type?: "text" | "password";
-  readonly format?: "json-array" | "json-record";
+  readonly type?: "text" | "password" | "select";
+  readonly format?: "json-array" | "json-record" | "number";
   readonly required?: boolean;
+  /** `select` choices. */
+  readonly options?: ReadonlyArray<{ readonly value: string; readonly label: string }>;
+  /** Value shown when the config omits the key (the schema default). */
+  readonly defaultValue?: string;
+  /** Shown only when another field has this value (its default counts). */
+  readonly visibleWhen?: { readonly key: string; readonly equals: string };
+  /**
+   * `password` fields stored as a server secret: the config carries only this presence flag.
+   * Leaving the field blank keeps the stored secret; clearing it deletes the secret.
+   */
+  readonly redactedKey?: string;
 }
 
 /**
@@ -39,6 +65,10 @@ export interface DriverOption {
   readonly label: string;
   readonly icon: Icon;
   readonly fields: readonly DriverFieldDef[];
+  /** Secondary line in the add-instance picker. */
+  readonly subtitle?: string;
+  /** Extra picker search terms, e.g. the model family a harness serves. */
+  readonly keywords?: readonly string[];
   /**
    * Optional short label rendered as a `variant="warning"` badge next to
    * the instance title. Used to flag drivers that still ship under an
@@ -57,6 +87,7 @@ export const DRIVER_OPTIONS: readonly DriverOption[] = [
     fields: [
       {
         key: "command",
+        schema: AcpSettings.fields.command,
         label: "Command",
         placeholder: "/path/to/agent",
         required: true,
@@ -64,6 +95,7 @@ export const DRIVER_OPTIONS: readonly DriverOption[] = [
       },
       {
         key: "args",
+        schema: AcpSettings.fields.args,
         label: "Arguments (JSON)",
         placeholder: '["--acp"]',
         format: "json-array",
@@ -71,6 +103,7 @@ export const DRIVER_OPTIONS: readonly DriverOption[] = [
       },
       {
         key: "env",
+        schema: AcpSettings.fields.env,
         label: "Environment defaults (JSON)",
         placeholder: '{"AGENT_HOME":"/path/to/home"}',
         format: "json-record",
@@ -87,12 +120,14 @@ export const DRIVER_OPTIONS: readonly DriverOption[] = [
     fields: [
       {
         key: "binaryPath",
+        schema: PiSettings.fields.binaryPath,
         label: "Binary path",
         placeholder: "pi",
         description: "Pi 0.80.5 or newer, installed on the server machine.",
       },
       {
         key: "launchArgs",
+        schema: PiSettings.fields.launchArgs,
         label: "Launch arguments",
         placeholder: "--provider vendor --model model-id",
         description:
@@ -100,7 +135,38 @@ export const DRIVER_OPTIONS: readonly DriverOption[] = [
       },
     ],
   },
-  { value: ProviderDriverKind.make("antigravity"), label: "Antigravity", icon: Gemini, fields: [] },
+  {
+    value: ProviderDriverKind.make("antigravity"),
+    label: "Antigravity",
+    subtitle: "Google Gemini models",
+    keywords: ["gemini", "google", "neon"],
+    icon: Gemini,
+    fields: [
+      {
+        key: "authMethod",
+        schema: AntigravitySettings.fields.authMethod,
+        label: "Sign-in method",
+        type: "select",
+        defaultValue: "oauth-personal",
+        options: ANTIGRAVITY_AUTH_METHODS.filter((method) =>
+          (ANTIGRAVITY_EXPOSED_AUTH_METHODS as ReadonlyArray<string>).includes(method.value),
+        ),
+        description:
+          "Google accounts use your subscription. API keys are billed per token by Google.",
+      },
+      {
+        key: "apiKey",
+        schema: AntigravitySettings.fields.apiKey,
+        label: "Gemini API key",
+        type: "password",
+        redactedKey: "apiKeyRedacted",
+        visibleWhen: { key: "authMethod", equals: "gemini-api-key" },
+        placeholder: "Paste a Gemini API key",
+        description:
+          "Stored separately on the server, never in settings files. Connect in the account panel to verify it. Commands the agent runs can read the key from their environment.",
+      },
+    ],
+  },
   {
     value: ProviderDriverKind.make("codex"),
     label: "Codex",
@@ -108,6 +174,7 @@ export const DRIVER_OPTIONS: readonly DriverOption[] = [
     fields: [
       {
         key: "binaryPath",
+        schema: CodexSettings.fields.binaryPath,
         label: "Binary path",
         placeholder: "codex",
         description:
@@ -115,12 +182,14 @@ export const DRIVER_OPTIONS: readonly DriverOption[] = [
       },
       {
         key: "homePath",
+        schema: CodexSettings.fields.homePath,
         label: "CODEX_HOME path",
         placeholder: "~/.codex",
         description: "Custom Codex home and config directory.",
       },
       {
         key: "shadowHomePath",
+        schema: CodexSettings.fields.shadowHomePath,
         label: "Shadow home path",
         placeholder: "~/.codex-t3/personal",
         description:
@@ -128,6 +197,7 @@ export const DRIVER_OPTIONS: readonly DriverOption[] = [
       },
       {
         key: "launchArgs",
+        schema: CodexSettings.fields.launchArgs,
         label: "Launch arguments",
         placeholder: "e.g. --enable=feature-name",
         description:
@@ -142,6 +212,7 @@ export const DRIVER_OPTIONS: readonly DriverOption[] = [
     fields: [
       {
         key: "binaryPath",
+        schema: ClaudeSettings.fields.binaryPath,
         label: "Binary path",
         placeholder: "claude",
         description:
@@ -149,6 +220,7 @@ export const DRIVER_OPTIONS: readonly DriverOption[] = [
       },
       {
         key: "homePath",
+        schema: ClaudeSettings.fields.homePath,
         label: "Claude HOME path",
         placeholder: "~",
         description:
@@ -156,6 +228,7 @@ export const DRIVER_OPTIONS: readonly DriverOption[] = [
       },
       {
         key: "launchArgs",
+        schema: ClaudeSettings.fields.launchArgs,
         label: "Launch arguments",
         placeholder: "e.g. --chrome",
         description: "Additional CLI arguments passed on session start.",
@@ -170,12 +243,14 @@ export const DRIVER_OPTIONS: readonly DriverOption[] = [
     fields: [
       {
         key: "binaryPath",
+        schema: CursorSettings.fields.binaryPath,
         label: "Binary path",
         placeholder: "agent",
         description: "Path to the Cursor agent binary.",
       },
       {
         key: "apiEndpoint",
+        schema: CursorSettings.fields.apiEndpoint,
         label: "API endpoint",
         placeholder: "https://…",
         description: "Override the Cursor API endpoint for this instance.",
@@ -189,22 +264,25 @@ export const DRIVER_OPTIONS: readonly DriverOption[] = [
     fields: [
       {
         key: "binaryPath",
+        schema: OpenCodeSettings.fields.binaryPath,
         label: "Binary path",
         placeholder: "opencode",
         description: "Path to the OpenCode binary.",
       },
       {
         key: "serverUrl",
+        schema: OpenCodeSettings.fields.serverUrl,
         label: "Server URL",
         placeholder: "http://127.0.0.1:4096",
         description: "Leave blank to let T3 Code spawn the server when needed.",
       },
       {
         key: "serverPassword",
+        schema: OpenCodeSettings.fields.serverPassword,
         label: "Server password",
         placeholder: "Optional",
         type: "password",
-        description: "Stored in plain text on disk.",
+        description: "Changing the server URL clears the saved password unless you enter one.",
       },
     ],
   },
@@ -216,6 +294,7 @@ export const DRIVER_OPTIONS: readonly DriverOption[] = [
     fields: [
       {
         key: "binaryPath",
+        schema: GrokSettings.fields.binaryPath,
         label: "Binary path",
         placeholder: "grok",
         description: "Path to the Grok CLI binary.",
@@ -230,6 +309,7 @@ export const DRIVER_OPTIONS: readonly DriverOption[] = [
     fields: [
       {
         key: "binaryPath",
+        schema: MuseSettings.fields.binaryPath,
         label: "Binary path",
         placeholder: "muse",
         description:

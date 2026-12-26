@@ -32,6 +32,29 @@ index 3333333..4444444 100644
 });
 
 describe("file diff identity", () => {
+  it("preserves a blank context line at the end of the patch", () => {
+    const patch = getRenderablePatch(
+      [
+        "diff --git a/a.ts b/a.ts",
+        "--- a/a.ts",
+        "+++ b/a.ts",
+        "@@ -1,2 +1,2 @@",
+        "-old",
+        "+new",
+        " ",
+        "",
+      ].join("\n"),
+    );
+    expect(patch?.kind).toBe("files");
+    if (patch?.kind !== "files") return;
+    expect(patch.files[0]?.hunks[0]?.hunkContent).toContainEqual({
+      type: "context",
+      lines: 1,
+      additionLineIndex: 1,
+      deletionLineIndex: 1,
+    });
+  });
+
   it("keeps repository paths beginning with a or b distinct", () => {
     const patch = getRenderablePatch(`diff --git a/a/x.ts b/a/x.ts
 --- a/a/x.ts

@@ -2,6 +2,7 @@ import { MessageId, ThreadId, TurnId } from "@t3tools/contracts";
 import { describe, expect, it } from "vitest";
 
 import {
+  allocateArtifactCharBudget,
   getFinishedConsumableLatestTurn,
   latestAssistantFeedback,
   latestAssistantText,
@@ -357,5 +358,86 @@ describe("workflowArtifactFit", () => {
         thread: { estimatedContextTokens: null },
       }).fits,
     ).toBe(true);
+  });
+
+  it("uses the matching provider's reported context window", () => {
+    expect(
+      workflowArtifactFit({
+        artifacts: ["x".repeat(34_940)],
+        targetSlot,
+        thread: {
+          model: targetSlot.model,
+          estimatedContextTokens: 154_508,
+          session: { providerName: "codex", modelContextWindowTokens: 475_000 },
+        },
+      }),
+    ).toEqual({ fits: true, estimatedTokens: 8_735, availableTokens: 124_621 });
+  });
+
+  it.each([
+    { model: targetSlot.model, session: null },
+    { model: targetSlot.model, session: { providerName: "codex", modelContextWindowTokens: 0 } },
+    {
+      model: targetSlot.model,
+      session: { providerName: "claudeAgent", modelContextWindowTokens: 475_000 },
+    },
+    {
+      model: "different-codex-model",
+      session: { providerName: "codex", modelContextWindowTokens: 475_000 },
+    },
+  ] as const)(
+    "uses the static estimate without matching window metadata ($model, $session)",
+    (thread) => {
+      expect(
+        workflowArtifactFit({
+          artifacts: ["x".repeat(34_940)],
+          targetSlot,
+          thread: { ...thread, estimatedContextTokens: 154_508 },
+        }),
+      ).toEqual({ fits: false, estimatedTokens: 8_735, availableTokens: 7_746 });
+    },
+  );
+});
+
+describe("allocateArtifactCharBudget", () => {
+  it("keeps every artifact whole when they all fit", () => {
+    expect(allocateArtifactCharBudget([100, 200, 300], 1_000)).toEqual({
+      allowances: [100, 200, 300],
+      smallestExcerpt: null,
+    });
+  });
+
+  it("gives the space small artifacts leave to the one that is too long", () => {
+    expect(allocateArtifactCharBudget([100, 5_000, 200], 1_000)).toEqual({
+      allowances: [100, 700, 200],
+      smallestExcerpt: 700,
+    });
+  });
+
+  it("splits the budget evenly when every artifact is too long", () => {
+    expect(allocateArtifactCharBudget([2_000, 3_000, 4_000], 900)).toEqual({
+      allowances: [300, 300, 300],
+      smallestExcerpt: 300,
+    });
+  });
+
+  it("caps each share at the fan-in maximum unless a larger one is given", () => {
+    expect(allocateArtifactCharBudget([90_000, 90_000], 200_000).allowances).toEqual([
+      60_000, 60_000,
+    ]);
+    expect(
+      allocateArtifactCharBudget([90_000, 20_000], 100_000, Number.POSITIVE_INFINITY).allowances,
+    ).toEqual([80_000, 20_000]);
+  });
+
+  it("handles no artifacts and no budget", () => {
+    expect(allocateArtifactCharBudget([], 1_000)).toEqual({
+      allowances: [],
+      smallestExcerpt: null,
+    });
+    expect(allocateArtifactCharBudget([10, 0], 0)).toEqual({
+      allowances: [0, 0],
+      smallestExcerpt: 0,
+    });
   });
 });

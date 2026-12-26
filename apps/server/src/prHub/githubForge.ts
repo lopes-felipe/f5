@@ -2,6 +2,7 @@ import { mergeCreditRemovalEnabled, readGitHubMergeMessage } from "../git/github
 import { Effect } from "effect";
 import type { SourceControlPullRequestRef } from "@t3tools/contracts";
 import { GitHubCliError } from "../git/Errors.ts";
+import { gitHubResponseErrorKind } from "../git/githubCliError.ts";
 import { GitHubCredentialScope } from "../git/githubApi.ts";
 import type { GitHubCliShape } from "../git/Services/GitHubCli.ts";
 import {
@@ -17,6 +18,7 @@ import { SourceControlProviderError } from "../sourceControl/SourceControlProvid
 import { record, text } from "./forgeModel.ts";
 import { GITHUB_AUTO_MERGE_QUERY, gitHubAutoMergeAvailable } from "./githubAutoMerge.ts";
 import { failedGitHubWorkflowRuns, gitHubWorkflowRunOf } from "./githubChecks.ts";
+import { completionCandidates } from "./completionCandidates.ts";
 
 export function makeGitHubForge(github: GitHubCliShape, cwd: string): ForgeProvider {
   const scope = <A>(
@@ -75,9 +77,9 @@ export function makeGitHubForge(github: GitHubCliShape, cwd: string): ForgeProvi
               : Effect.fail(
                   new GitHubCliError({
                     operation: "forge.request",
-                    kind:
-                      r.status === 404 ? "not_found" : r.status === 403 ? "forbidden" : "generic",
+                    kind: gitHubResponseErrorKind(r.status, r.rateLimit),
                     detail: `GitHub refused the request (${r.status}).`,
+                    rateLimit: r.rateLimit,
                     requestDispatched: method !== "GET",
                   }),
                 ),
@@ -221,8 +223,58 @@ export function makeGitHubForge(github: GitHubCliShape, cwd: string): ForgeProvi
     forgeCapabilities: GITHUB_FORGE_CAPABILITIES,
     workflowRuns,
     getDetail,
-    listPullRequests: (ref, limit = 100) =>
-      request(ref, `/pulls?state=open&per_page=${Math.min(limit, 100)}`).pipe(
+    openChangeRequest: (input) =>
+      Effect.gen(function* () {
+        const { ref, head } = input;
+        const owner = ref.repository.split("/")[0]!;
+        const existing = yield* request(
+          ref,
+          "/pulls?" +
+            new URLSearchParams({
+              state: "open",
+              head: owner + ":" + head,
+              per_page: "2",
+            }).toString(),
+        );
+        if (!Array.isArray(existing))
+          return yield* failure("create", "GitHub returned an invalid pull request list.");
+        if (existing.length > 1)
+          return yield* failure("create", "More than one open pull request uses this branch.");
+        if (existing[0]) {
+          const number = record(existing[0]).number;
+          if (typeof number !== "number" || !Number.isSafeInteger(number) || number < 1)
+            return yield* failure("create", "GitHub returned an invalid pull request reference.");
+          return yield* decodeDetail({ ...ref, number }, existing[0]);
+        }
+        const base = input.base ?? text(record(yield* request(ref, "")).default_branch);
+        if (!base || base === head)
+          return yield* failure("create", "Select a base branch different from the pushed branch.");
+        const created = yield* request(ref, "/pulls", "POST", {
+          base,
+          head,
+          title: input.title,
+          body: input.body,
+          draft: input.draft,
+        });
+        const number = record(created).number;
+        if (typeof number !== "number" || !Number.isSafeInteger(number) || number < 1)
+          return yield* failure(
+            "create",
+            "GitHub returned an invalid pull request reference.",
+            true,
+          );
+        return yield* decodeDetail({ ...ref, number }, created);
+      }),
+    listPullRequests: (ref, limit = 100, options) =>
+      request(
+        ref,
+        "/pulls?" +
+          new URLSearchParams({
+            state: options?.state === "merged" ? "closed" : (options?.state ?? "open"),
+            per_page: String(Math.min(limit, 100)),
+            ...(options ? { sort: "updated", direction: "desc" } : {}),
+          }).toString(),
+      ).pipe(
         Effect.flatMap((value) =>
           !Array.isArray(value)
             ? Effect.fail(failure("list", "GitHub returned an invalid pull request list."))
@@ -304,6 +356,50 @@ export function makeGitHubForge(github: GitHubCliShape, cwd: string): ForgeProvi
         }
         return files;
       }),
+    readRepositoryContent: ({ ref, path, revision }) =>
+      Effect.gen(function* () {
+        // encodeURIComponent leaves !'()*~ alone; the endpoint check only admits encoded forms.
+        const segment = (part: string) =>
+          encodeURIComponent(part).replace(
+            /[!'()*~]/g,
+            (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+          );
+        const encoded = path ? "/" + path.split("/").map(segment).join("/") : "";
+        const query = revision ? "?" + new URLSearchParams({ ref: revision }).toString() : "";
+        const raw = yield* request(ref, `/contents${encoded}${query}`);
+        if (Array.isArray(raw))
+          return {
+            kind: "directory" as const,
+            path,
+            entries: raw.map((value) => {
+              const entry = record(value);
+              const type = String(entry.type);
+              return {
+                name: String(entry.name ?? ""),
+                type:
+                  type === "dir" || type === "symlink" || type === "submodule"
+                    ? type
+                    : ("file" as const),
+                size: typeof entry.size === "number" ? entry.size : 0,
+              };
+            }),
+          };
+        const file = record(raw);
+        if (file.type !== "file")
+          return yield* failure("contents", `The path is a ${String(file.type)}, not a file.`);
+        const size = typeof file.size === "number" ? file.size : 0;
+        if (file.encoding !== "base64" || typeof file.content !== "string")
+          return { kind: "file" as const, path, size, text: null, binary: false };
+        const bytes = Buffer.from(file.content, "base64");
+        let decoded: string | null = null;
+        try {
+          // NUL bytes or invalid UTF-8 mean a binary file.
+          if (!bytes.includes(0)) decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        } catch {
+          decoded = null;
+        }
+        return { kind: "file" as const, path, size, text: decoded, binary: decoded === null };
+      }),
     getDiff: (ref) =>
       scope(ref, (context) =>
         github
@@ -371,6 +467,16 @@ export function makeGitHubForge(github: GitHubCliShape, cwd: string): ForgeProvi
               ? "REQUEST_CHANGES"
               : "COMMENT",
         ...(input.headSha ? { commit_id: input.headSha } : {}),
+        ...(input.comments?.length
+          ? {
+              comments: input.comments.map(({ path, line, side, body }) => ({
+                path,
+                line,
+                side: side === "old" ? "LEFT" : "RIGHT",
+                body,
+              })),
+            }
+          : {}),
       }),
     performAction: (input) =>
       Effect.gen(function* () {
@@ -638,6 +744,50 @@ export function makeGitHubForge(github: GitHubCliShape, cwd: string): ForgeProvi
         }),
       ),
     listReviewerCandidates: (ref) => request(ref, "/collaborators?per_page=100"),
+    completions: (ref, input) => {
+      if (input.sigil === "!") return Effect.succeed([]);
+      const [owner = "", name = ""] = ref.repository.split("/");
+      if (input.sigil === "@")
+        return graphql(
+          ref,
+          "query($owner:String!,$name:String!,$query:String!){repository(owner:$owner,name:$name){mentionableUsers(first:100,query:$query){nodes{login name}}}}",
+          { owner, name, query: input.query },
+        ).pipe(
+          Effect.map((v) =>
+            completionCandidates(
+              record(record(record(record(v).data).repository).mentionableUsers).nodes,
+              "@",
+              input.query,
+            ),
+          ),
+        );
+      const phrase = input.query.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
+      const search = graphql(
+        ref,
+        "query($query:String!){search(query:$query,type:ISSUE,first:100){nodes{... on Issue{number title}... on PullRequest{number title}}}}",
+        {
+          query:
+            "repo:" + ref.repository + (phrase ? ' "' + phrase + '"' : "") + " sort:updated-desc",
+        },
+      ).pipe(
+        Effect.map((v) => {
+          const nodes = record(record(record(v).data).search).nodes;
+          return Array.isArray(nodes) ? nodes : [];
+        }),
+      );
+      const exact =
+        /^\d+$/.test(input.query) && Number(input.query) > 0
+          ? request(ref, "/issues/" + encodeURIComponent(input.query)).pipe(
+              Effect.map((v) => [v]),
+              Effect.catch((error) =>
+                error.kind === "not_found" ? Effect.succeed([]) : Effect.fail(error),
+              ),
+            )
+          : Effect.succeed([]);
+      return Effect.all([exact, search]).pipe(
+        Effect.map((pages) => completionCandidates(pages.flat(), "#", input.query)),
+      );
+    },
     setLabels: (input) =>
       request(input.ref, `/issues/${input.ref.number}/labels`, "PUT", { labels: input.labels }),
     react: (input) =>

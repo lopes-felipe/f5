@@ -18,6 +18,7 @@ import {
 import { formatTimeOfDay } from "~/timestampFormat";
 import { newCommandId } from "~/lib/utils";
 import { readNativeApi } from "~/nativeApi";
+import { canOpenThreadBeside, openThreadBeside } from "~/lib/splitThreads";
 import { useStore } from "~/store";
 import { useTerminalStateStore } from "~/terminalStateStore";
 import {
@@ -29,6 +30,7 @@ import {
 import { selectThreadById } from "~/threadSelectors";
 import type { Thread, ThreadListItem } from "~/types";
 import { toastManager } from "~/components/ui/toast";
+import { threadLinkFor } from "~/components/promptLinks/copyPromptLink";
 
 import { useCopyToClipboard } from "./useCopyToClipboard";
 
@@ -43,6 +45,7 @@ export function settlementErrorDetail(error: unknown): string {
 }
 
 export type ThreadActionId =
+  | "open-beside"
   | "scheduled-origin"
   | "edit-schedule"
   | "schedule-in-conversation"
@@ -62,12 +65,14 @@ export type ThreadActionId =
   | "copy"
   | "copy-branch"
   | "copy-thread-id"
+  | "copy-thread-link"
   | "delete";
 
 /** One per configured snooze option, keyed by its preset id. */
 export type SnoozeThreadActionId = `snooze:${string}`;
 
 const SNOOZE_ACTION_PREFIX = "snooze:";
+const titleRegenerationRequests = new Set<ThreadId>();
 
 function isSnoozeThreadActionId(actionId: ThreadActionId): actionId is SnoozeThreadActionId {
   return actionId.startsWith(SNOOZE_ACTION_PREFIX);
@@ -141,6 +146,8 @@ export function buildThreadActionMenuItems(input: {
   readonly schedule?: ScheduledTaskMenuState;
   /** A server thread that a new task can send its runs into. */
   readonly canScheduleInConversation?: boolean;
+  /** Another thread is open: this one can open beside it (split view). */
+  readonly canOpenBeside?: boolean;
 }): ThreadActionMenuItem[] {
   const { thread, pinned, snoozed } = input;
   const schedulable =
@@ -148,6 +155,9 @@ export function buildThreadActionMenuItems(input: {
     thread.archivedAt === null &&
     !thread.scheduledOrigin;
   const items: ThreadActionMenuItem[] = [
+    ...(input.canOpenBeside === true
+      ? [{ id: "open-beside" as const, label: "Open beside current thread" }]
+      : []),
     ...(thread.scheduledOrigin
       ? [
           {
@@ -170,7 +180,7 @@ export function buildThreadActionMenuItems(input: {
     {
       id: "rename",
       label: "Rename thread",
-      ...(thread.scheduledOrigin ? { separatorBefore: true } : {}),
+      ...(thread.scheduledOrigin || input.canOpenBeside === true ? { separatorBefore: true } : {}),
     },
     thread.titleRegeneration
       ? { id: "title-regeneration-pending", label: "Regenerating title…", disabled: true }
@@ -215,6 +225,7 @@ export function buildThreadActionMenuItems(input: {
           ? [{ id: "copy-branch" as const, label: "Branch", icon: "git-branch" }]
           : []),
         { id: "copy-thread-id", label: "Thread ID", icon: "hash" },
+        { id: "copy-thread-link", label: "Thread link", icon: "hash" },
       ],
     },
     {
@@ -290,20 +301,22 @@ export function useThreadActionController(input: {
   );
   const clearTerminalState = useTerminalStateStore((state) => state.clearTerminalState);
 
-  const { copyToClipboard: copyThreadIdToClipboard } = useCopyToClipboard<{
+  const { copyToClipboard: copyThreadLinkToClipboard } = useCopyToClipboard<{
     threadId: ThreadId;
+    kind: "ID" | "link";
+    value: string;
   }>({
     onCopy: (context) => {
       toastManager.add({
         type: "success",
-        title: "Thread ID copied",
-        description: context.threadId,
+        title: `Thread ${context.kind} copied`,
+        description: context.value,
       });
     },
     onError: (error) => {
       toastManager.add({
         type: "error",
-        title: "Failed to copy thread ID",
+        title: "Failed to copy thread reference",
         description: error instanceof Error ? error.message : "An error occurred.",
       });
     },
@@ -330,18 +343,21 @@ export function useThreadActionController(input: {
 
   // The options the newest menu showed, so a pick keeps the wake time it displayed.
   const shownSnoozePresetsRef = useRef<ReadonlyArray<SnoozePreset>>([]);
+  const activeThreadIdRef = useRef(input.activeThreadId);
+  activeThreadIdRef.current = input.activeThreadId;
   const buildMenu = useCallback((thread: ThreadListItem, schedule: ScheduledTaskMenuState) => {
     const snoozePresets = resolveSnoozeMenuPresets();
     shownSnoozePresetsRef.current = snoozePresets;
+    const activeThreadId = activeThreadIdRef.current;
+    const serverThread = selectThreadById(useStore.getState(), thread.id);
     return buildThreadActionMenuItems({
       thread,
       pinned: orderedPinnedThreadIds(useStore.getState().threads).includes(thread.id),
       snoozed: isSnoozedThread(thread),
       snoozePresets,
       schedule,
-      canScheduleInConversation: canScheduleIntoThread(
-        selectThreadById(useStore.getState(), thread.id),
-      ),
+      canScheduleInConversation: canScheduleIntoThread(serverThread),
+      canOpenBeside: canOpenThreadBeside(activeThreadId, thread.id),
     });
   }, []);
 
@@ -501,20 +517,24 @@ export function useThreadActionController(input: {
         return;
       }
       if (actionId === "regenerate-title") {
-        await api.orchestration
-          .dispatchCommand({
+        if (thread.titleRegeneration || titleRegenerationRequests.has(threadId)) return;
+        titleRegenerationRequests.add(threadId);
+        try {
+          await api.orchestration.dispatchCommand({
             type: "thread.meta.update",
             commandId: newCommandId(),
             threadId,
             regenerateTitle: true,
-          })
-          .catch((error) => {
-            toastManager.add({
-              type: "error",
-              title: "Failed to regenerate title",
-              description: error instanceof Error ? error.message : "An error occurred.",
-            });
           });
+        } catch (error) {
+          toastManager.add({
+            type: "error",
+            title: "Failed to regenerate title",
+            description: error instanceof Error ? error.message : "An error occurred.",
+          });
+        } finally {
+          titleRegenerationRequests.delete(threadId);
+        }
         return;
       }
       if (actionId === "title-regeneration-pending") return;
@@ -584,6 +604,10 @@ export function useThreadActionController(input: {
         markThreadUnread(threadId);
         return;
       }
+      if (actionId === "open-beside") {
+        openThreadBeside(activeThreadIdRef.current, threadId);
+        return;
+      }
       if (actionId === "copy-path") {
         const workspacePath = resolveThreadWorkspaceCwd({ thread, projects }) ?? null;
         if (!workspacePath) {
@@ -597,8 +621,13 @@ export function useThreadActionController(input: {
         copyPathToClipboard(workspacePath, { path: workspacePath });
         return;
       }
-      if (actionId === "copy-thread-id") {
-        copyThreadIdToClipboard(threadId, { threadId });
+      if (actionId === "copy-thread-id" || actionId === "copy-thread-link") {
+        const value = actionId === "copy-thread-id" ? threadId : threadLinkFor(threadId);
+        copyThreadLinkToClipboard(value, {
+          threadId,
+          value,
+          kind: value === threadId ? "ID" : "link",
+        });
         return;
       }
       if (actionId === "copy-branch") {
@@ -621,7 +650,7 @@ export function useThreadActionController(input: {
     [
       archiveThread,
       copyPathToClipboard,
-      copyThreadIdToClipboard,
+      copyThreadLinkToClipboard,
       deleteThread,
       input.onRenameRequested,
       input.activeThreadId,

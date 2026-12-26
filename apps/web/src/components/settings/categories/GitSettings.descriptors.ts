@@ -3,7 +3,16 @@ import type { SettingsItemDescriptor } from "../settingsSearch";
 
 export const GIT_SETTINGS_DESCRIPTORS = [
   {
+    ...SETTINGS_ITEM_ROUTES["git.shell-merge-requests"],
+    binding: { key: "autoLinkShellCreatedMergeRequests" },
+    label: "Link shell-created GitLab merge requests",
+    description: "Opt in to linking merge requests created by agents with glab.",
+    keywords: ["gitlab", "glab", "merge request", "automatic", "link"],
+    targetSelector: '[aria-label="Link shell-created GitLab merge requests"]',
+  },
+  {
     ...SETTINGS_ITEM_ROUTES["git.merge-agent-credits"],
+    binding: { key: "removeAgentCreditsOnMerge" },
     label: "Remove agent credits when merging",
     description:
       "Remove recognized agent attribution from GitHub merge messages, keeping human co-authors.",
@@ -26,6 +35,7 @@ export const GIT_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["git.submodules"],
+    binding: { key: "worktreeSubmodules" },
     label: "Worktree submodules",
     description: "Choose which git submodules a new worktree checks out.",
     keywords: ["submodule", "recursive", "worktree", "checkout"],
@@ -47,24 +57,27 @@ export const GIT_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["git.status-refresh"],
+    binding: { key: "gitStatusAutoRefreshIntervalSeconds" },
     label: "Auto-refresh git status",
-    description: "Control background repository status refreshes.",
-    keywords: ["git", "polling", "interval"],
+    description: "How often git status refreshes in the background, or off.",
+    keywords: ["git", "polling", "interval", "seconds", "minutes", "off"],
     targetSelector: '[aria-label="Auto-refresh git status"]',
   },
   {
-    ...SETTINGS_ITEM_ROUTES["git.status-refresh-interval"],
-    label: "Git refresh interval",
-    description: "Set the number of seconds between git status refreshes.",
-    keywords: ["git", "polling", "seconds"],
-    targetSelector: '[aria-label="Git auto-refresh interval in seconds"]',
-  },
-  {
     ...SETTINGS_ITEM_ROUTES["git.auto-pull"],
+    binding: { key: "autoPullDefaultBranch" },
     label: "Auto-pull default branches",
     description: "Fast-forward clean default-branch checkouts in the background.",
     keywords: ["git", "pull", "fetch", "main", "fast-forward", "sync"],
     targetSelector: '[aria-label="Auto-pull default branches"]',
+  },
+  {
+    ...SETTINGS_ITEM_ROUTES["git.settlement"],
+    label: "Thread settlement",
+    description:
+      "Keep completed work without archiving it: settle threads when their PRs resolve or they go idle.",
+    keywords: ["settle", "merged", "closed", "archive", "done", "cleanup"],
+    targetSelector: '[data-settings-search-target="git.settlement"]',
   },
   {
     ...SETTINGS_ITEM_ROUTES["git.text-model"],
@@ -82,6 +95,7 @@ export const GIT_SETTINGS_DESCRIPTORS = [
   },
   {
     ...SETTINGS_ITEM_ROUTES["git.merge-method"],
+    binding: { key: "prHubDefaultMergeMethod" },
     label: "Default PR merge method",
     description: "Choose the default merge method for pull requests.",
     keywords: ["github", "squash", "rebase", "pull request"],
@@ -90,16 +104,9 @@ export const GIT_SETTINGS_DESCRIPTORS = [
   {
     ...SETTINGS_ITEM_ROUTES["git.pr-refresh"],
     label: "Auto-refresh PR Hub",
-    description: "Control scheduled GitHub Pull Request polling.",
-    keywords: ["github", "pull request", "polling", "interval"],
+    description: "How often PR Hub checks GitHub, or off.",
+    keywords: ["github", "pull request", "polling", "interval", "seconds", "minutes", "off"],
     targetSelector: '[aria-label="Auto-refresh PR Hub"]',
-  },
-  {
-    ...SETTINGS_ITEM_ROUTES["git.pr-refresh-interval"],
-    label: "PR Hub refresh interval",
-    description: "Seconds between PR Hub refreshes.",
-    keywords: ["github", "polling", "seconds"],
-    targetSelector: '[aria-label="PR Hub refresh interval in seconds"]',
   },
   {
     ...SETTINGS_ITEM_ROUTES["git.pr-discovery"],

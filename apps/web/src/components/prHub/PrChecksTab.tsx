@@ -16,7 +16,12 @@ import {
   XCircleIcon,
   type LucideIcon,
 } from "lucide-react";
-import type { PrHubCheckRun, PrHubCheckStatus, TrackedPullRequest } from "@t3tools/contracts";
+import type {
+  PrHubCheckRun,
+  PrHubChecksResult,
+  PrHubCheckStatus,
+  TrackedPullRequest,
+} from "@t3tools/contracts";
 
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 import { getPrHubAccountGeneration } from "../../lib/prHubAccount";
@@ -160,15 +165,17 @@ function CheckRow({
   pr,
   check,
   logOpenByDefault,
+  canReadLogs,
 }: {
   pr: TrackedPullRequest;
   check: PrHubCheckRun;
   logOpenByDefault: boolean;
+  canReadLogs: boolean;
 }) {
   const [logOpen, setLogOpen] = useState(logOpenByDefault);
   const failed = check.status === "failure" || check.status === "cancelled";
   const duration = prCheckDuration(check);
-  const showsLog = failed && check.logAvailable;
+  const showsLog = canReadLogs && failed && check.logAvailable;
   return (
     <li className="flex min-w-0 flex-col border-b border-border last:border-b-0">
       <div className="flex min-w-0 items-center gap-2 px-3 py-2 text-sm">
@@ -224,10 +231,12 @@ function CheckGroup({
   pr,
   group,
   onlyGroup,
+  canReadLogs,
 }: {
   pr: TrackedPullRequest;
   group: PrCheckGroup<PrHubCheckRun>;
   onlyGroup: boolean;
+  canReadLogs: boolean;
 }) {
   const [open, setOpen] = useState(onlyGroup || !FOLDED_BY_DEFAULT.has(group.id));
   const headingId = `pr-checks-${group.id}`;
@@ -281,6 +290,7 @@ function CheckGroup({
                     pr={pr}
                     check={check}
                     logOpenByDefault={openLogs.has(check.id)}
+                    canReadLogs={canReadLogs}
                   />
                 ))}
               </ul>
@@ -296,20 +306,30 @@ function CheckGroup({
  * log of each failed job cut down to the part around its error.
  */
 export function PrChecksTab({ pr, onRerun, onFixCi, isStartingFix = false }: PrChecksTabProps) {
-  const options = prHubChecksQueryOptions(pr.key);
+  const options = prHubChecksQueryOptions(pr.key, pr.headRefOid);
   const query = useQuery(options);
   const client = useQueryClient();
   const [refreshing, setRefreshing] = useState(false);
   // The server reuses a recent read; Refresh asks the forge again.
   const refresh = async () => {
+    const generation = options.queryKey[2];
+    const accountGeneration = typeof generation === "string" ? generation : undefined;
     setRefreshing(true);
     try {
+      await client.cancelQueries({ queryKey: options.queryKey, exact: true });
       const data = await ensureNativeApi().prHub.getChecks({
         key: pr.key,
-        accountGeneration: getPrHubAccountGeneration(),
+        accountGeneration,
         mode: "force",
       });
-      client.setQueryData(options.queryKey, data);
+      // The hub can publish a change while the force read is in flight. Retire any
+      // older background fetch before installing the verified result.
+      await client.cancelQueries({ queryKey: options.queryKey, exact: true });
+      if (accountGeneration === getPrHubAccountGeneration()) {
+        client.setQueryData<PrHubChecksResult>(options.queryKey, (current) =>
+          !current || current.refreshedAt <= data.refreshedAt ? data : current,
+        );
+      }
     } catch (error) {
       toastManager.add({
         type: "error",
@@ -356,10 +376,14 @@ export function PrChecksTab({ pr, onRerun, onFixCi, isStartingFix = false }: PrC
   const { checks, truncated, headOid } = query.data;
   const groups = groupPrChecks(checks);
   const failed = groups.find((group) => group.id === "failed")?.checks ?? [];
-  const actionable = pr.state === "open" && pr.ignoredAt === null && !pr.repositoryArchived;
+  const actionable =
+    query.isFetched && pr.state === "open" && pr.ignoredAt === null && !pr.repositoryArchived;
   // Only GitHub Actions jobs belong to a workflow run that can be started again.
   const canRerun =
-    !!onRerun && prCanRerunChecks(pr) && failed.some((check) => check.workflowRunId !== null);
+    query.isFetched &&
+    !!onRerun &&
+    prCanRerunChecks(pr) &&
+    failed.some((check) => check.workflowRunId !== null);
   const canFix = !!onFixCi && actionable && failed.length > 0 && pr.roles.includes("author");
   // The list can be a commit behind the row for a moment after a push.
   const outdated = headOid !== null && pr.headRefOid !== null && headOid !== pr.headRefOid;
@@ -406,7 +430,13 @@ export function PrChecksTab({ pr, onRerun, onFixCi, isStartingFix = false }: PrC
         </p>
       ) : null}
       {groups.map((group) => (
-        <CheckGroup key={group.id} pr={pr} group={group} onlyGroup={groups.length === 1} />
+        <CheckGroup
+          key={group.id}
+          pr={pr}
+          group={group}
+          onlyGroup={groups.length === 1}
+          canReadLogs={query.isFetched}
+        />
       ))}
     </div>
   );

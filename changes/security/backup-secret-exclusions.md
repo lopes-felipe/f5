@@ -1,0 +1,3 @@
+- Exclude internal encryption and mobile identity keys from backups and preserve the destination store key. Backups without a password include conversations and attachments in plaintext.
+- Restore empty encrypted credentials correctly and redact legacy text-generation keys and telemetry header values from exports without credentials.
+- Seal restored credentials covered by the destination's encrypted secret store before activating the restored profile.

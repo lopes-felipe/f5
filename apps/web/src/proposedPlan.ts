@@ -1,4 +1,5 @@
-import { threadReferencesToLabels } from "@t3tools/shared/threadReferences";
+import { buildPlanImplementationPrompt } from "@t3tools/shared/threadReferences";
+export { buildPlanImplementationPrompt } from "@t3tools/shared/threadReferences";
 
 import { downloadTextFile } from "./lib/downloadTextFile";
 
@@ -79,10 +80,6 @@ function sanitizePlanFileSegment(input: string, fallback = "plan"): string {
  * person sends it. References become their plain labels so only references a person adds
  * themselves grant access.
  */
-export function buildPlanImplementationPrompt(planMarkdown: string): string {
-  return `PLEASE IMPLEMENT THIS PLAN:\n${threadReferencesToLabels(planMarkdown.trim())}`;
-}
-
 export function resolvePlanFollowUpSubmission(input: { draftText: string; planMarkdown: string }): {
   text: string;
   interactionMode: "default" | "plan";

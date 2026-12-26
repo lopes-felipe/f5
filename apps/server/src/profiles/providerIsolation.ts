@@ -11,7 +11,7 @@ import type { ProviderAdapterShape } from "../provider/Services/ProviderAdapter"
 import * as Path from "node:path";
 import type { ServerConfigShape } from "../config";
 import { isPathWithinRoot, safeLstat } from "../storage/storagePathSafety";
-export const PROFILE_CERTIFIED_PROVIDERS = { claudeAgent: "0.3.317" } as const;
+export const PROFILE_CERTIFIED_PROVIDERS = { claudeAgent: "0.3.351" } as const;
 // This floor is independent of the protocol audit baseline: auditing a newer
 // release must not automatically make older compatible installations unusable.
 export const MINIMUM_ISOLATED_CODEX_VERSION = "0.144.3";
@@ -92,7 +92,11 @@ async function checkProviderCompatibility(
   const { resolveInvocation } = await import("../spawn/resolveCommand");
   const { runProcess } = await import("../processRunner");
   try {
-    const command = resolveInvocation(resolveCodexCommand(binaryPath), ["--version"], environment);
+    const command = await resolveInvocation(
+      resolveCodexCommand(binaryPath),
+      ["--version"],
+      environment,
+    );
     const result = await runProcess(command.file, command.args, {
       env: environment,
       timeoutMs: 15000,

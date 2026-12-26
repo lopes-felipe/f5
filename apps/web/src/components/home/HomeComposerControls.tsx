@@ -9,6 +9,10 @@ import {
 } from "@t3tools/contracts";
 import { resolveSelectableModel } from "@t3tools/shared/model";
 import {
+  runtimeModeCapabilities,
+  supportedRuntimeModeAtOrBelow,
+} from "@t3tools/shared/runtimeMode";
+import {
   getMessageTextLengthIssue,
   getThreadReferenceLimitIssue,
 } from "@t3tools/shared/providerInput";
@@ -17,7 +21,7 @@ import { projectProviderSnapshots } from "@t3tools/shared/serverSettings";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Schema } from "effect";
 import { FolderIcon, GitForkIcon } from "lucide-react";
-import { type Ref, useEffect, useImperativeHandle, useMemo, useState } from "react";
+import { type Ref, useEffect, useImperativeHandle, useMemo } from "react";
 
 import { useAppSettingsSelector } from "../../appSettings";
 import { useComposerDraftStore, useComposerThreadDraft } from "../../composerDraftStore";
@@ -27,7 +31,10 @@ import { buildLocalDraftThread } from "../../lib/draftThreads";
 import { gitBranchesQueryOptions } from "../../lib/gitReactQuery";
 import { waitForProjectInStore } from "../../lib/projectArrival";
 import { resolveProjectThreadEnvMode } from "../../lib/projectConfigReactQuery";
-import { serverConfigQueryOptions } from "../../lib/serverReactQuery";
+import {
+  serverConfigQueryOptions,
+  selectServerProvidersAndSettings,
+} from "../../lib/serverReactQuery";
 import {
   type BackgroundThreadStartResult,
   startThreadInBackground,
@@ -54,6 +61,7 @@ import {
   type HomeComposerSettings,
   homeSelectionKey,
   readHomeComposerSettings,
+  useHomeComposerTextStore,
 } from "./homeComposerDraft";
 import type { HomeProjectSelection } from "./HomeProjectPickerPlaceholder";
 
@@ -110,7 +118,10 @@ export default function HomeComposerControls(props: {
   const settings = useAppSettingsSelector(selectComposerDispatchAppSettings);
   const modelCatalogSettings = useSettings(selectModelCatalogSettings);
   const projectSettings = useSettings(selectServerSettings, projectId);
-  const serverConfig = useQuery(serverConfigQueryOptions()).data;
+  const serverConfig = useQuery({
+    ...serverConfigQueryOptions(),
+    select: selectServerProvidersAndSettings,
+  }).data;
   const providerStatuses = useMemo(
     () =>
       projectProviderSnapshots(
@@ -168,7 +179,10 @@ export default function HomeComposerControls(props: {
   // Workspace: the project's default, as a new thread there would get, unless changed here.
   const hasGitProject = !scratch && project !== undefined;
   const branchesQuery = useQuery(
-    gitBranchesQueryOptions({ cwd: hasGitProject ? project.cwd : null }),
+    gitBranchesQueryOptions({
+      cwd: hasGitProject ? project.cwd : null,
+      environmentId: project?.environmentId,
+    }),
   );
   const defaultEnvModeQuery = useQuery({
     queryKey: ["home-composer", "env-mode", projectId ?? null],
@@ -177,8 +191,9 @@ export default function HomeComposerControls(props: {
     staleTime: 30_000,
   });
   // The choice lives outside the component so it survives a trip to another page.
-  const [, rerender] = useState(0);
-  const chosenEnvMode = homeComposerDraft.envMode(selectionKey);
+  const chosenEnvMode = useHomeComposerTextStore((state) =>
+    state.chosenEnvMode?.selection === selectionKey ? state.chosenEnvMode.mode : null,
+  );
   const isRepo = hasGitProject && branchesQuery.data?.isRepo === true;
   const currentBranch = branchesQuery.data?.branches.find((branch) => branch.current)?.name ?? null;
   const workspaceLoading =
@@ -197,6 +212,32 @@ export default function HomeComposerControls(props: {
   const providersLoading = serverConfig === undefined;
   const noProviderAvailable = !providersLoading && dispatch.noProviderAvailable;
 
+  // Switching instances keeps the access mode when the new one offers it, narrows it when
+  // it does not, and never widens it: with only wider modes left, the user picks one.
+  const selectedAvailableRuntimeModes = dispatch.selectedProviderSnapshot?.availableRuntimeModes;
+  const runtimeCapabilities = useMemo(
+    () => runtimeModeCapabilities(dispatch.selectedProvider, selectedAvailableRuntimeModes),
+    [dispatch.selectedProvider, selectedAvailableRuntimeModes],
+  );
+  const runtimeModeUnsupported = !runtimeCapabilities.has(runtimeMode);
+  useEffect(() => {
+    if (providersLoading || runtimeCapabilities.has(runtimeMode)) return;
+    // Only for the selection on screen, after its reseed: the seed effect above can clear and
+    // reseed the draft in this same commit, and this render's mode is then the old project's.
+    if (homeComposerDraft.seededFor() !== selectionKey) return;
+    const storedMode = useComposerDraftStore.getState().draftsByThreadId[draftId]?.runtimeMode;
+    if (storedMode !== composerDraft.runtimeMode) return;
+    const narrower = supportedRuntimeModeAtOrBelow(runtimeCapabilities, runtimeMode);
+    if (narrower) useComposerDraftStore.getState().setRuntimeMode(draftId, narrower);
+  }, [
+    composerDraft.runtimeMode,
+    draftId,
+    providersLoading,
+    runtimeCapabilities,
+    runtimeMode,
+    selectionKey,
+  ]);
+
   useImperativeHandle(
     props.handleRef,
     () => ({
@@ -210,6 +251,9 @@ export default function HomeComposerControls(props: {
         }
         if (workspaceLoading) {
           throw new Error("Still reading the project's workspace. Try again in a moment.");
+        }
+        if (runtimeModeUnsupported) {
+          throw new Error("This provider does not offer this access mode. Choose one to continue.");
         }
         if (envMode === "worktree" && !currentBranch) {
           throw new Error(
@@ -257,6 +301,7 @@ export default function HomeComposerControls(props: {
       projectSettings.enableAssistantStreaming,
       providersLoading,
       runtimeMode,
+      runtimeModeUnsupported,
       scratch,
       selectionKey,
       workspaceLoading,
@@ -286,7 +331,6 @@ export default function HomeComposerControls(props: {
 
   const onEnvModeChange = (mode: ThreadEnvMode) => {
     homeComposerDraft.setEnvMode(selectionKey, mode);
-    rerender((count) => count + 1);
   };
 
   return (
@@ -342,6 +386,7 @@ export default function HomeComposerControls(props: {
       <RuntimeModePicker
         disabled={props.disabled}
         provider={dispatch.selectedProvider}
+        availableRuntimeModes={dispatch.selectedProviderSnapshot?.availableRuntimeModes}
         value={runtimeMode}
         onValueChange={onRuntimeModeChange}
       />

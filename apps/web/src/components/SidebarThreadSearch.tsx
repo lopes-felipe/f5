@@ -15,7 +15,7 @@ import { useEffect, useMemo, useRef, type KeyboardEvent, type ReactNode } from "
 
 import { useOpenGlobalSearchResult } from "../hooks/useOpenGlobalSearchResult";
 import { buildGlobalSearchQueryInput, parseGlobalSearchQuery } from "../lib/globalSearchQuery";
-import { formatRelativeTimeLabel } from "../lib/relativeTime";
+import { RelativeTimeLabel } from "./RelativeTimeLabel";
 import { ensureNativeApi } from "../nativeApi";
 import { liveThreadActivityAt } from "../threadSelectors";
 import type { Project } from "../types";
@@ -179,7 +179,7 @@ function SearchResultButton(props: {
   icon: ReactNode;
   title: ReactNode;
   description?: ReactNode;
-  timestamp?: string;
+  timestampAt?: string;
   testId?: string;
   onClick: () => void;
   onEscape: () => void;
@@ -202,8 +202,10 @@ function SearchResultButton(props: {
           <span className="block truncate text-2xs text-muted-foreground">{props.description}</span>
         ) : null}
       </span>
-      {props.timestamp ? (
-        <span className="shrink-0 pt-0.5 text-2xs text-muted-foreground">{props.timestamp}</span>
+      {props.timestampAt ? (
+        <span className="shrink-0 pt-0.5 text-2xs text-muted-foreground">
+          <RelativeTimeLabel iso={props.timestampAt} />
+        </span>
       ) : null}
     </button>
   );
@@ -313,7 +315,7 @@ export function SidebarThreadSearchResults(props: {
                 icon={item.icon}
                 title={item.title}
                 {...(item.description ? { description: item.description } : {})}
-                {...(item.timestamp ? { timestamp: item.timestamp } : {})}
+                {...(item.timestampAt ? { timestampAt: item.timestampAt } : {})}
                 testId={`sidebar-thread-search-result-${item.value.slice("thread:".length)}`}
                 onClick={() => void item.run()}
                 onEscape={props.onResultOpened}
@@ -345,7 +347,7 @@ export function SidebarThreadSearchResults(props: {
                     <HighlightedText text={result.snippet} query={parsedImmediateQuery.text} />
                   </>
                 }
-                timestamp={formatRelativeTimeLabel(result.createdAt)}
+                timestampAt={result.createdAt}
                 testId={`sidebar-global-search-result-${result.documentKey}`}
                 onClick={() => {
                   props.onResultOpened();

@@ -7,6 +7,7 @@ import {
   ComputerToolGeometry,
 } from "./computerMcpTools";
 import { COMPUTER_INTERRUPTED_STOP, ComputerControlError } from "@t3tools/shared/computerControl";
+import { computerToolOp } from "@t3tools/shared/computerAction";
 import { buildSharedAssistantContractText } from "../provider/sharedAssistantContract";
 import { Effect, Metric } from "effect";
 import { computerToolDuration, metricAttributes } from "../observability/Metrics";
@@ -130,10 +131,13 @@ describe("computer batches", () => {
   function batchSetup() {
     const h = setup();
     h.context.geometry.rememberApps([{ appId: "one", name: "Fixture" } as any]);
-    // Like the helper: a key action reports verification only when focus moved.
+    // Like the foreground helper: a key or type action reports verification only when focus
+    // moved and cut it short.
     h.invoke.mockImplementation(async (_t, _s, input) => ({
       actionCompleted: true,
-      ...(input.op === "key" ? {} : { verification: { verified: input.op === "elementAction" } }),
+      ...(input.op === "key" || input.op === "type"
+        ? {}
+        : { verification: { verified: input.op === "elementAction" } }),
     }));
     return h;
   }
@@ -161,6 +165,38 @@ describe("computer batches", () => {
       steps: [{ op: "key", ok: true, verification }],
     });
     expect(h.invoke.mock.calls.some((call) => call[2].op === "type")).toBe(false);
+  });
+  it.each([
+    [
+      "cut short by a focus change",
+      {
+        verified: false,
+        charactersDelivered: 32,
+        charactersRequested: 40,
+        stoppedBy: "focus-moved",
+      },
+    ],
+    ["whose last chunk moved focus", { verified: false }],
+  ] as const)("stops a batch after foreground typing %s", async (_label, verification) => {
+    const h = batchSetup();
+    h.invoke.mockImplementation(async (_t, _s, input) =>
+      input.op === "type"
+        ? { actionCompleted: true, verification }
+        : { actionCompleted: true, verification: { verified: true } },
+    );
+    const response = await callComputerTool(h.context, "computer_batch", {
+      app: "one",
+      steps: [
+        { op: "type", text: "SingleEnvironmentMultiAppsBundledGradual" },
+        { op: "key", keys: "Enter" },
+      ],
+    });
+    expect(response.structuredContent).toMatchObject({
+      stepsCompleted: 1,
+      stopped: "unverified",
+      steps: [{ op: "type", ok: true, verification }],
+    });
+    expect(h.invoke.mock.calls.some((call) => call[2].op === "key")).toBe(false);
   });
   it.each([
     ["resolution", "cancel"],
@@ -524,6 +560,13 @@ describe("shared computer tool catalog", () => {
     expect(
       COMPUTER_TOOL_DEFINITIONS.find((tool) => tool.name === "computer_scroll")?.description,
     ).toContain("Positive deltaY scrolls down; positive deltaX scrolls right.");
+  });
+  it("gives every tool its server op on the timeline, so no call falls out of the computer card", () => {
+    expect(
+      COMPUTER_TOOL_DEFINITIONS.filter((tool) => computerToolOp(tool.name) !== tool.op).map(
+        (tool) => [tool.name, tool.op, computerToolOp(tool.name)],
+      ),
+    ).toEqual([]);
   });
   it("installs one catalog of eighteen tools, with only discovery tools always loaded", () => {
     expect(COMPUTER_TOOL_DEFINITIONS).toHaveLength(19);

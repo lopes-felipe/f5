@@ -105,6 +105,7 @@ function makePrHubStub(snapshot: PrHubSnapshot): PrHubServiceShape {
   return {
     getSnapshot: Effect.succeed(snapshot),
     refreshNow: () => Effect.succeed(snapshot),
+    refreshTrackedSummary: () => Effect.die("unused"),
     streamChanges: Stream.empty,
     claimNotifications: () => Effect.die("unused"),
     startMonitoring: Effect.void,
@@ -138,6 +139,7 @@ function makePrHubStub(snapshot: PrHubSnapshot): PrHubServiceShape {
         refreshedAt: new Date().toISOString(),
       }),
     getFiles: () => Effect.die("getFiles must not be called"),
+    getChangeBreakdown: () => Effect.die("getChangeBreakdown must not be called"),
     prepareComment: () => Effect.die("unused"),
     submitComment: () => Effect.die("unused"),
     getCommentOperation: () => Effect.die("unused"),

@@ -4,7 +4,22 @@ import {
   readReadyWebContentsId,
   readReadyWebviewValue,
   isPreviewWebviewNotReadyError,
+  resolvePreviewAutomationOpen,
 } from "./PreviewPanel.logic";
+
+it("uses the dev-server target when opening or reusing a preview tab", () => {
+  const input = {
+    url: "https://example.com",
+    target: { kind: "environment-port", port: 5173, path: "docs" },
+  } as const;
+  const url = "http://127.0.0.1:5173/docs";
+  expect(resolvePreviewAutomationOpen(input, false)).toEqual({ url, createTab: true });
+  expect(resolvePreviewAutomationOpen(input, true)).toEqual({ url, createTab: false });
+  expect(resolvePreviewAutomationOpen({ ...input, reuseExistingTab: false }, true)).toEqual({
+    url,
+    createTab: true,
+  });
+});
 
 describe("isPreviewWebviewNotReadyError", () => {
   it("detects Electron webview readiness errors", () => {

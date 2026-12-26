@@ -15,7 +15,7 @@ import {
   type QuotaWindow,
   quotaWindowsFromSection,
 } from "@t3tools/shared/usageLimit";
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { formatAbsoluteTimeLabel } from "../../lib/relativeTime";
 import { Alert, AlertDescription } from "../ui/alert";
@@ -26,7 +26,14 @@ import { TightestLimitCallout, tightestQuotaWindow } from "./charts/TightestLimi
 import { codexAccountRangeTokens, codexDailyTokenSeries } from "./codexDailyTokens";
 import { providerLabel } from "./format";
 import { ResetCreditButton } from "./ResetCreditButton";
-import { ClaudeGrantButton, ClaudeLimitResets, claudeCalloutGrant } from "./ClaudeLimitResets";
+import {
+  ClaudeGrantButton,
+  ClaudeLimitResets,
+  ClaudeResetsLink,
+  ClaudeResetsLinkButton,
+  claudeCalloutGrant,
+  claudeResetsLinkPlacement,
+} from "./ClaudeLimitResets";
 import { ClaudeUsageAnalysisPanel } from "./ClaudeUsageAnalysisPanel";
 import { StatTile, UsageSection, UsageSubsection } from "./kit";
 
@@ -39,7 +46,19 @@ const ACCOUNT_ERROR_MESSAGES: Record<AccountUsageErrorCode, string> = {
   "process-unavailable": "The configured provider executable is unavailable.",
   "invalid-response": "The provider returned an invalid account usage response.",
   "temporary-failure": "Account usage is temporarily unavailable.",
+  "credentials-expired":
+    "The provider's saved sign-in has expired. Start a turn with it to renew it.",
 };
+
+/** The error text for an account, naming the provider where the generic text would not. */
+function accountErrorMessage(
+  provider: UsageAccount["provider"],
+  errorCode: AccountUsageErrorCode,
+): string {
+  if (errorCode !== "credentials-expired") return ACCOUNT_ERROR_MESSAGES[errorCode];
+  const label = providerLabel(provider);
+  return `${label}'s saved sign-in has expired. Start ${/^[aeiou]/i.test(label) ? "an" : "a"} ${label} turn to renew it.`;
+}
 
 export type QuotaHistoryIndex = ReadonlyMap<
   string,
@@ -276,21 +295,47 @@ function claudeCalloutWindows(windows: ReadonlyArray<QuotaWindow>): Array<QuotaW
 
 type ClaudeUsageSection = Extract<AccountUsageSection, { kind: "claude-usage" }>;
 
+/** Epoch milliseconds, refreshed every 30s like the callout's own clock. */
+function useCalloutClock(): number {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
+  return now;
+}
+
 /** Claude plan windows, with limit-reset buttons in the callout or their own block. */
 function ClaudeUsageLimits(props: {
   readonly account: UsageAccount;
   readonly section: ClaudeUsageSection;
   readonly history: QuotaHistoryIndex | undefined;
 }) {
+  // One clock for placement and the callout, so a window that resets while the
+  // page is open moves the button back to its row on the same tick.
+  const now = useCalloutClock();
   const snapshot = props.section.snapshot;
   if (!snapshot) return null;
   const windows = quotaWindowsFromSection(props.section);
   const instanceId = props.account.providerInstanceId;
   const resets = snapshot.data.limitResets ?? null;
+  const calloutWindows = claudeCalloutWindows(windows);
   const calloutGrant =
-    instanceId && resets
-      ? claudeCalloutGrant(resets, claudeCalloutWindows(windows), Date.now())
-      : null;
+    instanceId && resets ? claudeCalloutGrant(resets, calloutWindows, now) : null;
+  const linkPlacement = claudeResetsLinkPlacement(snapshot.data, calloutWindows, now);
+  const calloutAction =
+    instanceId && calloutGrant && resets
+      ? () => (
+          <ClaudeGrantButton
+            instanceId={instanceId}
+            accountName={props.account.displayName}
+            grant={calloutGrant}
+            cooldownUntil={resets.cooldownUntil}
+          />
+        )
+      : linkPlacement === "callout"
+        ? () => <ClaudeResetsLinkButton />
+        : null;
   return (
     <>
       {windows.length > 0 ? (
@@ -299,18 +344,8 @@ function ClaudeUsageLimits(props: {
           windows={windows}
           observedAt={snapshot.fetchedAt}
           history={props.history}
-          {...(instanceId && calloutGrant && resets
-            ? {
-                calloutAction: () => (
-                  <ClaudeGrantButton
-                    instanceId={instanceId}
-                    accountName={props.account.displayName}
-                    grant={calloutGrant}
-                    cooldownUntil={resets.cooldownUntil}
-                  />
-                ),
-              }
-            : {})}
+          now={now}
+          {...(calloutAction ? { calloutAction } : {})}
         />
       ) : null}
       {instanceId && resets ? (
@@ -321,6 +356,7 @@ function ClaudeUsageLimits(props: {
           excludeGrantId={windows.length > 0 ? (calloutGrant?.id ?? null) : null}
         />
       ) : null}
+      {linkPlacement === "row" ? <ClaudeResetsLink /> : null}
     </>
   );
 }
@@ -333,12 +369,15 @@ function QuotaWindowRows(props: {
   readonly history: QuotaHistoryIndex | undefined;
   /** Rendered inside the callout, e.g. a limit-reset button. */
   readonly calloutAction?: () => ReactNode;
+  /** The caller's clock, when the callout must agree with the caller's placement. */
+  readonly now?: number;
 }) {
   return (
     <div className="space-y-3">
       <TightestLimitCallout
         windows={claudeCalloutWindows(props.windows)}
         {...(props.calloutAction ? { action: props.calloutAction } : {})}
+        {...(props.now !== undefined ? { now: props.now } : {})}
       />
       {hasPaceWindow(props.windows) ? <QuotaMeterLegend /> : null}
       {props.windows.map((window) => (
@@ -395,6 +434,45 @@ function SectionMeta(props: { readonly section: AccountUsageSection }) {
   );
 }
 
+/**
+ * Why Antigravity shows no subscription limits. F5 never calls Google's quota APIs; limits come
+ * only from the CLI's own `/usage`, when the instance opts in. Null for other providers.
+ */
+export function antigravityLimitsNotice(
+  account: UsageAccount,
+  section: AccountUsageSection,
+): string | null {
+  if (
+    account.provider !== "antigravity" ||
+    section.kind !== "provider-limits" ||
+    section.outcome !== "unsupported"
+  )
+    return null;
+  if (section.readsDisabled)
+    return 'Limits are off for this instance. Turn on "Read limits with the Antigravity CLI" in Settings → Providers.';
+  if (section.unsupportedReason === "cli-spends-turn")
+    return "This Antigravity version can't report limits without using a turn, so F5 stopped asking. Turn limit reads off and on to try again.";
+  if (section.unsupportedReason === "cli-unrecognized")
+    return "This Antigravity version's /usage answer wasn't recognised, so F5 stopped asking in case it used a turn. Turn limit reads off and on to try again.";
+  if (section.unsupportedReason === "cli-too-old")
+    return "Update Antigravity in Settings to read limits.";
+  return "Antigravity didn't report subscription limits for this sign-in.";
+}
+
+/** The AI credits balance a limits reading carried (Antigravity's `/credits`), or null. */
+export function aiCreditsText(section: AccountUsageSection): string | null {
+  if (section.kind !== "provider-limits") return null;
+  const credits = section.snapshot?.data.credits;
+  return credits ? `AI credits: ${credits.remaining.toLocaleString()}` : null;
+}
+
+/** The quota stop a recent turn reported, as text, or null. */
+export function quotaExhaustedText(section: AccountUsageSection): string | null {
+  if (section.kind !== "provider-limits" || !section.quotaExhausted) return null;
+  const { resetsAt } = section.quotaExhausted;
+  return `Quota reached during a turn${resetsAt ? ` · resets ${formatAbsoluteTimeLabel(resetsAt)}` : ""}.`;
+}
+
 /** Why the latest attempt failed, as an inline notice. */
 function SectionError(props: {
   readonly account: UsageAccount;
@@ -407,8 +485,9 @@ function SectionError(props: {
     <Alert variant={section.outcome === "unsupported" ? "default" : "warning"} role="status">
       <AlertDescription className="text-xs">
         {section.outcome === "unsupported"
-          ? `This installed ${providerLabel(account.provider)} version does not expose account usage and rate limits.`
-          : ACCOUNT_ERROR_MESSAGES[section.errorCode ?? "temporary-failure"]}
+          ? (antigravityLimitsNotice(account, section) ??
+            `This installed ${providerLabel(account.provider)} version does not expose account usage and rate limits.`)
+          : accountErrorMessage(account.provider, section.errorCode ?? "temporary-failure")}
         {section.snapshot
           ? ` Showing data from ${formatAbsoluteTimeLabel(section.snapshot.fetchedAt)}.`
           : ""}
@@ -474,9 +553,13 @@ export function accountStatusText(account: UsageAccount): string | null {
   if (!account.enabled)
     return `${providerLabel(account.provider)} is disabled in provider settings.`;
   for (const section of account.sections) {
+    const exhausted = quotaExhaustedText(section);
+    if (exhausted) return exhausted;
+    const antigravity = antigravityLimitsNotice(account, section);
+    if (antigravity) return antigravity;
     if (section.outcome === "unsupported")
       return `This installed ${providerLabel(account.provider)} version does not expose account usage and rate limits.`;
-    if (section.errorCode) return ACCOUNT_ERROR_MESSAGES[section.errorCode];
+    if (section.errorCode) return accountErrorMessage(account.provider, section.errorCode);
   }
   const claude = account.sections.find((section) => section.kind === "claude-usage");
   if (claude?.kind === "claude-usage" && claude.snapshot && !claude.snapshot.data.limitsAvailable)
@@ -484,6 +567,13 @@ export function accountStatusText(account: UsageAccount): string | null {
   return account.sections.some((section) => section.snapshot)
     ? "No quota windows reported."
     : "No successful snapshot yet.";
+}
+
+/** Why the limits an account still shows are last-known rather than current, or null. */
+export function accountStaleLimitsNotice(account: UsageAccount): string | null {
+  return account.sections.some((section) => section.errorCode === "credentials-expired")
+    ? accountErrorMessage(account.provider, "credentials-expired")
+    : null;
 }
 
 export function accountNeedsAuthentication(account: UsageAccount): boolean {
@@ -505,9 +595,15 @@ function AccountSectionBody(props: {
   readonly history: QuotaHistoryIndex | undefined;
 }) {
   const { account, section, history } = props;
+  const credits = aiCreditsText(section);
   return (
     <>
       <SectionError account={account} section={section} />
+      {quotaExhaustedText(section) ? (
+        <Alert variant="warning" role="status">
+          <AlertDescription className="text-xs">{quotaExhaustedText(section)}</AlertDescription>
+        </Alert>
+      ) : null}
       {section.kind === "provider-limits" && section.snapshot && (
         <QuotaWindowRows
           account={account}
@@ -516,6 +612,7 @@ function AccountSectionBody(props: {
           history={history}
         />
       )}
+      {credits ? <p className="text-xs text-muted-foreground">{credits}</p> : null}
       {section.kind === "codex-limits" &&
         section.snapshot?.data.resetCredits &&
         account.providerInstanceId &&
@@ -624,7 +721,13 @@ export function AccountUsageCard(props: {
               key={section.kind}
               first={index === 0}
               label={SECTION_LABELS[section.kind]}
-              meta={<SectionMeta section={section} />}
+              meta={
+                account.provider === "antigravity" &&
+                section.kind === "provider-limits" &&
+                section.snapshot?.data.plan === "Billed per token" ? null : (
+                  <SectionMeta section={section} />
+                )
+              }
             >
               <AccountSectionBody
                 account={account}

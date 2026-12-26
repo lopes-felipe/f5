@@ -1,4 +1,5 @@
 import "../../index.css";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import { Schema } from "effect";
 import type { NativeApi, ProfileSummary } from "@t3tools/contracts";
@@ -19,12 +20,15 @@ vi.mock("../../nativeApi", () => ({
   readNativeApi: () => nativeApiRef.current,
 }));
 
-// The GitHub sign-in and the forge accounts on this page have their own tests.
+// The GitHub sign-in, forge accounts and phone access on this page have their own tests.
 vi.mock("../settings/GithubAccountPanel", () => ({
   GithubAccountPanel: () => null,
 }));
 vi.mock("../settings/ForgeAccountsPanel", () => ({
   ForgeAccountsPanel: () => null,
+}));
+vi.mock("../settings/PhoneAccessSettings", () => ({
+  PhoneAccessSettings: () => null,
 }));
 
 const { AccountsSettings: ProfilesSettings } =
@@ -76,9 +80,13 @@ afterEach(() => {
 
 const mount = () =>
   render(
-    <TooltipProvider delay={0}>
-      <ProfilesSettings />
-    </TooltipProvider>,
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
+      <TooltipProvider delay={0}>
+        <ProfilesSettings />
+      </TooltipProvider>
+    </QueryClientProvider>,
   );
 
 describe("load states", () => {
@@ -151,6 +159,30 @@ describe("create", () => {
 
     await expect.element(page.getByText("Profile registry unavailable")).toBeVisible();
     await expect.element(page.getByRole("button", { name: "New profile" })).toBeDisabled();
+  });
+
+  it("offers no profile management or guest-only paths in a Linux VM window", async () => {
+    list.mockResolvedValue({
+      profiles: [
+        {
+          ...active,
+          slug: "linux-vm",
+          name: "Linux VM",
+          isDefault: false,
+          executionEnvironment: "linux-vm",
+          stateDir: "/var/lib/f5/state",
+        },
+      ],
+    });
+    await mount();
+
+    await expect.element(page.getByText(/managed from a host profile/)).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "New profile" })).toBeDisabled();
+    await expect.element(page.getByText("This profile's data, inside the Linux VM")).toBeVisible();
+    await expect.element(page.getByText("Removed profiles")).not.toBeInTheDocument();
+    await expect
+      .element(page.getByRole("button", { name: /Copy launch command/ }))
+      .not.toBeInTheDocument();
   });
 });
 

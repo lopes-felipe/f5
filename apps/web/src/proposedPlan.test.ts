@@ -21,6 +21,12 @@ describe("proposedPlanTitle", () => {
 });
 
 describe("buildPlanImplementationPrompt", () => {
+  it("removes thread URI schemes from nested and code-formatted plan links", () => {
+    const prompt = buildPlanImplementationPrompt(
+      "[[Read](f5://thread/decoy)](f5://thread/target)\n`[Dev](f5-dev://thread/secret)`",
+    );
+    expect(prompt).not.toMatch(/f5(?:-dev)?:\/\/thread\//i);
+  });
   it("turns thread references the agent wrote into plain labels", () => {
     expect(
       buildPlanImplementationPrompt(

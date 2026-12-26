@@ -159,6 +159,7 @@ export function resolveCodexLaunchArgv(input?: {
 }
 
 export interface BuildCodexAppServerCommandInput {
+  readonly modelProvider?: string;
   readonly providerLaunchArgs?: ReadonlyArray<string>;
   readonly environment?: NodeJS.ProcessEnv;
   readonly mcpServers?: Record<string, CodexMcpServerEntry> | null;
@@ -174,6 +175,8 @@ export interface BuildCodexAppServerCommandInput {
    * start it.
    */
   readonly disablePlugins?: boolean;
+  /** Server-owned config appended after filtering user flags, such as a read-only stage's. */
+  readonly extraConfigArgs?: ReadonlyArray<string>;
 }
 
 /** Codex config override that skips plugin startup tasks such as marketplace auto-upgrade. */
@@ -181,6 +184,11 @@ export const CODEX_PLUGINS_DISABLED_CONFIG_ARGS = [
   "-c",
   "features.plugins=false",
 ] as const satisfies ReadonlyArray<string>;
+
+/** Server-owned provider selection is appended after filtering user flags. */
+export function codexModelProviderConfigArgs(modelProvider?: string): ReadonlyArray<string> {
+  return modelProvider ? ["-c", "model_provider=" + JSON.stringify(modelProvider)] : [];
+}
 
 /** Build the one canonical argv used by every Codex app-server process. */
 export function buildCodexAppServerCommand(
@@ -197,7 +205,13 @@ export function buildCodexAppServerCommand(
     },
   );
   return {
-    argv: ["app-server", ...resolved.argv, ...managedArgs],
+    argv: [
+      "app-server",
+      ...resolved.argv,
+      ...managedArgs,
+      ...codexModelProviderConfigArgs(input.modelProvider),
+      ...(input.extraConfigArgs ?? []),
+    ],
     dropped: resolved.dropped,
   };
 }

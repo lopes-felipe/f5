@@ -1,3 +1,4 @@
+import { isHomeRelativePath } from "@t3tools/shared/path";
 import { looksLikeAbsoluteFilePath } from "./normalizeFilePathForDiff";
 
 export interface FilePreviewTarget {
@@ -33,7 +34,7 @@ export function resolveFilePreviewTarget(
   workspaceRoot: string | undefined,
 ): FilePreviewTarget | undefined {
   if (!filePath) return;
-  if (!looksLikeAbsoluteFilePath(filePath)) {
+  if (!isHomeRelativePath(filePath) && !looksLikeAbsoluteFilePath(filePath)) {
     return workspaceRoot
       ? { cwd: workspaceRoot, relativePath: filePath, readOnly: false }
       : undefined;

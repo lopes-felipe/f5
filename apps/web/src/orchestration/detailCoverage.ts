@@ -15,6 +15,8 @@ export interface ThreadDetailCoverage {
 
 export function detailEntityKey(event: OrchestrationEvent): string | null {
   switch (event.type) {
+    case "thread.imported-messages-removed":
+      return "imported-messages-removed";
     case "thread.message-sent":
     case "thread.message-reasoning-tokens-added":
       return `message:${event.payload.messageId}`;

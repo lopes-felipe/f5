@@ -1,28 +1,58 @@
+import type { GitPlaceholderRenameHandler } from "./git/placeholderRename.ts";
 import { timeOrderedUuid } from "@t3tools/shared/ids";
-import { desktopBusyThreadCount } from "./orchestration/sessionBusy.ts";
-import { DESKTOP_ACTIVITY_PATH, type DesktopBackendActivity } from "@t3tools/shared/backendPaths";
+import { activeHtmlGrantProof } from "@t3tools/shared/activeHtmlGrant";
+import {
+  BROWSER_SESSION_PROTOCOL,
+  BROWSER_SESSION_TOKEN_PREFIX,
+} from "@t3tools/shared/backendPaths";
+import { makeMobileAccessService } from "./mobileAccess/mobileAccessService.ts";
+import { makeMobileApi } from "./mobileAccess/mobileApi.ts";
+import { mobileAppearance } from "./mobileAccess/mobileAppearance.ts";
+import { makeMobileQueue } from "./mobileAccess/mobileQueue.ts";
+import {
+  makeMobileNewConversations,
+  resolveMobileConversationDefaults,
+} from "./mobileAccess/newConversations.ts";
+import { retryMobileWorkflow } from "./mobileAccess/mobileWorkflows.ts";
+import { makeMobileReplies, mobileReplyRejectionReason } from "./mobileAccess/replies.ts";
+import { MobileRouteError } from "./mobileAccess/listener.ts";
+import { makeAttachmentHttpRoutes } from "./wsServer/http/attachmentRoutes.ts";
+import { ATTACHMENT_MAX_IMAGE_BYTES, ATTACHMENT_MAX_IMAGES_BYTES } from "@t3tools/contracts";
+import { inferProviderForModel } from "@t3tools/shared/model";
+import { providerMaxAttachmentBytes, providerMaxImages } from "@t3tools/shared/attachmentLimits";
+import { AgentSessionScanner } from "./project/AgentSessionScanner";
+import {
+  importAgentSessionProject,
+  resolveAgentSessionHomes,
+} from "./project/AgentSessionImporter";
+import { startKeepAwake } from "./background/KeepAwake";
 import { bindSubmissionTurnIds } from "./nextTurnQueue/submissionStatus.ts";
 import { cancelQueuedSubmission } from "./nextTurnQueue/cancelSubmission.ts";
 import { makeScheduledNotificationDelivery } from "./scheduledTasks/notificationDelivery.ts";
-import { resolveTemporaryWorktreeBranch } from "./git/temporaryWorktreeBranch.ts";
+import { placeholderBranchFor, resolvePlaceholderBranch } from "./git/placeholderBranch.ts";
+import { makeBranchNamePrefixReader, readBranchNamePrefix } from "./project/branchNamePrefix.ts";
+import { buildPlaceholderBranchName, stableShortHash } from "@t3tools/shared/branchNaming";
 import { parseNaturalLanguageSchedule } from "./scheduledTasks/naturalLanguage.ts";
 import { TURN_SUBMISSION_FAILURES } from "./TurnSubmissionError.ts";
 import { makeTurnSubmissionService } from "./TurnSubmissionService.ts";
-import { RouteRequestError, mapNextTurnQueueRouteError } from "./turnSubmissionErrors.ts";
+import { RouteRequestError } from "./turnSubmissionErrors.ts";
 import { makeScheduledTaskService } from "./scheduledTasks/Service.ts";
 import { makeScheduledTaskStore, scheduleError } from "./scheduledTasks/Store.ts";
 import { McpAppService } from "./mcpApps/McpAppService.ts";
-import { MCP_APPS_WS_METHODS } from "@t3tools/contracts";
 import { ThreadSettlementService } from "./orchestration/Layers/ThreadSettlementService.ts";
 import { makeTurnGitStatusRefresh } from "./wsServer/turnGitStatusRefresh";
 import { THREAD_SETTLEMENT_WS_METHODS } from "@t3tools/contracts";
 import { PullRequestWatchService } from "./orchestration/Layers/PullRequestWatchService.ts";
-import { PR_WATCH_WS_METHODS, PR_WATCH_CHANGED_CHANNEL } from "@t3tools/contracts";
-import { HTML_RENDER_WS_METHODS } from "@t3tools/contracts";
+import { isThreadCreatedPullRequestLink } from "./orchestration/pullRequestCreatedLink.ts";
+import { PR_WATCH_CHANGED_CHANNEL } from "@t3tools/contracts";
 import { makeHtmlPreviewBroker } from "./htmlRender/HtmlPreviewBroker.ts";
 import { makeHtmlRenderRuntime } from "./htmlRender/HtmlRenderRuntime.ts";
-import { ThreadMcpBroker } from "./mcp/threadMcpTools.ts";
+import { ThreadMcpBroker, ThreadToolError } from "./mcp/threadMcpTools.ts";
 import { makeThreadToolHandler } from "./mcp/threadToolRuntime.ts";
+import { makeBuildInfoTool, readOnlyGitRunner } from "./buildInfo.ts";
+import { makePullRequestMcpHandler } from "./mcp/pullRequestMcpRuntime";
+import { reviewStatusFor } from "./mcp/pullRequestReadiness.ts";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { makeThreadImagePublisher } from "./mcp/publishThreadImage.ts";
 import { ProjectionThreadMessageRepositoryLive } from "./persistence/Layers/ProjectionThreadMessages.ts";
 import { ProjectionThreadProposedPlanRepositoryLive } from "./persistence/Layers/ProjectionThreadProposedPlans.ts";
@@ -30,18 +60,22 @@ import { ProjectionThreadMessageRepository } from "./persistence/Services/Projec
 import { ProjectionThreadProposedPlanRepository } from "./persistence/Services/ProjectionThreadProposedPlans.ts";
 import { PrHubFederation } from "./prHub/Layers/PrHubFederation.ts";
 import { PrHubReviewGuideService } from "./prHub/Layers/PrHubReviewGuideService.ts";
-import { publicOtlpConfiguration, resolveOtlpConfiguration } from "@t3tools/shared/observability";
 import { registerShutdown, ServerShutdown } from "./shutdown.ts";
-import { streamFileHandle } from "./assetHttp.ts";
+import { RemoteEnvironments } from "./remoteEnvironments/RemoteEnvironments";
+import { proxyEnvironmentUpgrade } from "./remoteEnvironments/gateway";
+import { remoteEnvironmentEffect } from "./remoteEnvironments/observability";
+import {
+  remoteEnvironmentDoctorChecks,
+  remoteEnvironmentLoadFailureCheck,
+} from "./remoteEnvironments/doctor";
+import { remoteEnvironmentsEnabled } from "./remoteEnvironments/enabled";
+import { runProcess } from "./processRunner";
+import { sshChildEnvironment } from "@t3tools/shared/ssh/command";
 import { makeSocketLiveness, closeSocketsWithin } from "./wsServer/socketLiveness.ts";
 import { makeClientDiagnosticsReporter } from "./observability/clientDiagnostics.ts";
 import { withProviderThreadAccess } from "./provider/providerThreadAccess.ts";
 import { makeMcpSecretWriter } from "./mcp/McpSecretWriter.ts";
-import { McpServerWriteDefinition } from "@t3tools/contracts";
 import { makeMcpAccountExecutionResolver } from "./mcp/accountExecution.ts";
-import { detectMcpImports } from "./mcp/McpImportDetection.ts";
-import { probeMcpServer } from "./mcp/McpProbe.ts";
-import { resolveMcpSecrets } from "./mcp/McpSecretResolver.ts";
 import {
   OrchestrationCommandInvariantError,
   OrchestrationOverloadError,
@@ -50,7 +84,7 @@ import {
   WorkspaceRequiresNewWorktreeError,
   type GitWorkspaceSwitchHandler,
 } from "./git/workspaceSwitch.ts";
-import { inspectAttachableWorkspace, isProjectCheckout } from "./project/workspaceAttachment.ts";
+import { inspectAttachableWorkspace } from "./project/workspaceAttachment.ts";
 import { discoverSourceControlProviderIdentities } from "./sourceControl/discovery.ts";
 import {
   initializeNewProject,
@@ -98,13 +132,14 @@ import {
 import { removeWorktreeSafely } from "./project/worktreeClaims.ts";
 import { WorktreeManager, type WorktreeManagerShape } from "./project/Services/WorktreeManager.ts";
 import { canonicalWorktreePath } from "./git/worktreePaths.ts";
+import { syncObservedCheckout } from "./project/observedBranch.ts";
 import { ProjectionProjectRepository } from "./persistence/Services/ProjectionProjects";
 import { ProjectionProjectRepositoryLive } from "./persistence/Layers/ProjectionProjects";
 import {
   ProjectSkillSyncService,
   type ProjectSkillSyncServiceShape,
 } from "./orchestration/Services/ProjectSkillSyncService.ts";
-import { startScheduledBackups, readScheduledBackupStatus } from "./storage/scheduledBackups.ts";
+import { startScheduledBackups } from "./storage/scheduledBackups.ts";
 import { startDatabaseSnapshots } from "./storage/databaseSnapshots.ts";
 import { startDatabaseDamageTripwire } from "./storage/databaseDamageTripwire.ts";
 import { getDatabaseDamage } from "./persistence/databaseHealth.ts";
@@ -116,13 +151,7 @@ import {
   agentComputerUsePush,
   ComputerAutomationBroker,
 } from "./computer/ComputerAutomationBroker";
-import { computerPolicyChange } from "./computer/computerPolicyChange";
-import {
-  restoreChromeSessionSetup,
-  listChromeSessionSetups,
-  isChromeRuntimeSession,
-  reconcileChromeSessionSetups,
-} from "./provider/chromeSessionRuntimeFactory";
+import { reconcileChromeSessionSetups } from "./provider/chromeSessionRuntimeFactory";
 import { finishAcknowledgedNativeRewind } from "./orchestration/nativeRewindAcknowledgement.ts";
 import { readThreadPeek, readThreadPeeks } from "./orchestration/threadPeek.ts";
 import { ProviderValidationError } from "./provider/Errors.ts";
@@ -148,22 +177,30 @@ import { awaitActivation, waitForActivation, reportActive } from "./distribution
 import { ForgeAccounts } from "./sourceControl/accountRouting.ts";
 import { SourceControlProviderError } from "./sourceControl/SourceControlProvider.ts";
 import { PrHubExtensions } from "./prHub/PrHubExtensions.ts";
-import { prHubPeekErrorCode } from "./prHub/prHubPeekError.ts";
-import { withPrHubThreadLinks } from "./prHub/readModel.ts";
-import { createGitHubMediaProxy } from "./prHub/githubMediaProxy.ts";
 import { readAssetImageDimensions } from "./imageDimensions";
 import { makePreviewFileServer } from "./previewFileServer";
 import { MessageId } from "@t3tools/contracts";
-import { makeAttachmentUploads, AttachmentUploadError } from "./attachmentUploads";
+import {
+  makeAttachmentUploads,
+  materializeErrorMessage,
+  resolveWorkflowAttachmentsDir,
+  sweepWorkflowAttachments,
+} from "./attachmentUploads";
 import { GitCommandError } from "./git/Errors";
 import { readProjectSettings, isInsideProjectWorkspace } from "./project/projectSettings";
+import {
+  discoverConfiguredProjectRepositories,
+  listWorkspaceRepositories,
+  makeWorkspaceRepositoryReadCache,
+} from "./project/discoverProjectRepositories.ts";
+import { selectNestedWorktreeRepositories } from "./project/worktreeRepositoryPaths.ts";
 import { makeProjectCloneTracker } from "./project/ProjectCloneTracker.ts";
 import { guardHttpResponseWriteErrors } from "./httpResponseErrorGuard.ts";
-import { protocolMatches, SERVER_BOOTSTRAP, UPGRADE_REQUIRED } from "./wsServer/protocol";
+import { protocolAccepted, serverBootstrap, UPGRADE_REQUIRED } from "./wsServer/protocol";
 import {
   BOOTSTRAP_THREAD_DELETED_ERROR_CODE,
   BOOTSTRAP_THREAD_NOT_CREATED_ERROR_CODE,
-  F5_PROTOCOL_HEADER,
+  F5_PROTOCOL_MIN_SERVER_QUERY,
   F5_PROTOCOL_QUERY,
   F5_UPGRADE_REQUIRED_CLOSE_CODE,
   type ServerRuntimeReadiness,
@@ -184,8 +221,12 @@ import {
   invalidExecutionDirectories,
 } from "./profiles/RepositorySharing";
 import { makeServerSecretStore } from "./auth/Layers/ServerSecretStore";
-import { integrationUnavailableDetail } from "@t3tools/shared/providerIntegrationCertification";
 import { ProfileRegistryStore, fallbackDefaultProfile } from "./profiles/ProfileRegistryStore";
+import {
+  GUEST_PROFILE_MUTATION_REFUSAL,
+  guestActiveProfile,
+  guestProfileSnapshot,
+} from "./profiles/guestProfileIdentity.ts";
 import { ProviderAccountService } from "./profiles/ProviderAccountService";
 /**
  * Server - HTTP/WebSocket server service interface.
@@ -200,7 +241,6 @@ import { createHash, randomUUID } from "node:crypto";
 import fsPromises from "node:fs/promises";
 import type { Duplex } from "node:stream";
 
-import Mime from "@effect/platform-node/Mime";
 import {
   AGENTS_WS_CHANNELS,
   AGENTS_WS_METHODS,
@@ -218,9 +258,10 @@ import {
   type OrchestrationEvent,
   ORCHESTRATION_WS_CHANNELS,
   ORCHESTRATION_WS_METHODS,
+  type OrchestrationGetStartupSnapshotInput,
   PR_HUB_WS_CHANNELS,
-  PR_HUB_WS_METHODS,
   ProjectId,
+  type ProfileSummary,
   ThreadId,
   ProviderInstanceId,
   WS_CHANNELS,
@@ -228,7 +269,6 @@ import {
   WebSocketRequest,
   WsResponse,
   type WsPushEnvelopeBase,
-  type WorkflowPlatformCreateRunInput,
 } from "@t3tools/contracts";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
@@ -242,6 +282,7 @@ import {
   Layer,
   Option,
   Path,
+  Queue,
   Ref,
   Result,
   Schema,
@@ -253,6 +294,7 @@ import {
 } from "effect";
 import { WebSocketServer, type WebSocket } from "ws";
 
+import { resolveAliasedBooleanEnv, THREAD_OPEN_TIMINGS_ENV } from "./envFlags.ts";
 import { createLogger } from "./logger";
 import { NextTurnQueueStore } from "./nextTurnQueue/Services/NextTurnQueueStore.ts";
 import { makeProjectionTurnRepository } from "./persistence/Layers/ProjectionTurns.ts";
@@ -262,11 +304,6 @@ import {
 } from "./nextTurnQueue/Services/NextTurnQueueDispatcher.ts";
 import { makeGlobalSearch } from "./globalSearch";
 import { makeBackupService } from "./backupService";
-import {
-  BUILTIN_WORKFLOW_TEMPLATES,
-  createWorkflowPlatformRun,
-  inspectWorkflowPlatformRun,
-} from "./workflowPlatform.ts";
 import { GitManager } from "./git/Services/GitManager.ts";
 import { TerminalManager, type TerminalError } from "./terminal/Services/Manager.ts";
 import { Keybindings } from "./keybindings";
@@ -279,11 +316,15 @@ import {
   searchWorkspaceEntries,
 } from "./workspaceEntries";
 import { makeProjectContentSearchManager } from "./projectContentSearch";
+import { WorkspaceSearchRestrictedError } from "./workspaceSearchRoot";
 import {
   OrchestrationEngineService,
   type OrchestrationEngineShape,
 } from "./orchestration/Services/OrchestrationEngine";
 import { ProjectionSnapshotQuery } from "./orchestration/Services/ProjectionSnapshotQuery";
+import { captureSideChatContext } from "./orchestration/providerHandoff.ts";
+import { isKnownProviderKind } from "@t3tools/contracts";
+import { ProviderHandoffStateRepository } from "./persistence/Services/ProviderHandoffState.ts";
 import { submitElicitation } from "./orchestration/elicitationSubmission";
 import { ProjectionWorkspaceQuery } from "./orchestration/Services/ProjectionWorkspaceQuery";
 import {
@@ -327,22 +368,17 @@ import { ProviderRegistry } from "./provider/Services/ProviderRegistry.ts";
 import { ProviderUpdateAdvisor } from "./provider/Services/ProviderUpdateAdvisor.ts";
 import { CheckpointDiffQuery } from "./checkpointing/Services/CheckpointDiffQuery";
 import { CheckpointStore } from "./checkpointing/Services/CheckpointStore";
-import { Open, OpenError, resolveAvailableEditors } from "./open";
+import { CheckpointReactor } from "./orchestration/Services/CheckpointReactor.ts";
+import { Open, OpenError, resolveAvailableEditorsForConfig } from "./open";
 import { ServerConfig } from "./config";
+import { startLocalSocketRelay } from "./localSocketRelay.ts";
 import { GitCore } from "./git/Services/GitCore.ts";
-import { IMMUTABLE_PRIVATE_CACHE_CONTROL, openContainedFile, serveAsset } from "./assetHttp";
-import { tryHandleProjectFaviconRequest } from "./projectFaviconRoute";
 import { makeWorkspaceAssetAuthorizer } from "./WorkspaceAssetAuthorizer";
 import { makeCheckedInProjectFileService } from "./project/CheckedInProjectFileService";
 import {
   ProjectSetupScriptRunner,
   type ProjectSetupScriptRunnerShape,
 } from "./project/Services/ProjectSetupScriptRunner.ts";
-import {
-  ATTACHMENTS_ROUTE_PREFIX,
-  normalizeAttachmentRelativePath,
-  resolveAttachmentRelativePath,
-} from "./attachmentPaths";
 import { resolveAttachmentPathById } from "./attachmentStore.ts";
 import {
   AttachmentIngressError,
@@ -352,20 +388,21 @@ import {
   prepareAttachmentIngress,
   type PreparedAttachmentIngress,
 } from "./attachmentIngress.ts";
-import { AnalyticsService } from "./telemetry/Services/AnalyticsService.ts";
 import { expandHomePath } from "./os-jank.ts";
-import {
-  increment,
-  previewRecordingFramesDroppedTotal,
-  websocketConnectionsTotal,
-} from "./observability/Metrics.ts";
+import { isHomeRelativePath } from "@t3tools/shared/path";
+import { increment, websocketConnectionsTotal } from "./observability/Metrics.ts";
 import { observeRpcEffect } from "./observability/RpcInstrumentation.ts";
 import {
-  readServerHealth,
   recordSlowRpcRoute,
   SLOW_RPC_ROUTE_MS,
   startEventLoopDelayMonitor,
 } from "./observability/serverHealth.ts";
+import {
+  buildSqliteInspectionSnapshot,
+  runDoctorDiagnostics,
+  type SqliteInspectionResult,
+} from "./diagnostics/doctor.ts";
+import { canonicalManagedWorktreesDirectories } from "./worktreesDirectoryPaths.ts";
 import {
   type BootstrapThreadDisposition,
   dispatchBootstrapTurnStart,
@@ -383,12 +420,29 @@ import { makeServerReadiness } from "./wsServer/readiness.ts";
 import { routeFailureMessage } from "./wsServer/routeFailureMessage.ts";
 import { agentBridgeRoutes } from "./wsServer/routes/agentBridgeRoutes.ts";
 import { githubAccountRoutes } from "./wsServer/routes/githubAccountRoutes.ts";
+import { mcpRoutes } from "./wsServer/routes/mcpRoutes.ts";
+import { prHubRoutes } from "./wsServer/routes/prHubRoutes.ts";
+import { previewRoutes } from "./wsServer/routes/previewRoutes.ts";
 import { profileRoutes } from "./wsServer/routes/profileRoutes.ts";
+import { readProfileSettingsTransfer } from "./profiles/profileSettingsTransfer.ts";
 import { providerAccountRoutes } from "./wsServer/routes/providerAccountRoutes.ts";
 import { scheduledTaskRoutes } from "./wsServer/routes/scheduledTaskRoutes.ts";
+import { serverMetaRoutes } from "./wsServer/routes/serverMetaRoutes.ts";
+import { ResourceMonitor } from "./resources/ResourceMonitor.ts";
+import { storageRoutes } from "./wsServer/routes/storageRoutes.ts";
 import { gitRoutes } from "./wsServer/routes/gitRoutes.ts";
 import { terminalRoutes } from "./wsServer/routes/terminalRoutes.ts";
 import { upstreamPortRoutes } from "./wsServer/routes/upstreamPortRoutes.ts";
+import { workflowRoutes } from "./wsServer/routes/workflowRoutes.ts";
+import { worktreeRoutes } from "./wsServer/routes/worktreeRoutes.ts";
+import { nextTurnQueueRoutes } from "./wsServer/routes/nextTurnQueueRoutes.ts";
+import { presentQueueHolds } from "./nextTurnQueue/snapshot.ts";
+import {
+  isCurrentQueueHoldPlacement,
+  makeHoldPlacementReader,
+} from "./nextTurnQueue/holds/holdPlacements.ts";
+import { createHttpRequestListener } from "./wsServer/http/httpRequestHandler.ts";
+import { DESKTOP_RENDERER_ORIGIN } from "./wsServer/http/staticAssets.ts";
 import {
   answerFromTable,
   routePromise,
@@ -404,7 +458,6 @@ import {
 } from "./startupTiming.ts";
 import {
   AUTH_RATE_LIMITED_MESSAGE,
-  isPrivateHttpPath,
   makeServerAuth,
   REQUEST_HOST_NOT_ALLOWED_MESSAGE,
 } from "./serverAuth.ts";
@@ -416,27 +469,29 @@ import {
 } from "@t3tools/shared/providerInput";
 import { CodexControlClientRegistry } from "./codex/CodexControlClientRegistry.ts";
 import { CodexMcpEventBus } from "./codex/CodexMcpEventBus.ts";
-import { CodexMcpSyncService } from "./codex/CodexMcpSyncService.ts";
-import { CodexOAuthManager } from "./codex/CodexOAuthManager.ts";
 import { ProjectMcpConfigService } from "./mcp/ProjectMcpConfigService.ts";
 import { McpRuntimeService } from "./mcp/McpRuntimeService.ts";
-import { toCodexProviderStartOptions } from "./provider/codexProviderOptions.ts";
+import { McpHub } from "./mcp/hub/McpHub.ts";
+import { McpHubAuth } from "./mcp/hub/McpHubAuth.ts";
+import { McpHubGovernanceService } from "./mcp/hub/McpHubGovernanceLive.ts";
+import { makeMcpCatalog } from "./mcp/McpCatalog.ts";
+import { McpRepositoryServers } from "./mcp/McpRepositoryServers.ts";
 import { reconcileCodexThreadSnapshots } from "./orchestration/codexSnapshotReconciliation.ts";
 import { makeHistoryRecoveredSessionSet } from "./orchestration/providerTerminalLifecycle.ts";
-import { redactServerSettingsForClient, ServerSettingsService } from "./serverSettings.ts";
+import { ServerSettingsService } from "./serverSettings.ts";
+import { makeEnvironmentThemeBackgrounds, makeEnvironmentThemeTools } from "./environmentTheme.ts";
 import { DiskSpaceMonitor } from "./storage/DiskSpaceMonitor.ts";
 import { StorageMaintenance, type StorageMaintenanceShape } from "./storage/StorageMaintenance.ts";
 import {
   StorageCleanupWorker,
   type StorageCleanupWorkerShape,
 } from "./storage/StorageCleanupWorker.ts";
-import { listStorageAutomationAudit } from "./storage/automationAudit.ts";
 import {
   DefaultBranchAutoPull,
   type DefaultBranchAutoPullShape,
 } from "./git/DefaultBranchAutoPull.ts";
 import { makePreviewManager } from "./preview/Manager.ts";
-import { scanLocalServers, OwnedPreviewUrls } from "./preview/PortScanner.ts";
+import { OwnedPreviewUrls } from "./preview/PortScanner.ts";
 import { PreviewAutomationBroker } from "./mcp/PreviewAutomationBroker.ts";
 import { computerUseLease } from "./provider/computerUseLease.ts";
 import { PrHubAdvisoryService } from "./prHub/Services/PrHubAdvisoryService.ts";
@@ -445,12 +500,14 @@ import { PrHubService } from "./prHub/Services/PrHubService.ts";
 /**
  * ServerShape - Service API for server lifecycle control.
  */
+export const ISSUE_WEB_LAUNCH_CODE = Symbol("issueWebLaunchCode");
+
 export interface ServerShape {
   /**
    * Start HTTP and WebSocket listeners.
    */
   readonly start: Effect.Effect<
-    http.Server,
+    http.Server & { readonly [ISSUE_WEB_LAUNCH_CODE]?: () => string },
     ServerLifecycleError,
     | Scope.Scope
     | ServerRuntimeServices
@@ -475,23 +532,8 @@ type SubmissionSource = "human" | "automation";
 
 const clientDiagnosticsReporter = makeClientDiagnosticsReporter();
 const BACKEND_INCARNATION = process.env.F5_DESKTOP_BACKEND_INCARNATION || crypto.randomUUID();
-
-const DESKTOP_RENDERER_ORIGIN = "t3://app";
-const PRIVATE_CORS_METHODS = new Set(["GET", "POST"]);
-/** One list drives both preflight validation and `Access-Control-Allow-Headers`. */
-const PRIVATE_CORS_HEADER_NAMES = [
-  "Authorization",
-  "Content-Type",
-  "X-F5-Backup-Password",
-  F5_PROTOCOL_HEADER,
-  "X-F5-File-Name",
-  "X-F5-Upload-Client",
-] as const;
-const PRIVATE_CORS_HEADERS = new Set(
-  PRIVATE_CORS_HEADER_NAMES.map((header) => header.toLowerCase()),
-);
-const PRIVATE_CORS_ALLOW_HEADERS = PRIVATE_CORS_HEADER_NAMES.join(", ");
-
+const MAX_RECONNECT_REPLAY_EVENTS = 128;
+const MAX_RECONNECT_REPLAY_BYTES = 512 * 1024;
 const isServerNotRunningError = (error: Error): boolean => {
   const maybeCode = (error as NodeJS.ErrnoException).code;
   return (
@@ -929,8 +971,6 @@ export type ServerCoreRuntimeServices =
   | ServerSettingsService
   | CodexControlClientRegistry
   | CodexMcpEventBus
-  | CodexMcpSyncService
-  | CodexOAuthManager
   | McpRuntimeService
   | ProjectMcpConfigService
   | PreviewAutomationBroker
@@ -944,9 +984,9 @@ export type ServerRuntimeServices =
   | GitManager
   | GitCore
   | TerminalManager
+  | ResourceMonitor
   | Keybindings
   | Open
-  | AnalyticsService
   | NextTurnQueueStore;
 
 export class ServerLifecycleError extends Schema.TaggedErrorClass<ServerLifecycleError>()(
@@ -957,11 +997,12 @@ export class ServerLifecycleError extends Schema.TaggedErrorClass<ServerLifecycl
   },
 ) {}
 
-function toDeliveryRecoveryError(error: Error): RouteRequestError {
-  return new RouteRequestError({
-    code: "NextTurnQueueDeliveryRecoveryError",
-    message: error.message,
-  });
+function workspaceSearchRouteError(cause: unknown, summary: string): RouteRequestError {
+  if (cause instanceof WorkspaceSearchRestrictedError) {
+    return new RouteRequestError({ message: cause.message, code: cause.code });
+  }
+  const detail = cause instanceof Error ? cause.message : String(cause);
+  return new RouteRequestError({ message: `${summary}: ${detail}` });
 }
 
 function formatRouteFailure(
@@ -1047,6 +1088,8 @@ function formatServerLifecycleRouteFailure(error: ServerLifecycleError): string 
 const ORCHESTRATION_RUNTIME_ROUTE_WAIT_MS = 55_000;
 
 interface OrchestrationRuntimeServices {
+  readonly checkpointReactor: CheckpointReactor["Service"] | undefined;
+  readonly providerHandoffStates: ProviderHandoffStateRepository["Service"] | undefined;
   readonly mcpApps: McpAppService["Service"];
   readonly threadSettlement: ThreadSettlementService["Service"];
   readonly pullRequestWatches: PullRequestWatchService["Service"];
@@ -1071,7 +1114,13 @@ interface OrchestrationRuntimeServices {
   readonly defaultBranchAutoPull: DefaultBranchAutoPullShape;
 }
 
-export const createServer = Effect.fn(function* (): Effect.fn.Return<
+export const createServer = Effect.fn(function* (
+  options: {
+    readonly orchestrationStartupGate?: Effect.Effect<void>;
+    readonly detectMobileInterface?: typeof import("./mobileAccess/tailscale.ts").detectTailscale;
+    readonly onOrchestrationReady?: (engine: OrchestrationEngineShape) => void;
+  } = {},
+): Effect.fn.Return<
   http.Server,
   ServerLifecycleError,
   | Scope.Scope
@@ -1095,6 +1144,11 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
     autoBootstrapProjectFromCwd,
   } = serverConfig;
   const serverAuth = makeServerAuth(authToken, {
+    originBoundBrowserSessions: serverConfig.authTokenGenerated === true,
+    rotateDesktopBootstrapToken: mode === "desktop",
+    ...(host ? { bindHost: host, bindPort: port } : {}),
+    ...(serverConfig.localSocket ? { allowPortlessLoopback: true } : {}),
+    ...(serverConfig.externalOrigin ? { externalOrigin: serverConfig.externalOrigin } : {}),
     ...(serverConfig.profile ? { profileId: serverConfig.profile.id } : {}),
     allowedWebSocketOrigins: [
       ...(mode === "desktop" ? [DESKTOP_RENDERER_ORIGIN] : []),
@@ -1102,7 +1156,8 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
     ],
     ...(serverConfig.trustedProxies ? { trustedProxies: serverConfig.trustedProxies } : {}),
   });
-  const availableEditors = resolveAvailableEditors();
+  yield* Effect.addFinalizer(() => Effect.sync(serverAuth.close));
+  const availableEditors = resolveAvailableEditorsForConfig();
 
   const gitManager = yield* GitManager;
   const terminalManager = yield* TerminalManager;
@@ -1122,11 +1177,20 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
   const providerAdvisoryProjection = yield* ProviderAdvisoryProjection;
   const harnessValidation = yield* HarnessValidation;
   const serverSettings = yield* ServerSettingsService;
+  const resourceMonitor = yield* ResourceMonitor;
   const codexMcpEventBus = yield* CodexMcpEventBus;
-  const codexMcpSyncService = yield* CodexMcpSyncService;
-  const codexOAuthManager = yield* CodexOAuthManager;
   const mcpRuntimeService = yield* McpRuntimeService;
+  const mcpHub = Option.getOrUndefined(yield* Effect.serviceOption(McpHub));
+  const mcpHubAuth = Option.getOrUndefined(yield* Effect.serviceOption(McpHubAuth));
+  const mcpHubGovernance = Option.getOrUndefined(
+    yield* Effect.serviceOption(McpHubGovernanceService),
+  );
   const projectMcpConfigService = yield* ProjectMcpConfigService;
+  // Registry pages are cached for an hour across every client of this server.
+  const mcpCatalog = makeMcpCatalog();
+  const mcpRepositoryServers = Option.getOrUndefined(
+    yield* Effect.serviceOption(McpRepositoryServers),
+  );
   const previewAutomationBroker = yield* PreviewAutomationBroker;
   const computerAutomationBroker = yield* Effect.serviceOption(ComputerAutomationBroker);
   const forgeAccounts = yield* Effect.serviceOption(ForgeAccounts);
@@ -1142,6 +1206,9 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
   const git = yield* GitCore;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const themesDirectory = path.join(serverConfig.stateDir, "themes");
+  const themeBackgrounds = makeEnvironmentThemeBackgrounds(themesDirectory);
+  const themeTools = yield* makeEnvironmentThemeTools(themesDirectory, serverSettings);
   const sql = yield* SqlClient.SqlClient;
   // The turn repository lives in the orchestration runtime, built later; build one
   // here so claims on the draft branch-switch route see accepted, undelivered turns.
@@ -1156,6 +1223,7 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
     ),
   );
   const attachmentUploads = yield* makeAttachmentUploads(serverConfig.attachmentsDir);
+  const workflowAttachmentsDir = resolveWorkflowAttachmentsDir(serverConfig);
   const nextTurnQueueStore = yield* NextTurnQueueStore;
   const globalSearch = yield* makeGlobalSearch;
   const projectionProjects = yield* Effect.service(ProjectionProjectRepository).pipe(
@@ -1187,21 +1255,22 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
 
   const clients = yield* Ref.make(new Set<WebSocket>());
   const scratchProjectSemaphore = yield* Semaphore.make(1);
+  const agentSessionSemaphore = yield* Semaphore.make(1);
+  const agentSessionScanner = new AgentSessionScanner();
   const logger = createLogger("ws");
   const readiness = yield* makeServerReadiness;
   const shouldLogThreadOpenTimings =
     process.env.NODE_ENV !== "test" &&
     process.env.VITEST !== "true" &&
-    (process.env.T3CODE_LOG_THREAD_OPEN_TIMINGS === "1" ||
-      process.env.T3CODE_LOG_THREAD_OPEN_TIMINGS === "true");
+    resolveAliasedBooleanEnv(THREAD_OPEN_TIMINGS_ENV.primary, THREAD_OPEN_TIMINGS_ENV.legacy)
+      .enabled;
 
   function logOutgoingPush(push: WsPushEnvelopeBase, recipients: number) {
-    if (!logWebSocketEvents || push.channel === WS_CHANNELS.providerAccountEvent) return;
+    if (!logWebSocketEvents) return;
     logger.event("outgoing push", {
       channel: push.channel,
       sequence: push.sequence,
       recipients,
-      payload: push.data,
     });
   }
 
@@ -1276,6 +1345,55 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
     launcherDir: githubLauncherDir(serverConfig.stateDir),
   });
   const activeProfile = serverConfig.profile ?? fallbackDefaultProfile(defaultProfileStateDir);
+  const remoteLogServices = yield* Effect.services<never>();
+  const runRemoteObservation = Effect.runForkWith(remoteLogServices);
+  // Only the remote-host launcher serves the private Unix socket, so it marks the managed remote
+  // runtime: the one server that admits clients from other builds inside the protocol window.
+  const protocolWindow = serverConfig.localSocket !== undefined;
+  const remoteCandidate = remoteEnvironmentsEnabled()
+    ? new RemoteEnvironments({
+        stateDir: serverConfig.stateDir,
+        installationRoot: defaultProfileStateDir,
+        profileId: activeProfile.id,
+        publish: (view) => {
+          void Effect.runPromise(pushBus.publishAll(WS_CHANNELS.environmentsUpdated, view));
+        },
+        observe: (event) => {
+          runRemoteObservation(remoteEnvironmentEffect(event));
+        },
+      })
+    : undefined;
+  // The feature is on by default, so an unreadable records file (wrong owner, read-only state
+  // directory) must not take local projects down with it. The file stays where it is, the
+  // feature stays off for this session, and Doctor says why.
+  const remoteLoadFailure = remoteCandidate
+    ? yield* Effect.promise(() =>
+        remoteCandidate.load().then(
+          () => undefined,
+          async (cause: unknown) => {
+            await remoteCandidate.close().catch(() => undefined);
+            return { cause };
+          },
+        ),
+      )
+    : undefined;
+  if (remoteLoadFailure)
+    yield* Effect.logWarning("Remote environments could not load and are off for this session", {
+      cause: remoteLoadFailure.cause,
+    });
+  const remoteEnvironments = remoteLoadFailure ? undefined : remoteCandidate;
+  const bootstrap = serverBootstrap({ remoteEnvironments: remoteEnvironments !== undefined });
+  if (remoteEnvironments) {
+    yield* Effect.addFinalizer(() => Effect.promise(() => remoteEnvironments.close()));
+    yield* registerShutdown("remote-environments", "admission", () =>
+      Effect.promise(() => remoteEnvironments.close()),
+    );
+  }
+  const remoteCall = <A>(call: (service: RemoteEnvironments) => Promise<A>) =>
+    routePromise(() => {
+      if (!remoteEnvironments) throw new Error("Remote environments are disabled.");
+      return call(remoteEnvironments);
+    });
   const profileCall = routePromise;
   const computeProfiles = async () => {
     const snapshot = await profilesStore.list(activeProfile.id);
@@ -1284,7 +1402,7 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
     const invalidDirectories = await invalidExecutionDirectories(serverConfig.stateDir).catch(
       () => [],
     );
-    return {
+    const enriched = {
       ...snapshot,
       profiles: snapshot.profiles.map((profile) =>
         profile.isActive
@@ -1297,6 +1415,24 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
           : profile,
       ),
     };
+    // A Linux VM guest reports the host's VM profile, never its own Default.
+    return serverConfig.guestProfileId
+      ? guestProfileSnapshot(enriched, serverConfig.guestProfileId, serverConfig.port)
+      : enriched;
+  };
+  /** The welcome's profile when the registry has no active record (e.g. it can't be read). */
+  const welcomeFallback = (): ProfileSummary => {
+    const profile: ProfileSummary = {
+      ...fallbackDefaultProfile(defaultProfileStateDir),
+      ...activeProfile,
+      port,
+      stateDir: serverConfig.stateDir,
+      isActive: true,
+      providerAccounts: [],
+    };
+    return serverConfig.guestProfileId
+      ? guestActiveProfile(profile, serverConfig.guestProfileId, port)
+      : profile;
   };
   let profileReadCache: { expires: number; value: ReturnType<typeof computeProfiles> } | undefined;
   const readProfiles = () => {
@@ -1882,6 +2018,75 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
         dispatch: (command) => dispatchWithCreationAttachment(input.orchestrationEngine, command),
       },
       git: { ...git, createWorktree: createConfiguredWorktree },
+      resolveNewWorktreeBranch: ({ projectCwd, requested, sourceText }) =>
+        Effect.gen(function* () {
+          const model = yield* input.orchestrationEngine.getReadModel();
+          const project =
+            model.projects.find(
+              (entry) => entry.workspaceRoot === projectCwd && entry.deletedAt === null,
+            ) ?? null;
+          const named = placeholderBranchFor({
+            requested,
+            prefix: yield* readBranchNamePrefix(serverSettings.getSettings, project),
+            sourceText,
+          });
+          return named.automatic
+            ? { ...named, branch: yield* resolvePlaceholderBranch(git, projectCwd, named.branch) }
+            : named;
+        }),
+      prepareNestedWorktrees: (worktree) =>
+        Effect.gen(function* () {
+          const model = yield* input.orchestrationEngine.getReadModel();
+          const canonical = yield* Effect.tryPromise(() => canonicalWorktreePath(worktree.cwd));
+          const project = yield* Effect.findFirst(model.projects, (entry) =>
+            entry.deletedAt !== null
+              ? Effect.succeed(false)
+              : Effect.tryPromise(() => canonicalWorktreePath(entry.workspaceRoot)).pipe(
+                  Effect.map((root) => root === canonical),
+                  Effect.orElseSucceed(() => false),
+                ),
+          );
+          if (Option.isNone(project)) return;
+          const repositories = yield* discoverConfiguredProjectRepositories(
+            project.value,
+            git,
+          ).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem));
+          const selected = yield* selectNestedWorktreeRepositories(
+            repositories,
+            worktree.repositoryPaths,
+          );
+          const layoutCreate = project.value.scripts.find(
+            (script) => script.worktreeLayout === "create",
+          )?.command;
+          if (selected.length === 0 && !layoutCreate) return;
+          if (!git.prepareWorktreeGroup)
+            return yield* Effect.fail(new Error("Worktree group setup is unavailable."));
+          yield* withWorktreeLifecycleLock(
+            worktree.path,
+            git.prepareWorktreeGroup({
+              ...(layoutCreate ? { layoutCreate } : {}),
+              rooted: true,
+              projectId: project.value.id,
+              threadId: prepared.command.threadId,
+              projectRoot: worktree.cwd,
+              path: worktree.path,
+              branch: worktree.branch,
+              baseBranch: worktree.baseBranch,
+              repositories: repositories.map(({ path }) => path),
+              selected: selected.map(({ path }) => path),
+            }),
+          );
+        }).pipe(
+          Effect.mapError(
+            (error) =>
+              new GitCommandError({
+                operation: "bootstrap",
+                cwd: worktree.cwd,
+                command: "prepare nested worktrees",
+                detail: error.message,
+              }),
+          ),
+        ),
       rollbackWorktree: (receipt, ownedTerminalId) =>
         Effect.gen(function* () {
           if (ownedTerminalId)
@@ -2100,586 +2305,39 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
     });
 
   // HTTP server — serves static files or redirects to Vite dev server
-  const httpServer = http.createServer((req, res) => {
-    const respond = (
-      statusCode: number,
-      headers: Record<string, string>,
-      body?: string | Uint8Array,
-    ) => {
-      res.writeHead(statusCode, headers);
-      res.end(body);
-    };
-
-    void Effect.runPromise(
-      Effect.gen(function* () {
-        // Before anything else, static files included: a rebound page must not load the app
-        // under its own origin either.
-        if (!serverAuth.isRequestHostAllowed(req)) {
-          respond(
-            403,
-            { "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8" },
-            JSON.stringify({ error: REQUEST_HOST_NOT_ALLOWED_MESSAGE }),
-          );
-          return;
-        }
-        const url = new URL(req.url ?? "/", `http://localhost:${port}`);
-        // Workspace asset handles are capabilities: the URL is the credential, so
-        // they skip session auth but still need CORS for the renderer's fetch().
-        const isCapabilityAssetPath = url.pathname.startsWith("/api/workspace-assets/");
-        const isPrivatePath = isPrivateHttpPath(url.pathname) && !isCapabilityAssetPath;
-        const requestOrigin = req.headers.origin;
-        // Attachment URLs are also loaded by <img>, whose requests do not
-        // carry an Origin header. Keep those cache entries separate from
-        // authenticated CORS fetches used by copy and download actions.
-        if (isPrivatePath || isCapabilityAssetPath) {
-          res.setHeader("Vary", "Origin");
-        }
-        const isExplicitPrivateCorsOrigin =
-          requestOrigin === devUrl?.origin ||
-          (mode === "desktop" && requestOrigin === DESKTOP_RENDERER_ORIGIN);
-        if (
-          isCapabilityAssetPath &&
-          typeof requestOrigin === "string" &&
-          isExplicitPrivateCorsOrigin &&
-          (req.method === "GET" || req.method === "HEAD")
-        ) {
-          // No credentials: the handle alone authorizes the read.
-          res.setHeader("Access-Control-Allow-Origin", requestOrigin);
-          res.setHeader("Access-Control-Expose-Headers", "Content-Length, Content-Range");
-        }
-        const isAllowedPrivateCorsRequest =
-          isPrivatePath &&
-          typeof requestOrigin === "string" &&
-          isExplicitPrivateCorsOrigin &&
-          serverAuth.isWebSocketOriginAllowed(req);
-        if (isAllowedPrivateCorsRequest) {
-          res.setHeader("Access-Control-Allow-Credentials", "true");
-          res.setHeader("Access-Control-Allow-Origin", requestOrigin);
-          res.setHeader("Access-Control-Expose-Headers", "Content-Disposition, Content-Length");
-        }
-        if (req.method === "OPTIONS" && isPrivatePath) {
-          if (!isAllowedPrivateCorsRequest) {
-            respond(
-              403,
-              {
-                "Cache-Control": "no-store",
-                "Content-Type": "application/json; charset=utf-8",
-              },
-              JSON.stringify({ error: "CORS origin is not allowed." }),
-            );
-            return;
-          }
-
-          const requestedMethod = req.headers["access-control-request-method"]?.toUpperCase() ?? "";
-          const rawRequestedHeaders = req.headers["access-control-request-headers"];
-          const requestedHeaders = (
-            Array.isArray(rawRequestedHeaders)
-              ? rawRequestedHeaders.join(",")
-              : (rawRequestedHeaders ?? "")
-          )
-            .split(",")
-            .map((header) => header.trim().toLowerCase())
-            .filter((header) => header.length > 0);
-          if (
-            !PRIVATE_CORS_METHODS.has(requestedMethod) ||
-            requestedHeaders.some((header) => !PRIVATE_CORS_HEADERS.has(header))
-          ) {
-            respond(
-              403,
-              {
-                "Cache-Control": "no-store",
-                "Content-Type": "application/json; charset=utf-8",
-              },
-              JSON.stringify({ error: "CORS request method or headers are not allowed." }),
-            );
-            return;
-          }
-
-          res.setHeader(
-            "Vary",
-            "Origin, Access-Control-Request-Method, Access-Control-Request-Headers",
-          );
-          respond(204, {
-            "Access-Control-Allow-Headers": PRIVATE_CORS_ALLOW_HEADERS,
-            "Access-Control-Allow-Methods": "GET, POST",
-            "Cache-Control": "no-store",
-            "Content-Length": "0",
-          });
-          return;
-        }
-
-        const handledAuthRequest = yield* Effect.promise(() =>
-          serverAuth.handleHttpRequest(req, res, url),
-        );
-        if (handledAuthRequest) {
-          return;
-        }
-        if (isPrivatePath && !serverAuth.isHttpRequestAuthenticated(req)) {
-          // A locked-out client is told to wait, so it does not take its token for a wrong one.
-          const retryAfter = serverAuth.bearerRetryAfterSeconds(req);
-          respond(
-            retryAfter === null ? 401 : 429,
-            {
-              "Cache-Control": "no-store",
-              "Content-Type": "application/json; charset=utf-8",
-              ...(retryAfter === null ? {} : { "Retry-After": `${retryAfter}` }),
-            },
-            JSON.stringify({
-              error: retryAfter === null ? "Authentication required." : AUTH_RATE_LIMITED_MESSAGE,
-            }),
-          );
-          return;
-        }
-        if (
-          (url.pathname.startsWith("/api/storage/") ||
-            url.pathname.startsWith("/api/attachments/")) &&
-          !serverAuth.isWebSocketOriginAllowed(req)
-        ) {
-          respond(
-            403,
-            { "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8" },
-            JSON.stringify({ error: "Request origin is not allowed." }),
-          );
-          return;
-        }
-
-        if (
-          isPrivatePath &&
-          !["GET", "HEAD", "OPTIONS"].includes(req.method ?? "") &&
-          !protocolMatches(req.headers[F5_PROTOCOL_HEADER.toLowerCase()])
-        ) {
-          respond(
-            426,
-            { "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8" },
-            JSON.stringify(UPGRADE_REQUIRED),
-          );
-          return;
-        }
-        if (url.pathname.startsWith("/api/html-renders/preview/")) {
-          const id = url.pathname.slice("/api/html-renders/preview/".length);
-          const html = /^[a-f0-9-]{36}$/.test(id) ? htmlPreviewBroker.readInput(id) : null;
-          const allowed = req.method === "GET" || req.method === "HEAD";
-          respond(
-            allowed ? (html === null ? 410 : 200) : 405,
-            {
-              "Cache-Control": "no-store",
-              "Content-Type": "text/plain; charset=utf-8",
-              "X-Content-Type-Options": "nosniff",
-              "Content-Security-Policy": "sandbox; default-src 'none'",
-            },
-            req.method === "HEAD" ? undefined : (html ?? "Preview expired."),
-          );
-          return;
-        }
-        if (url.pathname === "/api/prhub/media") {
-          const accounts = Option.isSome(forgeAccounts)
-            ? yield* forgeAccounts.value.listAccounts()
-            : [];
-          const accountId = url.searchParams.get("accountId");
-          const proxy = createGitHubMediaProxy({
-            configuredHosts: accounts
-              .filter((account) => account.provider === "github")
-              .map((account) => account.host),
-            resolveToken: async (host) => {
-              if (accountId) {
-                const account = accounts.find(
-                  (value) =>
-                    value.id === accountId && value.provider === "github" && value.host === host,
-                );
-                if (!account || Option.isNone(forgeAccounts)) return undefined;
-                return Effect.runPromise(forgeAccounts.value.getToken(account.id));
-              }
-              return (await githubAccount.token(host)) ?? undefined;
-            },
-          });
-          yield* Effect.promise(() => proxy(req, res));
-          return;
-        }
-        if (url.pathname === DESKTOP_ACTIVITY_PATH && req.method === "GET") {
-          const headers = {
-            "Cache-Control": "no-store",
-            "Content-Type": "application/json; charset=utf-8",
-          };
-          if (runtimeReadiness.state !== "ready") {
-            respond(503, headers, JSON.stringify({ state: runtimeReadiness.state }));
-            return;
-          }
-          const { orchestrationEngine } = yield* awaitOrchestrationRuntimeForRoute;
-          const model = yield* orchestrationEngine.getReadModel();
-          const pending = yield* agentBridgeTurns.listRecentPendingTurnStartThreadIds({
-            since: new Date(Date.now() - 600_000).toISOString(),
-          });
-          respond(
-            200,
-            headers,
-            JSON.stringify({
-              busyThreadCount: desktopBusyThreadCount(model, pending),
-            } satisfies DesktopBackendActivity),
-          );
-          return;
-        }
-        if (url.pathname === "/api/bootstrap" && req.method === "GET") {
-          respond(
-            200,
-            { "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8" },
-            JSON.stringify(SERVER_BOOTSTRAP),
-          );
-          return;
-        }
-
-        if (url.pathname === "/api/storage/backup") {
-          if (req.method !== "GET") {
-            respond(405, { Allow: "GET", "Content-Type": "application/json; charset=utf-8" });
-            return;
-          }
-          const includeSecrets = url.searchParams.get("includeSecrets") === "1";
-          const passwordHeader = req.headers["x-f5-backup-password"];
-          const password = Array.isArray(passwordHeader) ? passwordHeader[0] : passwordHeader;
-          if (includeSecrets && (!password || password.length < 12)) {
-            respond(
-              400,
-              { "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8" },
-              JSON.stringify({
-                error: "Encrypted secret export requires a password of at least 12 characters.",
-              }),
-            );
-            return;
-          }
-          const filename = `f5-backup-${new Date().toISOString().slice(0, 10)}.f5backup`;
-          const exit = yield* Effect.exit(
-            backupService.exportArchive({
-              output: res,
-              includeSecrets,
-              ...(password ? { password } : {}),
-              onReady: ({ contentLength }) => {
-                res.writeHead(200, {
-                  "Cache-Control": "no-store",
-                  "Content-Disposition": `attachment; filename="${filename}"`,
-                  "Content-Length": contentLength,
-                  "Content-Type": "application/x-f5-backup",
-                  "X-Content-Type-Options": "nosniff",
-                });
-              },
-            }),
-          );
-          if (Exit.isFailure(exit)) {
-            if (!res.headersSent) {
-              const failure = Cause.squash(exit.cause);
-              respond(
-                500,
-                { "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8" },
-                JSON.stringify({
-                  error:
-                    failure instanceof Error ? failure.message : "Unable to create backup archive.",
-                }),
-              );
-            } else if (!res.destroyed) {
-              res.destroy();
-            }
-          }
-          return;
-        }
-
-        if (url.pathname === "/api/storage/restore") {
-          if (req.method !== "POST") {
-            respond(405, { Allow: "POST", "Content-Type": "application/json; charset=utf-8" });
-            return;
-          }
-          const passwordHeader = req.headers["x-f5-backup-password"];
-          const password = Array.isArray(passwordHeader) ? passwordHeader[0] : passwordHeader;
-          const contentLengthHeader = req.headers["content-length"];
-          const contentLength =
-            typeof contentLengthHeader === "string" ? Number(contentLengthHeader) : undefined;
-          if (
-            contentLength !== undefined &&
-            (!Number.isSafeInteger(contentLength) || contentLength < 0)
-          ) {
-            req.resume();
-            respond(
-              400,
-              { "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8" },
-              JSON.stringify({ error: "Backup upload has an invalid Content-Length header." }),
-            );
-            return;
-          }
-          if (
-            contentLength !== undefined &&
-            contentLength > backupService.restoreLimits.maxCompressedBytes
-          ) {
-            req.resume();
-            respond(
-              413,
-              { "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8" },
-              JSON.stringify({
-                error: "Backup upload exceeds the compressed restore size limit.",
-              }),
-            );
-            return;
-          }
-          const exit = yield* Effect.exit(
-            backupService.stageRestore({
-              source: req,
-              ...(password ? { password } : {}),
-              ...(contentLength !== undefined ? { contentLength } : {}),
-            }),
-          );
-          if (Exit.isFailure(exit)) {
-            const failure = Cause.squash(exit.cause);
-            const message =
-              failure instanceof Error ? failure.message : "Unable to validate and stage backup.";
-            respond(
-              400,
-              { "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8" },
-              JSON.stringify({ error: message }),
-            );
-            return;
-          }
-          respond(
-            202,
-            { "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8" },
-            JSON.stringify(exit.value),
-          );
-          return;
-        }
-        if (
-          url.pathname.startsWith("/api/attachments/uploads/") &&
-          (req.method === "GET" || req.method === "HEAD")
-        ) {
-          const id = url.pathname.slice("/api/attachments/uploads/".length);
-          const opened = yield* Effect.exit(attachmentUploads.openUpload(id));
-          if (Exit.isFailure(opened))
-            respond(410, { "Cache-Control": "no-store" }, "Upload expired. Re-attach the file.");
-          else
-            yield* Effect.promise(() =>
-              serveAsset(req, res, opened.value.file, opened.value.name).catch(() => {
-                if (!res.destroyed) res.destroy();
-              }),
-            );
-          return;
-        }
-        if (url.pathname === "/api/attachments/uploads" && req.method === "POST") {
-          const threadId = url.searchParams.get("threadId");
-          const client = req.headers["x-f5-upload-client"];
-          if (!threadId || threadId.length > 128 || !/^[a-zA-Z0-9_-]+$/u.test(threadId)) {
-            respond(
-              400,
-              { "Content-Type": "application/json" },
-              JSON.stringify({ error: "Invalid draft thread ID." }),
-            );
-            return;
-          }
-          const result = yield* Effect.exit(
-            attachmentUploads.upload({
-              req,
-              threadId: ThreadId.makeUnsafe(threadId),
-              ...(url.searchParams.get("source") === "pasted-text" ||
-              url.searchParams.get("source") === "snapshot"
-                ? { source: url.searchParams.get("source") as "pasted-text" | "snapshot" }
-                : {}),
-              clientId:
-                typeof client === "string" && client.length <= 128
-                  ? client
-                  : (req.socket.remoteAddress ?? "unknown"),
-            }),
-          );
-          if (Exit.isFailure(result)) {
-            const failure = Cause.squash(result.cause);
-            const status = Schema.is(AttachmentUploadError)(failure) ? failure.status : 500;
-            respond(
-              status,
-              {
-                "Content-Type": "application/json",
-                "Cache-Control": "no-store",
-                ...(status === 429 || status === 507 ? { "Retry-After": "2" } : {}),
-              },
-              JSON.stringify({
-                error: Schema.is(AttachmentUploadError)(failure)
-                  ? failure.message
-                  : "Attachment upload failed.",
-              }),
-            );
-          } else {
-            respond(
-              201,
-              { "Content-Type": "application/json", "Cache-Control": "no-store" },
-              JSON.stringify(result.value),
-            );
-          }
-          return;
-        }
-        if (
-          yield* Effect.promise(() =>
-            tryHandleProjectFaviconRequest(
-              url,
-              res,
-              workspaceAssetAuthorizer,
-              checkedInProjectFileService,
-              req,
-              serverAuth.externalRequestOrigin,
-            ),
-          )
-        ) {
-          return;
-        }
-
-        if (url.pathname.startsWith(ATTACHMENTS_ROUTE_PREFIX)) {
-          if (req.method !== "GET" && req.method !== "HEAD") {
-            respond(405, { Allow: "GET, HEAD" }, "Method not allowed");
-            return;
-          }
-          const rawRelativePath = url.pathname.slice(ATTACHMENTS_ROUTE_PREFIX.length);
-          const normalizedRelativePath = normalizeAttachmentRelativePath(rawRelativePath);
-          if (!normalizedRelativePath) {
-            respond(400, { "Content-Type": "text/plain" }, "Invalid attachment path");
-            return;
-          }
-
-          const isIdLookup =
-            !normalizedRelativePath.includes("/") && !normalizedRelativePath.includes(".");
-          const filePath = isIdLookup
-            ? resolveAttachmentPathById({
-                attachmentsDir: serverConfig.attachmentsDir,
-                attachmentId: normalizedRelativePath,
-              })
-            : resolveAttachmentRelativePath({
-                attachmentsDir: serverConfig.attachmentsDir,
-                relativePath: normalizedRelativePath,
-              });
-          if (!filePath) {
-            respond(
-              isIdLookup ? 404 : 400,
-              { "Content-Type": "text/plain" },
-              isIdLookup ? "Not Found" : "Invalid attachment path",
-            );
-            return;
-          }
-
-          const fileInfo = yield* fileSystem
-            .stat(filePath)
-            .pipe(Effect.catch(() => Effect.succeed(null)));
-          if (!fileInfo || fileInfo.type !== "File") {
-            respond(404, { "Content-Type": "text/plain" }, "Not Found");
-            return;
-          }
-
-          yield* Effect.promise(async () => {
-            try {
-              const file = await openContainedFile(
-                serverConfig.attachmentsDir,
-                path.relative(serverConfig.attachmentsDir, filePath),
-              );
-              await serveAsset(req, res, file, filePath, {
-                cacheControl: IMMUTABLE_PRIVATE_CACHE_CONTROL,
-              });
-            } catch {
-              if (res.headersSent) res.destroy();
-              else respond(404, { "Content-Type": "text/plain" }, "Not Found");
-            }
-          });
-          return;
-        }
-
-        // In dev mode, redirect to Vite dev server
-        if (devUrl) {
-          respond(302, { Location: devUrl.href });
-          return;
-        }
-
-        // Serve static files from the web app build
-        if (!staticDir) {
-          respond(
-            503,
-            { "Content-Type": "text/plain" },
-            "No static directory configured and no dev URL set.",
-          );
-          return;
-        }
-
-        const staticRoot = path.resolve(staticDir);
-        const staticRequestPath = url.pathname === "/" ? "/index.html" : url.pathname;
-        const rawStaticRelativePath = staticRequestPath.replace(/^[/\\]+/, "");
-        const hasRawLeadingParentSegment = rawStaticRelativePath.startsWith("..");
-        const staticRelativePath = path.normalize(rawStaticRelativePath).replace(/^[/\\]+/, "");
-        const hasPathTraversalSegment = staticRelativePath.startsWith("..");
-        if (
-          staticRelativePath.length === 0 ||
-          hasRawLeadingParentSegment ||
-          hasPathTraversalSegment ||
-          staticRelativePath.includes("\0")
-        ) {
-          respond(400, { "Content-Type": "text/plain" }, "Invalid static file path");
-          return;
-        }
-
-        const isWithinStaticRoot = (candidate: string) =>
-          candidate === staticRoot ||
-          candidate.startsWith(
-            staticRoot.endsWith(path.sep) ? staticRoot : `${staticRoot}${path.sep}`,
-          );
-
-        let filePath = path.resolve(staticRoot, staticRelativePath);
-        if (!isWithinStaticRoot(filePath)) {
-          respond(400, { "Content-Type": "text/plain" }, "Invalid static file path");
-          return;
-        }
-
-        const ext = path.extname(filePath);
-        if (!ext) {
-          filePath = path.resolve(filePath, "index.html");
-          if (!isWithinStaticRoot(filePath)) {
-            respond(400, { "Content-Type": "text/plain" }, "Invalid static file path");
-            return;
-          }
-        }
-
-        if (req.method !== "GET" && req.method !== "HEAD") {
-          respond(405, { Allow: "GET, HEAD" }, "Method not allowed");
-          return;
-        }
-        const fileInfo = yield* fileSystem
-          .stat(filePath)
-          .pipe(Effect.catch(() => Effect.succeed(null)));
-        if (!fileInfo || fileInfo.type !== "File") {
-          const wantsHtml =
-            req.headers["sec-fetch-mode"] === "navigate" ||
-            /(?:^|,)\s*text\/html(?:[;,]|$)/i.test(req.headers.accept ?? "");
-          const bundleRequest =
-            rawStaticRelativePath.startsWith("assets/") ||
-            /\.(?:[cm]?js|css|map|wasm|woff2?|ttf|otf|png|jpe?g|gif|svg|webp|ico)$/i.test(
-              rawStaticRelativePath,
-            );
-          if (!wantsHtml || bundleRequest) {
-            respond(404, { "Content-Type": "text/plain" }, "Not Found");
-            return;
-          }
-          filePath = path.resolve(staticRoot, "index.html");
-        }
-        const relative = path.relative(staticRoot, filePath);
-        const fingerprinted =
-          relative.startsWith(`assets${path.sep}`) && /-[a-zA-Z0-9_]{8,}\.[^.]+$/.test(relative);
-        const contentType = Mime.getType(filePath) ?? "application/octet-stream";
-        yield* Effect.promise(async () => {
-          try {
-            const file = await openContainedFile(staticRoot, relative);
-            await streamFileHandle(req, res, file, {
-              "Content-Type": contentType.startsWith("text/")
-                ? `${contentType}; charset=utf-8`
-                : contentType,
-              "Cache-Control": fingerprinted ? "public, max-age=31536000, immutable" : "no-cache",
-              "X-Content-Type-Options": "nosniff",
-            });
-          } catch {
-            if (res.headersSent) res.destroy();
-            else respond(404, { "Content-Type": "text/plain" }, "Not Found");
-          }
-        });
-      }),
-    ).catch(() => {
-      if (!res.headersSent) {
-        respond(500, { "Content-Type": "text/plain" }, "Internal Server Error");
-      }
-    });
-  });
+  const httpServer = http.createServer(
+    createHttpRequestListener({
+      remoteEnvironments,
+      protocolWindow,
+      bootstrap,
+      port,
+      mode,
+      devUrl,
+      staticDir,
+      attachmentsDir: serverConfig.attachmentsDir,
+      backendIncarnation: BACKEND_INCARNATION,
+      serverAuth,
+      serverSettings,
+      themeBackgrounds,
+      htmlPreviewBroker,
+      forgeAccounts,
+      githubAccount,
+      getRuntimeReadiness: () => runtimeReadiness,
+      getAwaitOrchestrationEngine: () =>
+        Effect.map(
+          awaitOrchestrationRuntimeForRoute,
+          ({ orchestrationEngine }) => orchestrationEngine,
+        ),
+      getAgentBridgeTurns: () => agentBridgeTurns,
+      readStartupSnapshot: (body, transport) => readStartupSnapshot(body, transport),
+      backupService,
+      attachmentUploads,
+      getWorkspaceAssetAuthorizer: () => workspaceAssetAuthorizer,
+      getCheckedInProjectFileService: () => checkedInProjectFileService,
+      fileSystem,
+      path,
+    }),
+  );
   guardHttpResponseWriteErrors(httpServer, (code) => {
     void Effect.runPromise(
       Effect.logWarning("Unexpected HTTP response or upgrade write error", { code }),
@@ -2691,6 +2349,11 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
     noServer: true,
     maxPayload: WEB_SOCKET_MAX_PAYLOAD_BYTES,
     perMessageDeflate: resolveServerPerMessageDeflate(),
+    handleProtocols: (protocols) =>
+      protocols.has(BROWSER_SESSION_PROTOCOL)
+        ? BROWSER_SESSION_PROTOCOL
+        : ([...protocols].find((protocol) => !protocol.startsWith(BROWSER_SESSION_TOKEN_PREFIX)) ??
+          false),
   });
 
   const socketLiveness = makeSocketLiveness();
@@ -2842,16 +2505,96 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
       yield* attachmentUploads.sweep.pipe(
         Effect.catch(() => Effect.logWarning("Attachment upload cleanup failed; will retry.")),
       );
+      yield* Effect.tryPromise(() => sweepWorkflowAttachments(workflowAttachmentsDir)).pipe(
+        Effect.flatMap(({ failed }) =>
+          failed > 0
+            ? Effect.logWarning("Some workflow attachments could not be removed; will retry.", {
+                failed,
+              })
+            : Effect.void,
+        ),
+        Effect.catch((cause) =>
+          Effect.logWarning("Workflow attachment cleanup failed; will retry.", { cause }),
+        ),
+      );
       yield* Effect.sleep("1 hour");
     }
   }).pipe(Effect.forkScoped);
 
-  const previewFileServer = makePreviewFileServer(workspaceAssetAuthorizer);
+  const previewFileServer = makePreviewFileServer(workspaceAssetAuthorizer, authToken);
   yield* Effect.addFinalizer(() => Effect.promise(previewFileServer.close));
   const subscriptionsScope = yield* Scope.make("sequential");
+  const reconcileWorktreeBranch = (
+    engine: import("./orchestration/Services/OrchestrationEngine.ts").OrchestrationEngineShape,
+    cwd: string,
+    branch: string | null,
+  ): Effect.Effect<void, Error> =>
+    branch
+      ? syncObservedCheckout(
+          {
+            engine,
+            git,
+            readBranchNamePrefix: makeBranchNamePrefixReader(serverSettings.getSettings),
+          },
+          NodePath.resolve(cwd),
+          branch,
+        )
+      : Effect.void;
+  const pendingBranchObservations = new Map<string, { branch: string | null }>();
+  const failedBranchObservations = new Map<string, { branch: string; retryAfter: number }>();
+  const observeWorktreeBranch = (
+    engine: Parameters<typeof reconcileWorktreeBranch>[0],
+    cwd: string,
+    branch: string | null,
+  ) =>
+    Effect.suspend(() => {
+      const target = NodePath.resolve(cwd);
+      const failed = failedBranchObservations.get(target);
+      if (failed?.branch === branch && failed.retryAfter > Date.now()) return Effect.void;
+      failedBranchObservations.delete(target);
+      const pending = pendingBranchObservations.get(target);
+      if (pending) {
+        pending.branch = branch;
+        return Effect.void;
+      }
+      if (!branch || pendingBranchObservations.size >= 64) return Effect.void;
+      const observation: { branch: string | null } = { branch };
+      pendingBranchObservations.set(target, observation);
+      return Effect.gen(function* () {
+        let observed: string | null;
+        do {
+          observed = observation.branch;
+          const attemptedBranch = observed;
+          if (attemptedBranch)
+            yield* reconcileWorktreeBranch(engine, target, observed).pipe(
+              Effect.catch(() =>
+                Effect.sync(() => {
+                  if (observation.branch !== attemptedBranch) return;
+                  if (failedBranchObservations.size >= 64) {
+                    const oldest = failedBranchObservations.keys().next().value;
+                    if (oldest !== undefined) failedBranchObservations.delete(oldest);
+                  }
+                  failedBranchObservations.set(target, {
+                    branch: attemptedBranch,
+                    retryAfter: Date.now() + 30_000,
+                  });
+                }),
+              ),
+            );
+        } while (observed !== observation.branch);
+      }).pipe(
+        Effect.ensuring(Effect.sync(() => pendingBranchObservations.delete(target))),
+        Effect.forkIn(subscriptionsScope),
+        Effect.asVoid,
+      );
+    });
   if (git.subscribeStatusRefresh) {
     const unsubscribe = yield* git.subscribeStatusRefresh((cwd) => {
-      Effect.runFork(pushBus.publishAll(WS_CHANNELS.gitStatusInvalidated, { cwd }));
+      Effect.runFork(
+        gitManager
+          .invalidateStatus(cwd)
+          .pipe(Effect.andThen(pushBus.publishAll(WS_CHANNELS.gitStatusInvalidated, { cwd }))),
+      );
     });
     yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
   }
@@ -2864,16 +2607,11 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
   );
   yield* Stream.runForEach(keybindingsManager.streamChanges, (event) =>
     providerAdvisoryProjection.getProviders.pipe(
-      Effect.bindTo("providers"),
-      Effect.bind("settings", () =>
-        serverSettings.getSettings.pipe(Effect.map(redactServerSettingsForClient)),
-      ),
-      Effect.flatMap(({ providers, settings }) =>
+      Effect.flatMap((providers) =>
         pushBus.publishAll(WS_CHANNELS.serverConfigUpdated, {
           source: "keybindings",
           issues: event.issues,
           providers,
-          settings,
         }),
       ),
     ),
@@ -2897,7 +2635,7 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
   yield* Stream.runForEach(serverSettings.streamChanges, syncProfileGitAuthor).pipe(
     Effect.forkIn(subscriptionsScope),
   );
-  yield* Stream.runForEach(serverSettings.streamChanges, (settings) =>
+  yield* Stream.runForEach(serverSettings.streamChanges, () =>
     Effect.all({
       computerPolicy: Option.isSome(computerAutomationBroker)
         ? Effect.promise(() => computerAutomationBroker.value.refreshPolicies())
@@ -2910,22 +2648,45 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
           source: "settings",
           issues: keybindingsConfig.issues,
           providers,
-          settings: redactServerSettingsForClient(settings),
         }),
       ),
     ),
   ).pipe(Effect.forkIn(subscriptionsScope));
+  const publishWallpaperChange = Effect.gen(function* () {
+    const settings = yield* serverSettings.getSettings;
+    if (!settings.environmentThemes.length) return;
+    yield* pushBus.publishAll(WS_CHANNELS.serverConfigUpdated, {
+      source: "settings",
+      issues: (yield* keybindingsManager.loadConfigState).issues,
+      providers: yield* providerAdvisoryProjection.getProviders,
+      themeBackgrounds: yield* Effect.promise(() => themeBackgrounds.paths(settings)),
+    });
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Could not notify clients of theme wallpaper change", cause),
+    ),
+  );
+  const wallpaperChanges = yield* Queue.sliding<void>(1);
+  yield* Stream.runForEach(Stream.fromQueue(wallpaperChanges), () => publishWallpaperChange).pipe(
+    Effect.forkIn(subscriptionsScope),
+  );
+  yield* Effect.acquireRelease(
+    Effect.promise(() =>
+      themeBackgrounds
+        .watch(() => {
+          Queue.offerUnsafe(wallpaperChanges, undefined);
+        })
+        .catch(() => () => {}),
+    ),
+    (stop) => Effect.sync(stop),
+  );
   yield* Stream.runForEach(providerAdvisoryProjection.streamChanges, (providers) =>
-    Effect.all({
-      keybindingsConfig: keybindingsManager.loadConfigState,
-      settings: serverSettings.getSettings.pipe(Effect.map(redactServerSettingsForClient)),
-    }).pipe(
-      Effect.flatMap(({ keybindingsConfig, settings }) =>
+    keybindingsManager.loadConfigState.pipe(
+      Effect.flatMap((keybindingsConfig) =>
         pushBus.publishAll(WS_CHANNELS.serverConfigUpdated, {
           source: "providers",
           issues: keybindingsConfig.issues,
           providers,
-          settings,
         }),
       ),
       Effect.tap(() => providerUpdateAdvisor.noteRegistryChanged),
@@ -2955,6 +2716,285 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
   const runPromise = Effect.runPromiseWith(runtimeServices) as <A, E, R>(
     effect: Effect.Effect<A, E, R>,
   ) => Promise<A>;
+  const mobileSubmissionLedger = (id: CommandId) =>
+    runPromise(nextTurnQueueStore.getBySubmissionId(id));
+  const mobileProjectedUserMessage = (
+    threadId: import("@t3tools/contracts").ThreadId,
+    messageId: import("@t3tools/contracts").MessageId,
+  ) =>
+    runPromise(
+      sql<{ text: string }>`
+      SELECT text FROM projection_thread_messages
+      WHERE thread_id = ${threadId} AND message_id = ${messageId} AND role = 'user'
+    `.pipe(Effect.map((rows) => rows[0]?.text)),
+    );
+  /** Photo limits for the provider instance (or, without one, the model's provider). */
+  const mobileImageLimits = async (instanceId: string | null | undefined, model: string) => {
+    const driver = instanceId
+      ? (
+          await runPromise(
+            providerInstanceRegistry.getInstance(ProviderInstanceId.makeUnsafe(instanceId)),
+          )
+        )?.driverKind
+      : undefined;
+    const provider = isKnownProviderKind(driver) ? driver : inferProviderForModel(model, "codex");
+    return {
+      maxCount: providerMaxImages(provider),
+      maxImageBytes: ATTACHMENT_MAX_IMAGE_BYTES,
+      maxImagesBytes: Math.min(ATTACHMENT_MAX_IMAGES_BYTES, providerMaxAttachmentBytes(provider)),
+    };
+  };
+  // The host theme for phones, kept current from settings so the bootstrap can name its revision.
+  // Subscribed before the first read: a write in between is in the read or on the stream.
+  const mobileSettingsChanges = yield* serverSettings.subscribeChanges;
+  let mobileTheme = mobileAppearance(
+    yield* serverSettings.getSettings.pipe(
+      Effect.orElseSucceed(() => ({ environmentThemes: [], environmentThemeSelection: {} })),
+    ),
+  );
+  const mobileApi = makeMobileApi({
+    providers: () => runPromise(providerRegistry.getProviders),
+    appearance: async () => mobileTheme,
+    retryWorkflow: async (body, authorized) => {
+      if (!authorized()) throw new MobileRouteError("forbidden");
+      const runtime = await runPromise(Deferred.await(orchestrationRuntime));
+      const model = await runPromise(runtime.orchestrationEngine.getReadModel());
+      return retryMobileWorkflow(body, model, authorized, runtime);
+    },
+    incarnation: BACKEND_INCARNATION,
+    engine: async () =>
+      (await runPromise(Deferred.await(orchestrationRuntime))).orchestrationEngine,
+    history: projectionReadModelQuery.getThreadHistoryPage,
+    commandExecution: threadCommandExecutionQuery.getThreadCommandExecution,
+    checkpointDiff: checkpointDiffQuery,
+    conversations: makeMobileNewConversations({
+      ledger: mobileSubmissionLedger,
+      projected: mobileProjectedUserMessage,
+      resolve: (project) =>
+        runPromise(
+          Effect.gen(function* () {
+            const stat = yield* fileSystem.stat(project.workspaceRoot).pipe(Effect.option);
+            if (Option.isNone(stat) || stat.value.type !== "Directory") return null;
+            const { settings } = yield* readProjectSettings(
+              yield* serverSettings.getSettings,
+              project,
+            );
+            return resolveMobileConversationDefaults(
+              project,
+              settings,
+              yield* providerRegistry.getProviders,
+            );
+          }),
+        ),
+      imageLimits: (selection) => mobileImageLimits(selection.instanceId, selection.model),
+      uploadedImages: (scope, ids) => runPromise(attachmentUploads.getUploads(scope, ids, false)),
+      submit: (body, requestHash, guard, bootstrapGuard, uploadScope) =>
+        runPromise(
+          submitTurnSubmission(body, {
+            submissionSource: "human",
+            resumeQueue: false,
+            supersedeUsageResume: false,
+            requestHash,
+            bootstrapGuard,
+            ...(uploadScope && { uploadScope }),
+            beforeBootstrap: (model) =>
+              Effect.tryPromise({
+                try: () => guard(model),
+                catch: () =>
+                  new RouteRequestError({ message: "Could not verify project settings." }),
+              }).pipe(
+                Effect.flatMap((code) =>
+                  code === null
+                    ? Effect.void
+                    : Effect.fail(
+                        new RouteRequestError({
+                          message: "New conversation settings changed.",
+                          code,
+                        }),
+                      ),
+                ),
+              ),
+          }).pipe(
+            Effect.catch((error) => {
+              const reasonCode =
+                error.code === BOOTSTRAP_THREAD_DELETED_ERROR_CODE ||
+                error.code === BOOTSTRAP_THREAD_NOT_CREATED_ERROR_CODE
+                  ? "thread-not-created"
+                  : (mobileReplyRejectionReason(error.code) ?? error.code);
+              if (reasonCode === "forbidden") return Effect.fail(new MobileRouteError("forbidden"));
+              if (
+                reasonCode === "stale-defaults" ||
+                reasonCode === "thread-not-created" ||
+                reasonCode === "id-conflict" ||
+                mobileReplyRejectionReason(error.code) !== undefined
+              )
+                return Effect.succeed({
+                  disposition: "rejected" as const,
+                  submissionId: body.submissionId,
+                  reasonCode: reasonCode ?? "send-rejected",
+                });
+              return Effect.fail(new MobileRouteError("rejected"));
+            }),
+          ),
+        ),
+    }),
+    queue: makeMobileQueue(
+      nextTurnQueueStore,
+      async () => (await runPromise(Deferred.await(orchestrationRuntime))).nextTurnQueueDispatcher,
+      async (threadId) =>
+        new Set(
+          (
+            await runPromise(sql<{ submission_id: string }>`
+        SELECT submission_id FROM scheduled_run_submissions WHERE thread_id = ${threadId}
+      `)
+          ).map((row) => row.submission_id),
+        ),
+    ),
+    replies: makeMobileReplies({
+      ledger: mobileSubmissionLedger,
+      projectedUserMessage: mobileProjectedUserMessage,
+      paused: (threadId) =>
+        runPromise(getNextTurnQueueSnapshot(threadId).pipe(Effect.map((value) => value.paused))),
+      imageLimits: (thread) =>
+        mobileImageLimits(
+          thread.modelSelection?.instanceId ?? thread.session?.providerInstanceId,
+          thread.model,
+        ),
+      uploadedImages: (scope, ids) => runPromise(attachmentUploads.getUploads(scope, ids, false)),
+      releaseImages: (scope, ids) => runPromise(attachmentUploads.releaseUploads(scope, ids)),
+      submit: (submission, requestHash, beforeAdmission, uploadScope, implementationRevision) =>
+        runPromise(
+          submitTurnSubmission(submission, {
+            submissionSource: "human",
+            resumeQueue: false,
+            supersedeUsageResume: false,
+            requestHash,
+            beforeAdmission,
+            ...(uploadScope && { uploadScope }),
+            ...(implementationRevision && { implementationRevision }),
+            requireCurrentSettings: true,
+          }).pipe(
+            Effect.catchIf(
+              (error) => mobileReplyRejectionReason(error.code) !== undefined,
+              (error) =>
+                Effect.succeed({
+                  disposition: "rejected" as const,
+                  submissionId: submission.submissionId,
+                  reasonCode: mobileReplyRejectionReason(error.code) ?? "send-rejected",
+                }),
+            ),
+            Effect.mapError((error) => {
+              switch (error.code) {
+                case "Forbidden":
+                  return new MobileRouteError("forbidden");
+                default:
+                  return new MobileRouteError("rejected");
+              }
+            }),
+          ),
+        ),
+    }),
+    pendingApprovals: (ids) =>
+      sql<{ thread_id: string; request_id: string }>`
+        SELECT thread_id, request_id FROM projection_pending_approvals
+        WHERE status = 'pending' ${ids ? (ids.length ? sql`AND ${sql.in("thread_id", ids)}` : sql`AND 0`) : sql``}
+        ORDER BY created_at, request_id
+      `.pipe(
+        Effect.map((rows) => {
+          const grouped = new Map<string, string[]>();
+          for (const row of rows) {
+            const requests = grouped.get(row.thread_id) ?? [];
+            requests.push(row.request_id);
+            grouped.set(row.thread_id, requests);
+          }
+          return grouped;
+        }),
+      ),
+    htmlRenders: (threadId) =>
+      sql<{ id: string; createdAt: string; payloadJson: string }>`
+        SELECT "id", "createdAt", "payloadJson" FROM (
+          SELECT activity_id AS "id", created_at AS "createdAt", payload_json AS "payloadJson",
+            rowid AS "position"
+          FROM projection_thread_activities
+          WHERE thread_id = ${threadId} AND kind = 'htmlRender'
+          ORDER BY created_at DESC, rowid DESC
+          LIMIT 200
+        ) ORDER BY "createdAt", "position"
+      `.pipe(
+        Effect.map((rows) =>
+          rows.map(({ id, createdAt, payloadJson }) => {
+            let payload: unknown = null;
+            try {
+              payload = JSON.parse(payloadJson);
+            } catch {}
+            return { id, createdAt, payload };
+          }),
+        ),
+      ),
+    dispatch: (engine, command, guard) =>
+      runPromise(
+        Effect.gen(function* () {
+          if (command.type !== "thread.user-input.respond")
+            return yield* engine.dispatch(command, guard);
+          const { attachments: _attachments, ...answer } = command;
+          const normalized = yield* normalizeDispatchCommand({
+            command: answer,
+            submissionSource: "human",
+          });
+          return yield* engine.dispatch(normalized, guard);
+        }).pipe(
+          Effect.map(({ sequence }) => ({ sequence })),
+          Effect.mapError((error) =>
+            Schema.is(OrchestrationOverloadError)(error)
+              ? new MobileRouteError("busy", 1000)
+              : new MobileRouteError(
+                  Schema.is(OrchestrationCommandInvariantError)(error)
+                    ? "stale-action"
+                    : "rejected",
+                ),
+          ),
+        ),
+      ),
+  });
+  const mobileAccess = yield* makeMobileAccessService({
+    secrets: profileSecrets,
+    incarnation: BACKEND_INCARNATION,
+    profileName: serverConfig.profile?.name ?? "F5",
+    serverVersion: serverPackageVersion,
+    isReady: () => runtimeReadiness.state === "ready" && !shuttingDown,
+    healthy: () => runtimeReadiness.state !== "failed" && !getDatabaseDamage(),
+    ...(options.detectMobileInterface ? { detectInterface: options.detectMobileInterface } : {}),
+    api: mobileApi,
+    attachments: (() => {
+      const routes = makeAttachmentHttpRoutes({
+        attachmentsDir: serverConfig.attachmentsDir,
+        attachmentUploads,
+        fileSystem,
+        path,
+      });
+      return (request, response, url, deviceId, authorizationStatus) =>
+        runPromise(routes(request, response, url, deviceId, authorizationStatus));
+    })(),
+    update: (mobileAccess) => runPromise(serverSettings.updateSettings({ mobileAccess })),
+    appearanceRevision: () => mobileTheme.revision,
+    onStatus: (status) => {
+      Effect.runFork(pushBus.publishAll(WS_CHANNELS.mobileAccessStatusUpdated, status));
+    },
+  }).pipe(
+    Effect.mapError((cause) => new ServerLifecycleError({ operation: "mobileAccess", cause })),
+  );
+  yield* Effect.addFinalizer(() => Effect.promise(mobileAccess.close));
+  yield* registerShutdown("mobile-access", "admission", () => Effect.promise(mobileAccess.close));
+  yield* serverSettings.getSettings.pipe(
+    Effect.tap((settings) => Effect.sync(() => void mobileAccess.apply(settings.mobileAccess))),
+    Effect.ignore,
+  );
+  yield* Stream.runForEach(mobileSettingsChanges, (settings) =>
+    Effect.sync(() => {
+      mobileTheme = mobileAppearance(settings);
+      void mobileAccess.apply(settings.mobileAccess);
+    }),
+  ).pipe(Effect.forkIn(subscriptionsScope, { startImmediately: true }));
   const orchestrationRuntimeLayer = makeServerOrchestrationRuntimeLayer().pipe(
     Layer.provide(Layer.succeedServices(runtimeServices)),
   );
@@ -2962,6 +3002,8 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
   const startOrchestrationRuntime = withStartupPhaseTiming(
     "orchestration.runtime.start",
     Effect.gen(function* () {
+      // An explicit gate keeps startup/readiness fixtures independent of module caches.
+      yield* options.orchestrationStartupGate ?? Effect.void;
       const orchestrationRuntimeServices = yield* Layer.buildWithScope(
         orchestrationRuntimeLayer,
         subscriptionsScope,
@@ -2994,6 +3036,9 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
       const providerSessionDirectory = ServiceMap.get(
         orchestrationRuntimeServices,
         ProviderSessionDirectory,
+      );
+      const providerHandoffStates = Option.getOrUndefined(
+        ServiceMap.getOption(orchestrationRuntimeServices, ProviderHandoffStateRepository),
       );
       const workflowService = ServiceMap.get(orchestrationRuntimeServices, WorkflowService);
       const codeReviewWorkflowService = ServiceMap.get(
@@ -3046,12 +3091,28 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
       ) {
         const html = yield* makeHtmlRenderRuntime({
           engine: orchestrationEngine,
+          internalPaths: [serverConfig.stateDir],
           attachmentsDir: serverConfig.attachmentsDir,
           preview: htmlPreviewBroker,
         });
         const publishImage = yield* makeThreadImagePublisher({
           engine: orchestrationEngine,
           attachmentsDir: serverConfig.attachmentsDir,
+        });
+        const buildInfoTool = makeBuildInfoTool({
+          startDir: import.meta.dirname,
+          env: process.env,
+          // The server's own Git runs outside any sandbox: harden it like a read-only stage.
+          runGit: readOnlyGitRunner((cwd, args, env) =>
+            runProcess("git", args, {
+              cwd,
+              env,
+              allowNonZeroExit: true,
+              timeoutMs: 10_000,
+              maxBufferBytes: 64 * 1024,
+              outputMode: "truncate",
+            }),
+          ),
         });
         const threadContextRepositories = yield* Effect.gen(function* () {
           return {
@@ -3072,13 +3133,42 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
               ...threadContextRepositories,
               sql,
               engine: orchestrationEngine,
+              sendMessage: orchestrationEngine.dispatch,
               federation: threadMcpFederation.value,
               guides: prHubReviewGuide,
               watches: pullRequestWatches,
               settlement: threadSettlement,
               links: prHubExtensions.value,
+              pullRequests: makePullRequestMcpHandler({
+                federation: threadMcpFederation.value,
+                extensions: prHubExtensions.value,
+                git: gitManager,
+                engine: orchestrationEngine,
+                readiness: {
+                  // Ship policy is user-only, so the checked-in project file never matters.
+                  policyFor: (thread) =>
+                    serverSettings.getSettings.pipe(
+                      Effect.map(
+                        (global) =>
+                          resolveProjectSettings({ global, projectId: thread.projectId }).settings
+                            .shipPolicy,
+                      ),
+                      Effect.orElseSucceed(() => null),
+                    ),
+                  reviewFor: (url) =>
+                    orchestrationEngine
+                      .getReadModel()
+                      .pipe(Effect.map((model) => reviewStatusFor(model.codeReviewWorkflows, url))),
+                },
+              }),
               html,
               publishImage,
+              themes: themeTools,
+              buildInfo: (cwd, input) =>
+                Effect.tryPromise({
+                  try: () => buildInfoTool(cwd, input),
+                  catch: () => new ThreadToolError({ message: "Could not read build info." }),
+                }),
             }),
           )
           .pipe(Effect.provideService(Scope.Scope, subscriptionsScope), Effect.orDie);
@@ -3094,14 +3184,25 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
             return thread ? threadWorkspaceCwd(thread, project) : null;
           }),
         read: (cwd) =>
-          gitManager
-            .status({ cwd, includeRemote: false, includePullRequest: false })
-            .pipe(Effect.orElseSucceed(() => null)),
+          gitManager.invalidateStatus(cwd).pipe(
+            Effect.andThen(
+              gitManager.status({ cwd, includeRemote: false, includePullRequest: false }),
+            ),
+            Effect.orElseSucceed(() => null),
+          ),
         publish: (cwd, status) =>
-          pushBus.publishAll(WS_CHANNELS.gitStatusInvalidated, { cwd, status }),
+          gitManager
+            .invalidateStatus(cwd)
+            .pipe(
+              Effect.andThen(pushBus.publishAll(WS_CHANNELS.gitStatusInvalidated, { cwd, status })),
+              Effect.andThen(observeWorktreeBranch(orchestrationEngine, cwd, status.branch)),
+            ),
       });
       yield* Stream.runForEach(orchestrationEngine.streamDomainEvents, (event) =>
         Effect.gen(function* () {
+          mobileAccess.event(event);
+          if (event.type === "project.deleted")
+            previewFileServer.revokeProject(event.payload.projectId);
           if (event.type.startsWith("project.")) profileReadCache = undefined;
           if (
             event.type === "project.deleted" &&
@@ -3126,18 +3227,29 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
             yield* wakeUpstreamPorts(event.aggregateId);
           const gitStatusInvalidation = resolveGitStatusInvalidation(event);
           if (gitStatusInvalidation.publish) {
+            yield* gitManager.invalidateStatus(gitStatusInvalidation.cwd);
             yield* pushBus.publishAll(WS_CHANNELS.gitStatusInvalidated, {
               cwd: gitStatusInvalidation.cwd,
             });
           }
         }),
       ).pipe(Effect.forkIn(subscriptionsScope, { startImmediately: true }));
+      const readHoldPlacements = yield* makeHoldPlacementReader(sql);
       yield* Stream.runForEach(nextTurnQueueDispatcher.changes, (threadId) =>
         nextTurnQueueDispatcher.getSnapshot(threadId).pipe(
           Effect.flatMap((snapshot) =>
             pushBus.publishAll(WS_CHANNELS.nextTurnQueueUpdated, snapshot),
           ),
           Effect.tap(() => wakeUpstreamPorts(threadId)),
+          Effect.andThen(
+            Effect.gen(function* () {
+              for (const placement of yield* readHoldPlacements) {
+                if (!(yield* isCurrentQueueHoldPlacement(sql, placement))) continue;
+                mobileAccess.queueHold(placement);
+                yield* pushBus.publishAll(WS_CHANNELS.nextTurnQueueHoldPlaced, placement);
+              }
+            }),
+          ),
           Effect.catchCause((cause) =>
             Effect.logWarning("failed to publish next-turn queue snapshot", {
               threadId,
@@ -3191,7 +3303,8 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
       ).pipe(Effect.forkIn(subscriptionsScope));
 
       // Before the queue dispatcher starts, so a setup that was running at
-      // shutdown is already recorded as failed when its queue is examined.
+      // shutdown has already resumed, or been recorded as failed when it could
+      // not, by the time its queue is examined.
       yield* Deferred.succeed(orchestrationPrepared, undefined);
       yield* Effect.tryPromise(waitForActivation).pipe(
         Effect.mapError(
@@ -3251,9 +3364,15 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
       yield* Stream.runForEach(pullRequestWatches.changes, (threadId) =>
         pushBus.publishAll(PR_WATCH_CHANGED_CHANNEL, { threadId }),
       ).pipe(Effect.forkIn(subscriptionsScope));
-      yield* Scope.provide(pullRequestWatches.start, subscriptionsScope);
+      if (!serverConfig.quietNetwork) {
+        yield* Scope.provide(pullRequestWatches.start, subscriptionsScope);
+        yield* Scope.provide(defaultBranchAutoPull.start, subscriptionsScope);
+      }
       yield* Scope.provide(threadSettlement.start, subscriptionsScope);
-      yield* Scope.provide(defaultBranchAutoPull.start, subscriptionsScope);
+      yield* Scope.provide(
+        startKeepAwake(orchestrationEngine, serverSettings, { desktop: mode === "desktop" }),
+        subscriptionsScope,
+      );
       if (diskSpaceMonitor._tag === "Some")
         yield* Scope.provide(
           diskSpaceMonitor.value.start({
@@ -3265,6 +3384,9 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
       yield* Ref.set(nextTurnQueueDispatcherRef, nextTurnQueueDispatcher);
       yield* readiness.markOrchestrationSubscriptionsReady;
       yield* Deferred.succeed(orchestrationRuntime, {
+        checkpointReactor: Option.getOrUndefined(
+          ServiceMap.getOption(orchestrationRuntimeServices, CheckpointReactor),
+        ),
         mcpApps,
         threadSettlement,
         pullRequestWatches,
@@ -3274,6 +3396,7 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
         providerCommandReactor,
         providerTurnDeliveryWorker,
         providerSessionDirectory,
+        providerHandoffStates,
         workflowService,
         codeReviewWorkflowService,
         investigationWorkflowService,
@@ -3325,7 +3448,11 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
   // instead of parking them in route slots for the whole startup.
   yield* Deferred.await(orchestrationRuntime).pipe(
     Effect.matchEffect({
-      onSuccess: () => Effect.succeed<ServerRuntimeReadiness>({ state: "ready", revision: 1 }),
+      onSuccess: ({ orchestrationEngine }) =>
+        Effect.sync<ServerRuntimeReadiness>(() => {
+          options.onOrchestrationReady?.(orchestrationEngine);
+          return { state: "ready", revision: 1 };
+        }),
       onFailure: (error) =>
         Effect.succeed<ServerRuntimeReadiness>({
           state: "failed",
@@ -3514,11 +3641,14 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
         items: [...data.items],
         revision: data.state.revision,
         paused: data.state.paused,
-        blockedKind: data.state.paused ? ("paused" as const) : ("waiting" as const),
-        reasonCode: data.state.pauseReasonCode,
-        reasonDetail: data.state.paused
-          ? data.state.pauseDetail
-          : "Waiting for the server to finish starting.",
+        holds: presentQueueHolds(data.state.holds, false),
+        wait: data.state.paused
+          ? null
+          : {
+              reasonCode: "dispatch_in_flight" as const,
+              detail: "Waiting for the server to finish starting.",
+              retryAt: null,
+            },
         maxItems: 20,
         quarantinedCount: data.quarantinedCount,
       };
@@ -3532,7 +3662,11 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
   const toSubmissionError = (error: { readonly message: string; readonly code?: unknown }) =>
     new RouteRequestError({
       message: error.message,
-      ...(typeof error.code === "string" ? { code: error.code } : {}),
+      ...(Schema.is(AttachmentIngressError)(error)
+        ? { code: "AttachmentIngressError" }
+        : typeof error.code === "string"
+          ? { code: error.code }
+          : {}),
     });
   const turnSubmissions = makeTurnSubmissionService({
     nextTurnQueueStore,
@@ -3918,8 +4052,18 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
     }),
     Effect.mapError((cause) => new ServerLifecycleError({ operation: "httpServerListen", cause })),
   );
+  if (serverConfig.localSocket !== undefined) {
+    const socketPath = serverConfig.localSocket;
+    yield* Effect.acquireRelease(
+      Effect.tryPromise({
+        try: () => startLocalSocketRelay(socketPath, httpServer),
+        catch: (cause) => new ServerLifecycleError({ operation: "localSocketListen", cause }),
+      }),
+      (close) => Effect.tryPromise(close).pipe(Effect.ignoreCause({ log: true })),
+    );
+  }
   yield* readiness.markHttpListening;
-  yield* prHub.startMonitoring;
+  if (!serverConfig.quietNetwork) yield* prHub.startMonitoring;
   yield* Effect.sync(reportActive);
 
   yield* Effect.addFinalizer(() =>
@@ -3968,6 +4112,30 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
       setImmediate(() => {
         void runPromise(backgroundEffect.pipe(Effect.forkIn(subscriptionsScope), Effect.asVoid));
       });
+    });
+
+  const readStartupSnapshot = (
+    body: OrchestrationGetStartupSnapshotInput,
+    transport: "ws" | "http",
+  ) =>
+    withWsThreadOpenTiming({
+      method: ORCHESTRATION_WS_METHODS.getStartupSnapshot,
+      threadId: body.detailThreadId ?? null,
+      effect: Effect.gen(function* () {
+        if (body.detailThreadId) {
+          yield* reconcileThreadSnapshotsInBackground({
+            threadId: body.detailThreadId,
+            reason: transport + ":getStartupSnapshot",
+          });
+        }
+        return yield* projectionReadModelQuery.getStartupSnapshot(body);
+      }),
+      summarize: (result) => ({
+        snapshotSequence: result.snapshot.snapshotSequence,
+        threadCount: result.snapshot.threads.length,
+        bundledTailMessages: result.threadTailDetails?.messages.length ?? 0,
+        bundledTailCheckpoints: result.threadTailDetails?.checkpoints.length ?? 0,
+      }),
     });
 
   const resolveMcpAccount = async <
@@ -4063,12 +4231,54 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
       }),
   });
 
+  const reviewRepositoryCache = makeWorkspaceRepositoryReadCache();
+  /** Gives an F5 placeholder its final name before its first push, under the same locks as the other renamers. */
+  const renameGitPlaceholder: GitPlaceholderRenameHandler = (input) =>
+    Effect.gen(function* () {
+      const common = yield* git.resolveCommonDir(input.cwd);
+      const renamed = yield* withWorktreeLifecycleLock(
+        input.cwd,
+        withRepositoryLifecycleLock(
+          serverConfig.baseDir,
+          common,
+          Effect.gen(function* () {
+            const current = yield* git.statusDetails(input.cwd, { refreshUpstream: false });
+            if (current.branch !== input.oldBranch) return null;
+            const result = yield* git.renameBranch(input);
+            const receipt = yield* git.readWorktreePreparation(input.cwd);
+            if (receipt?.branch === input.oldBranch)
+              yield* preparationReceipts.update(receipt, { branch: result.branch });
+            return result;
+          }),
+        ),
+      );
+      if (renamed && runtimeReadiness.state === "ready") {
+        const { orchestrationEngine } = yield* awaitOrchestrationRuntimeForRoute;
+        yield* observeWorktreeBranch(orchestrationEngine, input.cwd, renamed.branch).pipe(
+          Effect.ignore,
+        );
+      }
+      return renamed;
+    }).pipe(
+      Effect.mapError((error) => (error instanceof Error ? error : new Error(String(error)))),
+    );
   const switchGitWorkspace =
     (threadId?: ThreadId, operationId?: string): GitWorkspaceSwitchHandler =>
     (input) =>
       Effect.gen(function* () {
         const { orchestrationEngine, workspaceTransition } =
           yield* awaitOrchestrationRuntimeForRoute;
+        const readClaims = (cwd: string) =>
+          withClaimServices(
+            readWorktreeClaims(cwd).pipe(
+              Effect.provideService(OrchestrationEngineService, orchestrationEngine),
+              Effect.provideService(ProviderService, providerService),
+              Effect.provideService(TerminalManager, terminalManager),
+              Effect.provideService(NextTurnQueueStore, nextTurnQueueStore),
+            ),
+          );
+        let parentWorkspace: string | undefined;
+        let validateMember: Effect.Effect<void, Error> | undefined;
         if (threadId) {
           const model = yield* orchestrationEngine.getReadModel();
           const thread = model.threads.find(
@@ -4076,103 +4286,140 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
           );
           const project = model.projects.find((entry) => entry.id === thread?.projectId);
           const workspace = threadWorkspaceCwd(thread, project);
-          if (
-            !thread ||
-            !project ||
-            isScratchProject(project) ||
-            !workspace ||
-            (yield* Effect.tryPromise(() => canonicalWorktreePath(input.cwd))) !==
-              (yield* Effect.tryPromise(() => canonicalWorktreePath(workspace)))
-          )
+          if (!thread || !project || isScratchProject(project) || !workspace)
             return yield* Effect.fail(
               new Error("The checkout does not match this conversation's workspace."),
             );
-          const result = yield* workspaceTransition.switchWorkspace({
-            operationId: operationId ?? crypto.randomUUID(),
-            threadId,
-            intent: input.create ? "create_branch_and_checkout" : "checkout_branch",
-            branch: input.branch,
-            expected: {
-              branch: thread.branch,
-              worktreePath: thread.worktreePath,
-              sessionUpdatedAt: thread.session?.updatedAt ?? null,
-            },
-          });
-          if (result.phase !== "completed") {
-            if (result.checkoutConflict)
-              return yield* new GitCommandError({
-                operation: "GitCore.checkoutBranch.checkout",
-                cwd: input.cwd,
-                command: "git checkout",
-                detail: result.error ?? "Local changes block branch switching.",
-                checkoutConflict: result.checkoutConflict,
-              });
-            // Keep the code so clients can offer "Start a new worktree" here too.
-            if (result.errorCode === "WorkspaceRequiresNewWorktree")
-              return yield* Effect.fail(
-                new WorkspaceRequiresNewWorktreeError(
-                  result.error ?? "Start a new worktree instead.",
-                ),
+          const target = yield* Effect.tryPromise(() => canonicalWorktreePath(input.cwd));
+          const root = yield* Effect.tryPromise(() => canonicalWorktreePath(workspace));
+          if (target !== root) {
+            parentWorkspace = root;
+            validateMember = Effect.gen(function* () {
+              const current = (yield* orchestrationEngine.getReadModel()).threads.find(
+                (entry) => entry.id === threadId && entry.deletedAt === null,
               );
-            return yield* Effect.fail(
-              new Error(result.error ?? "Inspect and resolve the workspace transition."),
-            );
-          }
-          return;
-        }
-        const checkout = yield* git.inspectCheckoutIdentity(input.cwd);
-        yield* withWorktreeLifecycleLock(
-          checkout.canonicalRoot,
-          withRepositoryLifecycleLock(
-            serverConfig.baseDir,
-            checkout.commonDir,
-            Effect.gen(function* () {
-              const current = yield* git.inspectCheckoutIdentity(input.cwd);
+              if (!current || threadWorkspaceCwd(current, project) !== workspace)
+                return yield* Effect.fail(new Error("The conversation's workspace changed."));
+              const repositories = yield* listWorkspaceRepositories(project, workspace, git).pipe(
+                Effect.provideService(FileSystem.FileSystem, fileSystem),
+              );
+              const member = repositories.find((repository) => repository.path === input.cwd);
               if (
-                current.canonicalRoot !== checkout.canonicalRoot ||
-                current.commonDir !== checkout.commonDir ||
-                current.branch !== checkout.branch
+                !member ||
+                member.relativePath === "." ||
+                target !==
+                  (member.externalSource === member.path
+                    ? member.path
+                    : path.resolve(root, member.relativePath)) ||
+                (yield* Effect.tryPromise(() => canonicalWorktreePath(input.cwd))) !== target
               )
                 return yield* Effect.fail(
-                  new Error("The checkout identity changed. Inspect it before switching branches."),
+                  new Error("The checkout does not match this conversation's workspace."),
                 );
-              const usage = yield* withClaimServices(
-                readWorktreeClaims(checkout.canonicalRoot).pipe(
-                  Effect.provideService(OrchestrationEngineService, orchestrationEngine),
-                  Effect.provideService(ProviderService, providerService),
-                  Effect.provideService(TerminalManager, terminalManager),
-                  Effect.provideService(NextTurnQueueStore, nextTurnQueueStore),
-                ),
-              );
-              const model = yield* orchestrationEngine.getReadModel();
-              const blockers = inPlaceSwitchBlockers(usage, {
-                requester: null,
-                projectCheckout: yield* isProjectCheckout(model, checkout.canonicalRoot),
-              });
-              if (blockers.length)
+              const usage = yield* readClaims(root);
+              if (
+                usage.unknown ||
+                usage.pendingTurnsChecked === false ||
+                usage.activeThreadIds.length ||
+                usage.queuedThreadIds.length ||
+                usage.setupThreadIds.length ||
+                usage.transitionThreadIds.length ||
+                usage.sessions.some((session) => session.live)
+              )
                 return yield* Effect.fail(
                   new WorkspaceRequiresNewWorktreeError(
-                    formatInPlaceSwitchBlockers(
-                      blockers,
-                      (id) => model.threads.find((thread) => thread.id === id)?.title ?? null,
-                    ),
+                    "Finish the active work in this workspace before switching a repository branch.",
                   ),
                 );
-              yield* Effect.tryPromise(() =>
-                assertExclusiveProfileCheckout(serverConfig, checkout.canonicalRoot),
-              ).pipe(
-                Effect.mapError((error) => (error.cause instanceof Error ? error.cause : error)),
+            });
+          } else {
+            const result = yield* workspaceTransition.switchWorkspace({
+              operationId: operationId ?? crypto.randomUUID(),
+              threadId,
+              intent: input.create ? "create_branch_and_checkout" : "checkout_branch",
+              branch: input.branch,
+              expected: {
+                branch: thread.branch,
+                worktreePath: thread.worktreePath,
+                sessionUpdatedAt: thread.session?.updatedAt ?? null,
+              },
+            });
+            if (result.phase !== "completed") {
+              if (result.checkoutConflict)
+                return yield* new GitCommandError({
+                  operation: "GitCore.checkoutBranch.checkout",
+                  cwd: input.cwd,
+                  command: "git checkout",
+                  detail: result.error ?? "Local changes block branch switching.",
+                  checkoutConflict: result.checkoutConflict,
+                });
+              // Keep the code so clients can offer "Start a new worktree" here too.
+              if (result.errorCode === "WorkspaceRequiresNewWorktree")
+                return yield* Effect.fail(
+                  new WorkspaceRequiresNewWorktreeError(
+                    result.error ?? "Start a new worktree instead.",
+                  ),
+                );
+              return yield* Effect.fail(
+                new Error(result.error ?? "The workspace switch did not finish. Try again."),
               );
-              if (input.create) yield* git.createBranch({ cwd: input.cwd, branch: input.branch });
-              yield* Effect.scoped(
-                git.checkoutBranch(
-                  { cwd: input.cwd, branch: input.branch },
-                  { refreshUpstream: false },
-                ),
-              );
-            }),
-          ),
-        );
+            }
+            return;
+          }
+        }
+        const switchCheckout = Effect.gen(function* () {
+          const checkout = yield* git.inspectCheckoutIdentity(input.cwd);
+          yield* withWorktreeLifecycleLock(
+            checkout.canonicalRoot,
+            withRepositoryLifecycleLock(
+              serverConfig.baseDir,
+              checkout.commonDir,
+              Effect.gen(function* () {
+                const current = yield* git.inspectCheckoutIdentity(input.cwd);
+                if (
+                  current.canonicalRoot !== checkout.canonicalRoot ||
+                  current.commonDir !== checkout.commonDir ||
+                  current.branch !== checkout.branch
+                )
+                  return yield* Effect.fail(
+                    new Error(
+                      "The checkout identity changed. Inspect it before switching branches.",
+                    ),
+                  );
+                const usage = yield* readClaims(checkout.canonicalRoot);
+                const model = yield* orchestrationEngine.getReadModel();
+                const blockers = inPlaceSwitchBlockers(usage, { requester: null });
+                if (blockers.length)
+                  return yield* Effect.fail(
+                    new WorkspaceRequiresNewWorktreeError(
+                      formatInPlaceSwitchBlockers(
+                        blockers,
+                        (id) => model.threads.find((thread) => thread.id === id)?.title ?? null,
+                      ),
+                    ),
+                  );
+                yield* Effect.tryPromise(() =>
+                  assertExclusiveProfileCheckout(serverConfig, checkout.canonicalRoot),
+                ).pipe(
+                  Effect.mapError((error) => (error.cause instanceof Error ? error.cause : error)),
+                );
+                if (input.create) yield* git.createBranch({ cwd: input.cwd, branch: input.branch });
+                yield* Effect.scoped(
+                  git.checkoutBranch(
+                    { cwd: input.cwd, branch: input.branch },
+                    { refreshUpstream: false },
+                  ),
+                );
+              }),
+            ),
+          );
+        });
+        return yield* parentWorkspace && validateMember
+          ? withWorktreeLifecycleLock(
+              parentWorkspace,
+              validateMember.pipe(Effect.andThen(switchCheckout)),
+            )
+          : switchCheckout;
       });
 
   // Routes that live in their own modules. `routeRequest` answers from here
@@ -4191,6 +4438,13 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
         list: readProfiles,
         defaultStateDir: defaultProfileStateDir,
         activeProfileId: activeProfile.id,
+        readSettingsTransfer: (profileId) =>
+          readProfileSettingsTransfer({
+            list: (activeId) => profilesStore.list(activeId),
+            activeProfileId: activeProfile.id,
+            profileId,
+          }),
+        ...(serverConfig.guestProfileId ? { mutationRefusal: GUEST_PROFILE_MUTATION_REFUSAL } : {}),
       }),
     )
     .and(
@@ -4208,9 +4462,22 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
       gitRoutes({
         git,
         gitManager,
+        observeStatus: (cwd, branch) =>
+          runtimeReadiness.state === "ready"
+            ? awaitOrchestrationRuntimeForRoute.pipe(
+                Effect.flatMap(({ orchestrationEngine }) =>
+                  observeWorktreeBranch(orchestrationEngine, cwd, branch),
+                ),
+                Effect.ignore,
+              )
+            : Effect.void,
         switchWorkspace: switchGitWorkspace,
+        renamePlaceholder: renameGitPlaceholder,
+        readBranchNamePrefix: makeBranchNamePrefixReader(serverSettings.getSettings),
         publishActionProgress: (ws, event) =>
           pushBus.publishClient(ws, WS_CHANNELS.gitActionProgress, event).pipe(Effect.asVoid),
+        publishStatusProgress: (ws, event) =>
+          pushBus.publishClient(ws, WS_CHANNELS.gitStatusProgress, event).pipe(Effect.asVoid),
         createWorktree: createConfiguredWorktree,
         prepareWorktree,
         runtime: Effect.map(
@@ -4222,6 +4489,138 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
             worktrees: worktreeManager,
           }),
         ),
+      }),
+    )
+    .and(
+      storageRoutes({
+        stateDir: serverConfig.stateDir,
+        path,
+        sql,
+        diskSpaceMonitor,
+        runtime: awaitOrchestrationRuntimeForRoute,
+      }),
+    )
+    .and(
+      worktreeRoutes({
+        runtime: awaitOrchestrationRuntimeForRoute,
+        publishNextTurnQueueSnapshot,
+      }),
+    )
+    .and(
+      workflowRoutes({
+        runtime: awaitOrchestrationRuntimeForRoute,
+      }),
+    )
+    .and(
+      nextTurnQueueRoutes({
+        sql,
+        runtime: awaitOrchestrationRuntimeForRoute,
+        nextTurnQueueStore,
+        providerService,
+        getNextTurnQueueSnapshot,
+        submitTurnSubmission,
+      }),
+    )
+    .and(
+      prHubRoutes({
+        prHub,
+        prHubAdvisory,
+        prHubReviewGuide,
+        forgeAccounts,
+        prHubExtensions,
+        runtime: awaitOrchestrationRuntimeForRoute,
+      }),
+    )
+    .and(
+      mcpRoutes({
+        projectMcpConfigService,
+        mcpRuntimeService,
+        mcpHub,
+        mcpHubAuth,
+        mcpHubGovernance,
+        mcpRepositoryServers,
+        mcpCatalog,
+        codexMcpEventBus,
+        providerService,
+        profileSecrets,
+        storeMcpSecret,
+        resolveMcpFeatureExecution,
+        resolveMcpAccount,
+        runtime: awaitOrchestrationRuntimeForRoute,
+      }),
+    )
+    .and(
+      previewRoutes({
+        stateDir: serverConfig.stateDir,
+        fileSystem,
+        path,
+        previewManager,
+        previewAutomationBroker,
+        htmlPreviewBroker,
+        computerAutomationBroker,
+        ownedPreviewUrls,
+        pushBus,
+        providerService,
+        providerInstanceRegistry,
+        serverSettings,
+        previewAutomationClientIdsByWs,
+        previewAutomationHostIdByWs,
+        getPreviewAutomationHostId,
+        getServerPreviewAutomationClientId,
+        authorizedPreviewAutomationClientIds,
+      }),
+    )
+    .and(
+      serverMetaRoutes({
+        serverConfig,
+        resourceMonitor,
+        cwd,
+        keybindingsConfigPath,
+        availableEditors,
+        sql,
+        clientDiagnosticsReporter,
+        currentRuntimeReadiness,
+        keybindingsManager,
+        providerAdvisoryProjection,
+        providerInstanceRegistry,
+        providerRegistry,
+        providerUpdateAdvisor,
+        harnessValidation,
+        serverSettings,
+        themeBackgrounds,
+        projectionProjects,
+        computerAutomationBroker,
+        getProjectSkillSyncServiceIfReady: Effect.gen(function* () {
+          const ready = yield* Deferred.isDone(orchestrationRuntime);
+          if (!ready) return Option.none();
+          const resolved = yield* Deferred.await(orchestrationRuntime).pipe(Effect.option);
+          return Option.map(resolved, (rt) => rt.projectSkillSyncService);
+        }),
+        runtime: awaitOrchestrationRuntimeForRoute,
+        ...(remoteEnvironments
+          ? {
+              remoteEnvironmentChecks: async () =>
+                remoteEnvironmentDoctorChecks({
+                  rows: remoteEnvironments.list(),
+                  localVersion: serverPackageVersion,
+                  sshVersionOutput: await runProcess("ssh", ["-V"], {
+                    env: sshChildEnvironment(process.env),
+                    timeoutMs: 5000,
+                    allowNonZeroExit: true,
+                  }).then(
+                    (result) => result.stderr || result.stdout,
+                    () => null,
+                  ),
+                  env: process.env,
+                }),
+            }
+          : remoteLoadFailure
+            ? {
+                remoteEnvironmentChecks: async () => [
+                  remoteEnvironmentLoadFailureCheck(remoteLoadFailure.cause),
+                ],
+              }
+            : {}),
       }),
     ).table;
 
@@ -4239,6 +4638,113 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
       return yield* answerFromTable(routeTable, request.body, ws);
     }
     switch (request.body._tag) {
+      case WS_METHODS.environmentsList:
+        return remoteEnvironments?.list() ?? [];
+      case WS_METHODS.environmentsTest: {
+        const { _tag, ...input } = request.body;
+        return yield* remoteCall((service) => service.test(input));
+      }
+      case WS_METHODS.environmentsSuggestHosts:
+        return yield* remoteCall((service) => service.suggestHosts());
+      case WS_METHODS.environmentsForwardPort: {
+        const { id, remotePort, callback } = request.body;
+        return yield* remoteCall((service) =>
+          callback
+            ? service.openCallbackForward(id, remotePort)
+            : service.forwardPort(id, remotePort),
+        );
+      }
+      case WS_METHODS.environmentsCloseForward: {
+        const { id, remotePort, callback } = request.body;
+        return yield* remoteCall((service) =>
+          callback
+            ? service.closeCallbackForward(id, remotePort)
+            : service.closeForward(id, remotePort),
+        );
+      }
+      case WS_METHODS.environmentsAdd: {
+        const { _tag, ...settings } = request.body;
+        return yield* remoteCall((service) => service.add(settings));
+      }
+      case WS_METHODS.environmentsUpdate: {
+        const { id, settings, forgetIdentity } = request.body;
+        return yield* remoteCall((service) => service.update(id, settings, forgetIdentity));
+      }
+      case WS_METHODS.environmentsRemove: {
+        const { id } = request.body;
+        return yield* remoteCall((service) => service.remove(id));
+      }
+      case WS_METHODS.environmentsConnect:
+      case WS_METHODS.environmentsUpdateRuntime:
+      case WS_METHODS.environmentsStopServer: {
+        const { id, _tag } = request.body;
+        const action =
+          _tag === WS_METHODS.environmentsUpdateRuntime
+            ? "update"
+            : _tag === WS_METHODS.environmentsStopServer
+              ? "stop"
+              : "connect";
+        yield* remoteCall((service) => service.connect(id, action));
+        return remoteEnvironments?.list() ?? [];
+      }
+      case WS_METHODS.environmentsUninstall: {
+        const { id, confirmation } = request.body;
+        yield* remoteCall((service) => service.uninstall(id, confirmation));
+        return remoteEnvironments?.list() ?? [];
+      }
+      case WS_METHODS.environmentsDisconnect: {
+        const { id } = request.body;
+        return yield* remoteCall((service) => service.disconnect(id));
+      }
+      case WS_METHODS.mobileAccessGetStatus:
+        return yield* Effect.promise(mobileAccess.getStatus);
+      case WS_METHODS.mobileAccessListDevices:
+        return mobileAccess.listDevices();
+      case WS_METHODS.mobileAccessCreatePairingCode:
+        return yield* Effect.try({
+          try: mobileAccess.createPairingCode,
+          catch: () => new RouteRequestError({ message: "Phone access is unavailable." }),
+        });
+      case WS_METHODS.mobileAccessSetEnabled: {
+        const { enabled } = request.body;
+        return yield* Effect.tryPromise({
+          try: () => mobileAccess.setEnabled(enabled),
+          catch: () => new RouteRequestError({ message: "Unable to change Phone access." }),
+        });
+      }
+      case WS_METHODS.mobileAccessConfirmInterface: {
+        const { address } = request.body;
+        return yield* Effect.tryPromise({
+          try: () => mobileAccess.confirmInterface(address),
+          catch: () =>
+            new RouteRequestError({ message: "The detected interface changed. Try again." }),
+        });
+      }
+      case WS_METHODS.mobileAccessRenameDevice:
+        return yield* mobileAccess.renameDevice(request.body.deviceId, request.body.name);
+      case WS_METHODS.mobileAccessRevokeDevice:
+        return yield* mobileAccess.revokeDevice(request.body.deviceId);
+      case WS_METHODS.mobileAccessSetApnsConfig: {
+        const input = stripRequestTag(request.body);
+        return yield* Effect.tryPromise({
+          try: () => mobileAccess.setApnsConfig(input),
+          catch: () =>
+            new RouteRequestError({
+              message: "Check the APNs team ID, key ID, bundle ID and .p8 key.",
+            }),
+        });
+      }
+      case WS_METHODS.mobileAccessSendTestNotification: {
+        const { deviceId } = request.body;
+        return yield* Effect.tryPromise({
+          try: () => mobileAccess.sendTestNotification(deviceId),
+          catch: () =>
+            new RouteRequestError({
+              message:
+                "APNs did not accept the test notification. Check the key and phone registration.",
+            }),
+        });
+      }
       case AGENTS_WS_METHODS.getSnapshot: {
         const { threadBackgroundWork } = yield* awaitOrchestrationRuntimeForRoute;
         const { threadId } = stripRequestTag(request.body);
@@ -4269,6 +4775,7 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
             ),
           );
         return yield* readAgentTranscript(input, {
+          stateDir: serverConfig.stateDir,
           work: threadBackgroundWork,
           directory: providerSessionDirectory,
           service: providerService,
@@ -4391,8 +4898,12 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
 
       case NATIVE_OPERATION_WS_METHODS.fork: {
         const input = stripRequestTag(request.body);
-        const { orchestrationEngine, providerSessionDirectory, worktreePreparation } =
-          yield* awaitOrchestrationRuntimeForRoute;
+        const {
+          orchestrationEngine,
+          providerSessionDirectory,
+          worktreePreparation,
+          providerHandoffStates,
+        } = yield* awaitOrchestrationRuntimeForRoute;
         const snapshot = yield* orchestrationEngine.getReadModel();
         const source = snapshot.threads.find(
           (entry) => entry.id === input.threadId && entry.deletedAt === null,
@@ -4402,19 +4913,141 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
         if (
           !source ||
           !project ||
-          isScratchProject(project) ||
-          !providerService.nativeOperations?.executeWithApply
+          (isScratchProject(project) && !input.sideChat) ||
+          (!input.sideChat && !providerService.nativeOperations?.executeWithApply)
         )
           return yield* new RouteRequestError({ message: "This conversation cannot be forked." });
         if (!/^[0-9a-f-]{36}$/i.test(input.operationId))
           return yield* new RouteRequestError({ message: "Invalid fork identifier." });
         const targetId = NativeForkThreadId.makeUnsafe(`fork-${input.operationId}`);
-        const branch = yield* resolveTemporaryWorktreeBranch(
-          git,
-          project.workspaceRoot,
-          `t3code/${input.operationId.slice(0, 8)}`,
+        if (input.sideChat && source.sideChatOf)
+          return yield* new RouteRequestError({
+            message: "Open a side chat from the main thread.",
+          });
+        if (input.sideChat) {
+          const at = new Date().toISOString();
+          const existing = snapshot.threads.find((thread) => thread.id === targetId);
+          if (existing && (existing.sideChatOf !== source.id || existing.deletedAt !== null))
+            return yield* new RouteRequestError({
+              message: "This side-chat identifier is already in use.",
+            });
+          if (!existing) {
+            if (!providerHandoffStates)
+              return yield* new RouteRequestError({
+                message: "Side-chat context storage is unavailable.",
+              });
+            const generation = source.session?.capabilities?.generation;
+            if (generation !== undefined && generation !== input.generation)
+              return yield* new RouteRequestError({
+                message: "The main thread session changed. Retry opening the side chat.",
+              });
+            const binding = Option.getOrUndefined(
+              yield* providerSessionDirectory
+                .getBinding(source.id)
+                .pipe(
+                  Effect.mapError((error) => new RouteRequestError({ message: String(error) })),
+                ),
+            );
+            const instanceId =
+              source.modelSelection?.instanceId ??
+              binding?.providerInstanceId ??
+              source.session?.providerInstanceId;
+            const provider = binding?.provider ?? source.session?.providerName;
+            if (!instanceId || !provider || !isKnownProviderKind(provider))
+              return yield* new RouteRequestError({
+                message: "Start a provider session before opening a side chat.",
+              });
+            const details = yield* projectionReadModelQuery
+              .getThreadDetails({ threadId: source.id })
+              .pipe(Effect.mapError((error) => new RouteRequestError({ message: String(error) })));
+            const captured = captureSideChatContext({
+              messages: details.messages,
+              compaction: source.compaction,
+            });
+            const seed = {
+              id: "side-chat:" + targetId,
+              mode: "full" as const,
+              targetInstanceId: instanceId,
+              fromProvider: provider,
+              fromInstanceId: instanceId,
+              fromModel: source.model,
+              sinceMessageId: null,
+              expectedNativeIdentity: null,
+              createdAt: at,
+              sourceContext: captured,
+            };
+            // Persist the fork context before publishing its thread, so a first send cannot race it.
+            yield* providerHandoffStates
+              .compareAndSet({
+                threadId: targetId,
+                expectedRevision: null,
+                pending: seed,
+                parked: {},
+              })
+              .pipe(Effect.mapError((error) => new RouteRequestError({ message: String(error) })));
+            yield* orchestrationEngine
+              .dispatch({
+                type: "thread.create",
+                commandId: CommandId.makeUnsafe("side-chat-create:" + input.operationId),
+                threadId: targetId,
+                projectId: project.id,
+                title: "Side chat · " + source.title,
+                model: source.model,
+                modelSelection: {
+                  ...(source.modelSelection ?? {}),
+                  instanceId,
+                  model: source.model,
+                },
+                runtimeMode: source.runtimeMode,
+                interactionMode: source.interactionMode,
+                branch: source.branch,
+                worktreePath: source.worktreePath,
+                sideChatOf: source.id,
+                sharedFilesystemConfirmed: true,
+                threadReferences: [{ threadId: source.id, relation: "source", createdAt: at }],
+                createdAt: at,
+              })
+              .pipe(Effect.mapError((error) => new RouteRequestError({ message: String(error) })));
+          }
+          return {
+            ...input,
+            command: {
+              kind: "fork",
+              targetThreadId: targetId,
+              cwd: threadWorkspaceCwd(source, project) ?? project.workspaceRoot,
+            },
+            state: "completed",
+            createdAt: at,
+            updatedAt: at,
+          };
+        }
+        if (!providerService.nativeOperations?.executeWithApply)
+          return yield* new RouteRequestError({
+            message: "Native forks are unavailable for this provider.",
+          });
+        // A retried operation must send the same command, so it reuses the checkout
+        // its first attempt recorded: a renamed source thread or a changed prefix
+        // cannot move it. A first attempt's name carries a hash of the operation id
+        // instead of taking the next free suffix.
+        const previous = (yield* providerService.nativeOperations
+          .list(input.threadId)
+          .pipe(Effect.orElseSucceed(() => []))).find(
+          (record) => record.operationId === input.operationId,
         );
-        const cwd = yield* git.allocateWorktreePath({ cwd: project.workspaceRoot, branch });
+        const previousCwd = previous?.command.kind === "fork" ? previous.command.cwd : undefined;
+        const freshBranch = `${buildPlaceholderBranchName({
+          prefix: yield* readBranchNamePrefix(serverSettings.getSettings, project),
+          sourceText: source.title,
+        })}-${stableShortHash(input.operationId)}`;
+        const branch =
+          (previousCwd
+            ? yield* git.statusDetails(previousCwd, { refreshUpstream: false }).pipe(
+                Effect.map((status) => status.branch),
+                Effect.orElseSucceed(() => null),
+              )
+            : null) ?? freshBranch;
+        const cwd =
+          previousCwd ?? (yield* git.allocateWorktreePath({ cwd: project.workspaceRoot, branch }));
         const binding = yield* providerSessionDirectory
           .getBinding(input.threadId)
           .pipe(Effect.mapError((cause) => new RouteRequestError({ message: String(cause) })));
@@ -4476,14 +5109,19 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
                   },
                 });
                 yield* worktreePreparation
-                  .prepare({ threadId: targetId, projectId: project.id, worktreePath: cwd, branch })
+                  .prepare({
+                    threadId: targetId,
+                    projectId: project.id,
+                    worktreePath: cwd,
+                    branch: branch!,
+                  })
                   .pipe(Effect.mapError(validation));
               }),
             createConfiguredWorktree({
               cwd: threadWorkspaceCwd(source, project) ?? project.workspaceRoot,
               branch: source.branch ?? "HEAD",
               baseRefName: source.branch ?? "HEAD",
-              newBranch: branch,
+              newBranch: branch!,
               preparation: { owner: `thread:${targetId}`, runSetupScript: true },
               path: cwd,
             }).pipe(Effect.asVoid, Effect.mapError(validation)),
@@ -4614,38 +5252,39 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
 
       case ORCHESTRATION_WS_METHODS.getLatestSequence: {
         const { orchestrationEngine } = yield* awaitOrchestrationRuntimeForRoute;
-        return {
+        const response = {
           latestSequence: (yield* orchestrationEngine.getReadModel()).snapshotSequence,
           backendIncarnation: BACKEND_INCARNATION,
         };
+        const resume = request.body.resume;
+        if (resume?.backendIncarnation !== BACKEND_INCARNATION) return response;
+        const snapshotRequired = { ...response, snapshotRequired: true as const };
+        const gap = response.latestSequence - resume.afterSequence;
+        if (gap < 0 || gap > MAX_RECONNECT_REPLAY_EVENTS) return snapshotRequired;
+        if (gap === 0) return { ...response, events: [] };
+
+        const events = yield* orchestrationEngine
+          .readEvents(resume.afterSequence, { limit: gap })
+          .pipe(
+            Stream.runCollect,
+            Effect.orElseSucceed(() => []),
+          );
+        if (events.length !== gap) return snapshotRequired;
+        let bytes = 0;
+        for (const [index, event] of events.entries()) {
+          if (event.sequence !== resume.afterSequence + index + 1) return snapshotRequired;
+          bytes += Buffer.byteLength(JSON.stringify(event));
+          if (bytes > MAX_RECONNECT_REPLAY_BYTES) return snapshotRequired;
+        }
+        return { ...response, events };
       }
       case ORCHESTRATION_WS_METHODS.getSnapshot: {
         const { orchestrationEngine } = yield* awaitOrchestrationRuntimeForRoute;
         return yield* orchestrationEngine.getReadModel();
       }
 
-      case ORCHESTRATION_WS_METHODS.getStartupSnapshot: {
-        const body = stripRequestTag(request.body);
-        return yield* withWsThreadOpenTiming({
-          method: ORCHESTRATION_WS_METHODS.getStartupSnapshot,
-          threadId: body?.detailThreadId ?? null,
-          effect: Effect.gen(function* () {
-            if (body?.detailThreadId) {
-              yield* reconcileThreadSnapshotsInBackground({
-                threadId: body.detailThreadId,
-                reason: "ws:getStartupSnapshot",
-              });
-            }
-            return yield* projectionReadModelQuery.getStartupSnapshot(body);
-          }),
-          summarize: (result) => ({
-            snapshotSequence: result.snapshot.snapshotSequence,
-            threadCount: result.snapshot.threads.length,
-            bundledTailMessages: result.threadTailDetails?.messages.length ?? 0,
-            bundledTailCheckpoints: result.threadTailDetails?.checkpoints.length ?? 0,
-          }),
-        });
-      }
+      case ORCHESTRATION_WS_METHODS.getStartupSnapshot:
+        return yield* readStartupSnapshot(stripRequestTag(request.body), "ws");
 
       case ORCHESTRATION_WS_METHODS.getRewindDrafts: {
         const body = stripRequestTag(request.body);
@@ -4731,6 +5370,11 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
         const { orchestrationEngine, projectSetupScriptRunner, workspaceTransition } =
           yield* awaitOrchestrationRuntimeForRoute;
         const rawCommand = request.body.command;
+        // These IDs mark a PR the thread opened itself, which starts a watch and an auto-review.
+        if (isThreadCreatedPullRequestLink(rawCommand.commandId))
+          return yield* new RouteRequestError({
+            message: "This command ID is reserved for F5's own pull request links.",
+          });
         const command =
           rawCommand.type === "thread.meta.update"
             ? { ...rawCommand, titleOrigin: "host" as const }
@@ -4785,7 +5429,7 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
               .pipe(Effect.mapError((error) => new RouteRequestError({ message: error.message })));
             if (result.phase !== "completed")
               return yield* new RouteRequestError({
-                message: result.error ?? "Resolve the workspace transition before continuing.",
+                message: result.error ?? "The workspace switch did not finish. Try again.",
               });
           }
           const {
@@ -4833,9 +5477,10 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
             normalizedCommand.type === "thread.checkpoint.revert"
               ? "Queue paused because the thread was reverted."
               : "Queue paused because the thread was compacted.";
-          yield* nextTurnQueueStore.setPaused({
+          yield* nextTurnQueueStore.placeHold({
             threadId: normalizedCommand.threadId,
-            paused: true,
+            kind: "lifecycle",
+            actor: "orchestration",
             reasonCode:
               normalizedCommand.type === "thread.checkpoint.revert"
                 ? "thread_reverted"
@@ -4850,6 +5495,16 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
       case ORCHESTRATION_WS_METHODS.getTurnDiff: {
         const body = stripRequestTag(request.body);
         return yield* checkpointDiffQuery.getTurnDiff(body);
+      }
+
+      case ORCHESTRATION_WS_METHODS.retryCheckpointCapture: {
+        const { checkpointReactor } = yield* awaitOrchestrationRuntimeForRoute;
+        if (!checkpointReactor?.retryCapture)
+          return yield* new RouteRequestError({ message: "Checkpoint capture is unavailable." });
+        yield* checkpointReactor
+          .retryCapture(stripRequestTag(request.body))
+          .pipe(Effect.mapError((error) => new RouteRequestError({ message: error.message })));
+        return null;
       }
 
       case ORCHESTRATION_WS_METHODS.getFullThreadDiff: {
@@ -4895,262 +5550,6 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
         return yield* threadFileChangeQuery.getThreadFileChange(body);
       }
 
-      case ORCHESTRATION_WS_METHODS.createWorkflow: {
-        const { workflowService } = yield* awaitOrchestrationRuntimeForRoute;
-        const body = stripRequestTag(request.body);
-        const workflowId = yield* workflowService.createWorkflow(body).pipe(
-          Effect.mapError(
-            (cause) =>
-              new RouteRequestError({
-                message: `Failed to create workflow: ${String(cause)}`,
-              }),
-          ),
-        );
-        return { workflowId };
-      }
-
-      case ORCHESTRATION_WS_METHODS.archiveWorkflow: {
-        const { workflowService } = yield* awaitOrchestrationRuntimeForRoute;
-        const body = stripRequestTag(request.body);
-        yield* workflowService.archiveWorkflow(body.workflowId).pipe(
-          Effect.mapError(
-            (cause) =>
-              new RouteRequestError({
-                message: `Failed to archive workflow: ${String(cause)}`,
-              }),
-          ),
-        );
-        return undefined;
-      }
-
-      case ORCHESTRATION_WS_METHODS.unarchiveWorkflow: {
-        const { workflowService } = yield* awaitOrchestrationRuntimeForRoute;
-        const body = stripRequestTag(request.body);
-        yield* workflowService.unarchiveWorkflow(body.workflowId).pipe(
-          Effect.mapError(
-            (cause) =>
-              new RouteRequestError({
-                message: `Failed to unarchive workflow: ${String(cause)}`,
-              }),
-          ),
-        );
-        return undefined;
-      }
-
-      case ORCHESTRATION_WS_METHODS.createCodeReviewWorkflow: {
-        const { codeReviewWorkflowService } = yield* awaitOrchestrationRuntimeForRoute;
-        const body = stripRequestTag(request.body);
-        const workflowId = yield* codeReviewWorkflowService.createWorkflow(body).pipe(
-          Effect.mapError(
-            (cause) =>
-              new RouteRequestError({
-                message: `Failed to create code review workflow: ${String(cause)}`,
-              }),
-          ),
-        );
-        return { workflowId };
-      }
-
-      case ORCHESTRATION_WS_METHODS.createInvestigationWorkflow: {
-        const { investigationWorkflowService } = yield* awaitOrchestrationRuntimeForRoute;
-        const body = stripRequestTag(request.body);
-        const workflowId = yield* investigationWorkflowService.createWorkflow(body).pipe(
-          Effect.mapError(
-            (cause) =>
-              new RouteRequestError({
-                message: `Failed to create investigation workflow: ${String(cause)}`,
-              }),
-          ),
-        );
-        return { workflowId };
-      }
-
-      case ORCHESTRATION_WS_METHODS.archiveCodeReviewWorkflow: {
-        const { codeReviewWorkflowService } = yield* awaitOrchestrationRuntimeForRoute;
-        const body = stripRequestTag(request.body);
-        yield* codeReviewWorkflowService.archiveWorkflow(body.workflowId).pipe(
-          Effect.mapError(
-            (cause) =>
-              new RouteRequestError({
-                message: `Failed to archive code review workflow: ${String(cause)}`,
-              }),
-          ),
-        );
-        return undefined;
-      }
-
-      case ORCHESTRATION_WS_METHODS.archiveInvestigationWorkflow: {
-        const { investigationWorkflowService } = yield* awaitOrchestrationRuntimeForRoute;
-        const body = stripRequestTag(request.body);
-        yield* investigationWorkflowService.archiveWorkflow(body.workflowId).pipe(
-          Effect.mapError(
-            (cause) =>
-              new RouteRequestError({
-                message: `Failed to archive investigation workflow: ${String(cause)}`,
-              }),
-          ),
-        );
-        return undefined;
-      }
-
-      case ORCHESTRATION_WS_METHODS.unarchiveCodeReviewWorkflow: {
-        const { codeReviewWorkflowService } = yield* awaitOrchestrationRuntimeForRoute;
-        const body = stripRequestTag(request.body);
-        yield* codeReviewWorkflowService.unarchiveWorkflow(body.workflowId).pipe(
-          Effect.mapError(
-            (cause) =>
-              new RouteRequestError({
-                message: `Failed to unarchive code review workflow: ${String(cause)}`,
-              }),
-          ),
-        );
-        return undefined;
-      }
-
-      case ORCHESTRATION_WS_METHODS.unarchiveInvestigationWorkflow: {
-        const { investigationWorkflowService } = yield* awaitOrchestrationRuntimeForRoute;
-        const body = stripRequestTag(request.body);
-        yield* investigationWorkflowService.unarchiveWorkflow(body.workflowId).pipe(
-          Effect.mapError(
-            (cause) =>
-              new RouteRequestError({
-                message: `Failed to unarchive investigation workflow: ${String(cause)}`,
-              }),
-          ),
-        );
-        return undefined;
-      }
-
-      case ORCHESTRATION_WS_METHODS.deleteWorkflow: {
-        const { workflowService } = yield* awaitOrchestrationRuntimeForRoute;
-        const body = stripRequestTag(request.body);
-        return yield* workflowService.deleteWorkflow(body.workflowId, body.deleteThreads).pipe(
-          Effect.mapError(
-            (cause) =>
-              new RouteRequestError({
-                message: `Failed to delete workflow: ${String(cause)}`,
-              }),
-          ),
-        );
-      }
-
-      case ORCHESTRATION_WS_METHODS.deleteCodeReviewWorkflow: {
-        const { codeReviewWorkflowService } = yield* awaitOrchestrationRuntimeForRoute;
-        const body = stripRequestTag(request.body);
-        return yield* codeReviewWorkflowService
-          .deleteWorkflow(body.workflowId, body.deleteThreads)
-          .pipe(
-            Effect.mapError(
-              (cause) =>
-                new RouteRequestError({
-                  message: `Failed to delete code review workflow: ${String(cause)}`,
-                }),
-            ),
-          );
-      }
-
-      case ORCHESTRATION_WS_METHODS.deleteInvestigationWorkflow: {
-        const { investigationWorkflowService } = yield* awaitOrchestrationRuntimeForRoute;
-        const body = stripRequestTag(request.body);
-        return yield* investigationWorkflowService
-          .deleteWorkflow(body.workflowId, body.deleteThreads)
-          .pipe(
-            Effect.mapError(
-              (cause) =>
-                new RouteRequestError({
-                  message: `Failed to delete investigation workflow: ${String(cause)}`,
-                }),
-            ),
-          );
-      }
-
-      case ORCHESTRATION_WS_METHODS.skipDocumentReaderPass: {
-        const { workflowService } = yield* awaitOrchestrationRuntimeForRoute;
-        const body = stripRequestTag(request.body);
-        return yield* workflowService.skipDocumentReaderPass(body).pipe(
-          Effect.mapError(
-            (cause) =>
-              new RouteRequestError({
-                message: `Failed to finish without reader review: ${String(cause)}`,
-              }),
-          ),
-        );
-      }
-
-      case ORCHESTRATION_WS_METHODS.retryWorkflow: {
-        const { workflowService } = yield* awaitOrchestrationRuntimeForRoute;
-        const body = stripRequestTag(request.body);
-        return yield* workflowService.retryWorkflow(body).pipe(
-          Effect.mapError(
-            (cause) =>
-              new RouteRequestError({
-                message: `Failed to retry workflow: ${String(cause)}`,
-              }),
-          ),
-        );
-      }
-
-      case ORCHESTRATION_WS_METHODS.retryCodeReviewWorkflow: {
-        const { codeReviewWorkflowService } = yield* awaitOrchestrationRuntimeForRoute;
-        const body = stripRequestTag(request.body);
-        return yield* codeReviewWorkflowService.retryWorkflow(body).pipe(
-          Effect.mapError(
-            (cause) =>
-              new RouteRequestError({
-                message: `Failed to retry code review workflow: ${String(cause)}`,
-              }),
-          ),
-        );
-      }
-
-      case ORCHESTRATION_WS_METHODS.postCodeReviewWorkflow: {
-        const { codeReviewWorkflowService } = yield* awaitOrchestrationRuntimeForRoute;
-        const body = stripRequestTag(request.body);
-        return yield* codeReviewWorkflowService
-          .postWorkflow(body)
-          .pipe(Effect.mapError((cause) => new RouteRequestError({ message: cause.message })));
-      }
-
-      case ORCHESTRATION_WS_METHODS.retryInvestigationWorkflow: {
-        const { investigationWorkflowService } = yield* awaitOrchestrationRuntimeForRoute;
-        const body = stripRequestTag(request.body);
-        yield* investigationWorkflowService.retryWorkflow(body).pipe(
-          Effect.mapError(
-            (cause) =>
-              new RouteRequestError({
-                message: `Failed to retry investigation workflow: ${String(cause)}`,
-              }),
-          ),
-        );
-        return undefined;
-      }
-
-      case ORCHESTRATION_WS_METHODS.startImplementation: {
-        const { workflowService } = yield* awaitOrchestrationRuntimeForRoute;
-        const body = stripRequestTag(request.body);
-        yield* workflowService
-          .startImplementation({
-            workflowId: body.workflowId,
-            provider: body.provider,
-            model: body.model,
-            runtimeMode: body.runtimeMode,
-            codeReviewEnabled: body.codeReviewEnabled,
-            envMode: body.envMode,
-            ...(body.modelOptions ? { modelOptions: body.modelOptions } : {}),
-            ...(body.providerOptions ? { providerOptions: body.providerOptions } : {}),
-            ...(body.baseBranch ? { baseBranch: body.baseBranch } : {}),
-          })
-          .pipe(
-            Effect.mapError(
-              (cause) =>
-                new RouteRequestError({
-                  message: `Failed to start implementation: ${String(cause)}`,
-                }),
-            ),
-          );
-        return undefined;
-      }
-
       case WS_METHODS.projectsClone: {
         return yield* projectClones.start(stripRequestTag(request.body)).pipe(
           Effect.mapError(
@@ -5163,6 +5562,54 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
       }
       case WS_METHODS.projectsCloneList:
         return projectClones.list();
+      case WS_METHODS.projectsScanAgentSessions: {
+        return yield* agentSessionSemaphore.withPermits(1)(
+          Effect.gen(function* () {
+            const { orchestrationEngine } = yield* awaitOrchestrationRuntimeForRoute;
+            const settings = yield* serverSettings.getSettings;
+            const homes = yield* resolveAgentSessionHomes(settings, serverConfig);
+            const model = yield* orchestrationEngine.getReadModel();
+            return yield* Effect.tryPromise({
+              try: (signal) =>
+                agentSessionScanner.scan(
+                  homes,
+                  model.projects
+                    .filter((project) => project.deletedAt === null)
+                    .map((project) => project.workspaceRoot),
+                  serverConfig.worktreesDir,
+                  signal,
+                ),
+              catch: () =>
+                new RouteRequestError({ message: "Could not scan agent history. Try again." }),
+            });
+          }),
+        );
+      }
+      case WS_METHODS.projectsImportAgentSessions: {
+        const body = stripRequestTag(request.body);
+        return yield* agentSessionSemaphore.withPermits(1)(
+          Effect.gen(function* () {
+            const { orchestrationEngine, providerSessionDirectory } =
+              yield* awaitOrchestrationRuntimeForRoute;
+            const settings = yield* serverSettings.getSettings;
+            const homes = yield* resolveAgentSessionHomes(settings, serverConfig);
+            return yield* importAgentSessionProject({
+              request: body,
+              scanner: agentSessionScanner,
+              homes,
+              engine: orchestrationEngine,
+              directory: providerSessionDirectory,
+            }).pipe(
+              Effect.mapError(
+                () =>
+                  new RouteRequestError({
+                    message: "Could not import agent history. Scan for projects again and retry.",
+                  }),
+              ),
+            );
+          }),
+        );
+      }
       case WS_METHODS.projectsEnsureScratch: {
         return yield* scratchProjectSemaphore.withPermits(1)(
           Effect.gen(function* () {
@@ -5313,8 +5760,9 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
       }
       case WS_METHODS.projectsListDirectory: {
         const body = stripRequestTag(request.body);
+        const cwd = yield* expandHomePath(body.cwd);
         return yield* Effect.tryPromise({
-          try: () => listWorkspaceDirectory(body),
+          try: () => listWorkspaceDirectory({ ...body, cwd }),
           catch: (cause) =>
             new RouteRequestError({
               message: `Failed to list workspace directory: ${String(cause)}`,
@@ -5326,10 +5774,7 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
         const body = stripRequestTag(request.body);
         return yield* Effect.tryPromise({
           try: () => listWorkspaceEntries(body),
-          catch: (cause) =>
-            new RouteRequestError({
-              message: `Failed to list workspace entries: ${String(cause)}`,
-            }),
+          catch: (cause) => workspaceSearchRouteError(cause, "Failed to list workspace entries"),
         });
       }
 
@@ -5337,10 +5782,7 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
         const body = stripRequestTag(request.body);
         return yield* Effect.tryPromise({
           try: () => searchWorkspaceEntries(body),
-          catch: (cause) =>
-            new RouteRequestError({
-              message: `Failed to search workspace entries: ${String(cause)}`,
-            }),
+          catch: (cause) => workspaceSearchRouteError(cause, "Failed to search workspace entries"),
         });
       }
 
@@ -5359,6 +5801,44 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
               message: `Failed to load checked-in project configuration: ${String(cause)}`,
             }),
         });
+      }
+
+      case WS_METHODS.projectsSetRepository: {
+        const body = stripRequestTag(request.body);
+        const project = yield* projectionWorkspaceQuery.getProjectWorkspace(body.projectId);
+        if (
+          Option.isNone(project) ||
+          isScratchProject(project.value) ||
+          !git.setProjectRepositoryRoot
+        )
+          return yield* new RouteRequestError({
+            message: "Project repository settings are unavailable.",
+          });
+        yield* git.setProjectRepositoryRoot({
+          ...body,
+          projectRoot: project.value.workspaceRoot,
+        });
+        reviewRepositoryCache.clear();
+        return;
+      }
+
+      case WS_METHODS.projectsListRepositories: {
+        const body = stripRequestTag(request.body);
+        const project = yield* projectionWorkspaceQuery.getProjectWorkspace(body.projectId);
+        if (Option.isNone(project) || isScratchProject(project.value)) return [];
+        const thread = body.threadId
+          ? yield* projectionWorkspaceQuery.getThreadWorkspace(body.threadId)
+          : Option.none();
+        if (body.threadId && (Option.isNone(thread) || thread.value.projectId !== body.projectId)) {
+          return yield* new RouteRequestError({
+            message: "Thread is unavailable for this project.",
+          });
+        }
+        return yield* listWorkspaceRepositories(
+          { id: body.projectId, workspaceRoot: project.value.workspaceRoot },
+          Option.getOrUndefined(thread)?.workspaceRoot,
+          git,
+        ).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem));
       }
 
       case WS_METHODS.projectsSearchContents: {
@@ -5412,15 +5892,15 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
             }
           },
           catch: (cause) => {
-            const detail = cause instanceof Error ? cause.message : String(cause);
-            logger.warn("Project content search request failed", {
-              projectId: body.projectId,
-              threadId: body.threadId ?? null,
-              detail,
-            });
-            return new RouteRequestError({
-              message: `Project content search failed: ${detail}`,
-            });
+            const error = workspaceSearchRouteError(cause, "Project content search failed");
+            if (!(cause instanceof WorkspaceSearchRestrictedError)) {
+              logger.warn("Project content search request failed", {
+                projectId: body.projectId,
+                threadId: body.threadId ?? null,
+                detail: error.message,
+              });
+            }
+            return error;
           },
         });
       }
@@ -5491,6 +5971,27 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
             ),
           );
       }
+      case WS_METHODS.attachmentsMaterializeUploads: {
+        const body = stripRequestTag(request.body);
+        return yield* attachmentUploads
+          .materialize(body.threadId, body.uploadIds, workflowAttachmentsDir)
+          .pipe(
+            Effect.mapError(
+              (cause) => new RouteRequestError({ message: materializeErrorMessage(cause) }),
+            ),
+          );
+      }
+      case WS_METHODS.attachmentsDiscardMaterialized: {
+        const body = stripRequestTag(request.body);
+        yield* attachmentUploads
+          .discardMaterialized(body.uploadIds, workflowAttachmentsDir)
+          .pipe(
+            Effect.mapError(
+              () => new RouteRequestError({ message: "Unable to remove saved attachments." }),
+            ),
+          );
+        return {};
+      }
       case WS_METHODS.attachmentsReleaseUploads: {
         const body = stripRequestTag(request.body);
         yield* attachmentUploads
@@ -5503,11 +6004,24 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
         return {};
       }
       case WS_METHODS.projectsOpenHtmlPreview: {
-        if (mode !== "desktop")
+        if (mode !== "desktop" || !authToken)
           return yield* new RouteRequestError({
             message: "Active file previews require the desktop app.",
           });
         const body = stripRequestTag(request.body);
+        const identity = body.identity;
+        const projectId =
+          identity.kind === "project"
+            ? identity.projectId
+            : identity.kind === "thread"
+              ? yield* awaitOrchestrationRuntimeForRoute.pipe(
+                  Effect.flatMap(({ orchestrationEngine }) => orchestrationEngine.getReadModel()),
+                  Effect.map(
+                    (model) =>
+                      model.threads.find((thread) => thread.id === identity.threadId)?.projectId,
+                  ),
+                )
+              : undefined;
         const url = yield* Effect.tryPromise({
           try: () => {
             const stored =
@@ -5520,11 +6034,17 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
             return previewFileServer.issue(
               body.identity,
               stored ? path.basename(stored) : body.relativePath,
+              body.includeFolder,
+              projectId,
             );
           },
           catch: () => new RouteRequestError({ message: "Unable to open HTML preview." }),
         });
-        return { url };
+        return {
+          url,
+          proof: activeHtmlGrantProof(authToken, "open", url, projectId),
+          ...(projectId ? { projectId } : {}),
+        };
       }
       case WS_METHODS.projectsIssueAssetUrl: {
         const body = stripRequestTag(request.body);
@@ -5548,20 +6068,40 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
                         attachmentId: entry.relativePath,
                       })
                     : null;
-                const relativePath = stored ? path.basename(stored) : entry.relativePath;
-                const file = await reader.openFile(relativePath);
+                const homeMedia =
+                  body.identity.kind !== "attachments" &&
+                  entry.grant === "file" &&
+                  isHomeRelativePath(entry.relativePath);
+                const relativePath = homeMedia
+                  ? entry.relativePath.slice(2)
+                  : stored
+                    ? path.basename(stored)
+                    : entry.relativePath;
+                const assetReader = homeMedia
+                  ? await workspaceAssetAuthorizer.forHomeMedia()
+                  : reader;
+                const file = await assetReader.openFile(relativePath);
                 let dimensions;
+                let fileRevision: string | undefined;
                 try {
-                  dimensions = await readAssetImageDimensions(file);
+                  const pdf = path.extname(relativePath).toLowerCase() === ".pdf";
+                  if (!pdf) dimensions = await readAssetImageDimensions(file);
+                  if (pdf || dimensions) {
+                    const stat = await file.stat({ bigint: true });
+                    fileRevision = createHash("sha256")
+                      .update([stat.dev, stat.ino, stat.size, stat.mtimeNs].join(":"))
+                      .digest("hex");
+                  }
                 } finally {
                   await file.close();
                 }
-                const issued = reader.issueFileHandle({ ...entry, relativePath });
+                const issued = assetReader.issueFileHandle({ ...entry, relativePath });
                 const name = path.basename(relativePath);
                 return {
                   relativePath: entry.relativePath,
                   url: `/api/workspace-assets/${issued.handle}/${encodeURIComponent(name)}`,
                   expiresAt: issued.expiresAt,
+                  ...(fileRevision === undefined ? {} : { fileRevision }),
                   ...dimensions,
                 };
               }),
@@ -5590,8 +6130,9 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
 
       case WS_METHODS.projectsReadFile: {
         const body = stripRequestTag(request.body);
+        const cwd = yield* expandHomePath(body.cwd);
         const target = yield* resolveWorkspaceReadPath({
-          workspaceRoot: body.cwd,
+          workspaceRoot: cwd,
           relativePath: body.relativePath,
           path,
           fileSystem,
@@ -5634,7 +6175,7 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
             }),
         });
         return {
-          workspaceIdentity: yield* fileSystem.realPath(body.cwd),
+          workspaceIdentity: yield* fileSystem.realPath(cwd),
           fileIdentity: target.absolutePath,
           relativePath: target.relativePath,
           contents,
@@ -5675,16 +6216,19 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
 
       case WS_METHODS.shellOpenInEditor: {
         const body = stripRequestTag(request.body);
-        return yield* openInEditor(body);
+        return yield* openInEditor({ ...body, cwd: yield* expandHomePath(body.cwd) });
       }
 
       case WS_METHODS.shellRevealInFileManager: {
         const body = stripRequestTag(request.body);
+        const externalCwd = body.cwd === undefined ? undefined : yield* expandHomePath(body.cwd);
         // External previews may choose a local directory, as projects.readFile
         // already permits. Ownership checks do not make that directory project-scoped.
         if (
-          body.cwd !== undefined &&
-          (!path.isAbsolute(body.cwd) || body.kind !== "file" || /[\\/]/u.test(body.relativePath))
+          externalCwd !== undefined &&
+          (!path.isAbsolute(externalCwd) ||
+            body.kind !== "file" ||
+            /[\\/]/u.test(body.relativePath))
         ) {
           return yield* new RouteRequestError({
             message: "External file reveals require an absolute directory and a single file name.",
@@ -5705,7 +6249,7 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
           }
           const threadWorkspace = yield* projectionWorkspaceQuery.getThreadWorkspace(body.threadId);
           return (
-            body.cwd ??
+            externalCwd ??
             Option.match(threadWorkspace, {
               onNone: () => projectWorkspace.value.workspaceRoot,
               onSome: (thread) => thread.workspaceRoot,
@@ -5742,1378 +6286,53 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
         const body = stripRequestTag(request.body);
         const { orchestrationEngine } = yield* awaitOrchestrationRuntimeForRoute;
         const readModel = yield* orchestrationEngine.getReadModel();
-        return yield* getReviewPreviewDiff({ request: body, readModel });
-      }
-
-      case PR_HUB_WS_METHODS.claimNotifications:
-        return yield* prHub.claimNotifications(stripRequestTag(request.body));
-      case PR_HUB_WS_METHODS.acknowledgeNotifications:
-        yield* prHub.acknowledgeNotifications(stripRequestTag(request.body));
-        return yield* prHub.getOverview({
-          accountGeneration:
-            "accountGeneration" in request.body ? request.body.accountGeneration : undefined,
-        });
-      case PR_HUB_WS_METHODS.listAccounts:
-        if (Option.isNone(forgeAccounts)) throw new Error("Forge accounts are unavailable.");
-        return yield* forgeAccounts.value.listAccounts();
-      case PR_HUB_WS_METHODS.removeAccount:
-        if (Option.isNone(forgeAccounts)) throw new Error("Forge accounts are unavailable.");
-        return yield* forgeAccounts.value.removeAccount(request.body.accountId);
-      case PR_HUB_WS_METHODS.saveAccount:
-        if (Option.isNone(forgeAccounts)) throw new Error("Forge accounts are unavailable.");
-        return yield* forgeAccounts.value.saveAccount(stripRequestTag(request.body));
-      case PR_HUB_WS_METHODS.listAccountRouting:
-        if (Option.isNone(forgeAccounts)) throw new Error("Forge accounts are unavailable.");
-        return yield* forgeAccounts.value.listRouting();
-      case PR_HUB_WS_METHODS.removeAccountRouting:
-        if (Option.isNone(forgeAccounts)) throw new Error("Forge accounts are unavailable.");
-        return yield* forgeAccounts.value.removeRouting(stripRequestTag(request.body));
-      case PR_HUB_WS_METHODS.setAccountRouting:
-        if (Option.isNone(forgeAccounts)) throw new Error("Forge accounts are unavailable.");
-        return yield* forgeAccounts.value.setRouting(stripRequestTag(request.body));
-      case PR_HUB_WS_METHODS.peek:
-        if (Option.isNone(prHubExtensions)) throw new Error("PR Hub extensions are unavailable.");
-        return yield* prHubExtensions.value.peek(stripRequestTag(request.body)).pipe(
-          Effect.mapError(
-            (error) =>
-              new RouteRequestError({
-                message: error.message,
-                code: prHubPeekErrorCode(error),
-              }),
-          ),
-        );
-      case PR_HUB_WS_METHODS.getStack:
-        if (Option.isNone(prHubExtensions)) throw new Error("PR Hub extensions are unavailable.");
-        return yield* prHubExtensions.value.getStack(stripRequestTag(request.body));
-      case PR_HUB_WS_METHODS.getViewedFiles:
-        if (Option.isNone(prHubExtensions)) throw new Error("PR Hub extensions are unavailable.");
-        return yield* prHubExtensions.value.getViewedFiles(stripRequestTag(request.body));
-      case PR_HUB_WS_METHODS.setViewedFile:
-        if (Option.isNone(prHubExtensions)) throw new Error("PR Hub extensions are unavailable.");
-        return yield* prHubExtensions.value.setViewedFile(stripRequestTag(request.body));
-      case PR_HUB_WS_METHODS.getThreadLinks:
-        if (Option.isNone(prHubExtensions)) throw new Error("PR Hub extensions are unavailable.");
-        return yield* prHubExtensions.value.getThreadLinks(request.body.threadId);
-      case PR_HUB_WS_METHODS.getThreadsForPr:
-        if (Option.isNone(prHubExtensions)) throw new Error("PR Hub extensions are unavailable.");
-        return yield* prHubExtensions.value.getThreadsForPr(request.body.key);
-      case PR_HUB_WS_METHODS.prepareOperation:
-        if (Option.isNone(prHubExtensions)) throw new Error("PR Hub extensions are unavailable.");
-        return yield* prHubExtensions.value.prepareOperation(stripRequestTag(request.body));
-      case PR_HUB_WS_METHODS.submitOperation:
-        if (Option.isNone(prHubExtensions)) throw new Error("PR Hub extensions are unavailable.");
-        return yield* prHubExtensions.value.submitOperation(stripRequestTag(request.body));
-      case PR_HUB_WS_METHODS.getOperation:
-        if (Option.isNone(prHubExtensions)) throw new Error("PR Hub extensions are unavailable.");
-        return yield* prHubExtensions.value.getOperation(stripRequestTag(request.body));
-      case PR_HUB_WS_METHODS.cancelOperation:
-        if (Option.isNone(prHubExtensions)) throw new Error("PR Hub extensions unavailable.");
-        return yield* prHubExtensions.value.cancelOperation(stripRequestTag(request.body));
-      case PR_HUB_WS_METHODS.recoverOperation:
-        if (Option.isNone(prHubExtensions)) throw new Error("PR Hub extensions are unavailable.");
-        return yield* prHubExtensions.value.recoverOperation(stripRequestTag(request.body));
-      case PR_HUB_WS_METHODS.listReviewerCandidates:
-        if (Option.isNone(prHubExtensions)) throw new Error("PR Hub extensions are unavailable.");
-        return yield* prHubExtensions.value.listReviewerCandidates(stripRequestTag(request.body));
-      case PR_HUB_WS_METHODS.getChecks:
-        if (Option.isNone(prHubExtensions)) throw new Error("PR Hub extensions are unavailable.");
-        return yield* prHubExtensions.value.getChecks(stripRequestTag(request.body));
-      case PR_HUB_WS_METHODS.getCheckLog:
-        if (Option.isNone(prHubExtensions)) throw new Error("PR Hub extensions are unavailable.");
-        return yield* prHubExtensions.value.getCheckLog(stripRequestTag(request.body));
-
-      case PR_HUB_WS_METHODS.getOverview:
-        return yield* prHub.getOverview(stripRequestTag(request.body));
-      case PR_HUB_WS_METHODS.listPullRequests: {
-        const page = yield* prHub.listPullRequests(stripRequestTag(request.body));
-        if (Option.isNone(prHubExtensions)) return page;
-        return yield* withPrHubThreadLinks(page, prHubExtensions.value.getThreadsForPrs);
-      }
-
-      case PR_HUB_WS_METHODS.refresh: {
-        const body = stripRequestTag(request.body);
-        yield* prHub.refreshNow(body);
-        return yield* prHub.getOverview({
-          accountGeneration:
-            "accountGeneration" in request.body ? request.body.accountGeneration : undefined,
+        let repositoryCwd: string | undefined;
+        if (body.repositoryPath !== undefined) {
+          const thread = readModel.threads.find((entry) => entry.id === body.threadId);
+          const project =
+            thread && readModel.projects.find((entry) => entry.id === thread.projectId);
+          if (thread && project && !isScratchProject(project)) {
+            const workspace = threadWorkspaceCwd(thread, project);
+            const repositories = yield* reviewRepositoryCache
+              .list(project, workspace, git)
+              .pipe(Effect.provideService(FileSystem.FileSystem, fileSystem));
+            const repository = repositories.find(
+              (repository) => repository.relativePath === body.repositoryPath,
+            );
+            if (repository && workspace) {
+              const target = yield* fileSystem.realPath(repository.path).pipe(Effect.option);
+              const root = yield* fileSystem.realPath(workspace).pipe(Effect.option);
+              if (
+                Option.isSome(target) &&
+                Option.isSome(root) &&
+                target.value ===
+                  (repository.externalSource === repository.path
+                    ? repository.path
+                    : path.resolve(root.value, repository.relativePath))
+              )
+                repositoryCwd = repository.path;
+            }
+          }
+          if (repositoryCwd === undefined) {
+            return {
+              kind: "error",
+              code: "workspace_invalid",
+              message: "Repository is unavailable for this thread.",
+              retryable: false,
+            } as const;
+          }
+        }
+        return yield* getReviewPreviewDiff({
+          request: body,
+          readModel,
+          ...(repositoryCwd ? { repositoryCwd } : {}),
         });
       }
 
-      case PR_HUB_WS_METHODS.approve: {
-        const body = stripRequestTag(request.body);
-        yield* prHub.approve(body);
-        return yield* prHub.getOverview({
-          accountGeneration:
-            "accountGeneration" in request.body ? request.body.accountGeneration : undefined,
-        });
-      }
-
-      case PR_HUB_WS_METHODS.requestChanges: {
-        const body = stripRequestTag(request.body);
-        yield* prHub.requestChanges(body);
-        return yield* prHub.getOverview({
-          accountGeneration:
-            "accountGeneration" in request.body ? request.body.accountGeneration : undefined,
-        });
-      }
-
-      case PR_HUB_WS_METHODS.comment: {
-        const body = stripRequestTag(request.body);
-        yield* prHub.comment(body);
-        return yield* prHub.getOverview({
-          accountGeneration:
-            "accountGeneration" in request.body ? request.body.accountGeneration : undefined,
-        });
-      }
-
-      case PR_HUB_WS_METHODS.merge: {
-        const body = stripRequestTag(request.body);
-        yield* prHub.merge(body);
-        return yield* prHub.getOverview({
-          accountGeneration:
-            "accountGeneration" in request.body ? request.body.accountGeneration : undefined,
-        });
-      }
-
-      case PR_HUB_WS_METHODS.markReady: {
-        const body = stripRequestTag(request.body);
-        yield* prHub.markReady(body);
-        return yield* prHub.getOverview({
-          accountGeneration:
-            "accountGeneration" in request.body ? request.body.accountGeneration : undefined,
-        });
-      }
-
-      case PR_HUB_WS_METHODS.reRequestReview: {
-        const body = stripRequestTag(request.body);
-        yield* prHub.reRequestReview(body);
-        return yield* prHub.getOverview({
-          accountGeneration:
-            "accountGeneration" in request.body ? request.body.accountGeneration : undefined,
-        });
-      }
-
-      case PR_HUB_WS_METHODS.snooze: {
-        const body = stripRequestTag(request.body);
-        yield* prHub.snooze(body);
-        return yield* prHub.getOverview({
-          accountGeneration:
-            "accountGeneration" in request.body ? request.body.accountGeneration : undefined,
-        });
-      }
-
-      case PR_HUB_WS_METHODS.unsnooze: {
-        const body = stripRequestTag(request.body);
-        yield* prHub.unsnooze(body);
-        return yield* prHub.getOverview({
-          accountGeneration:
-            "accountGeneration" in request.body ? request.body.accountGeneration : undefined,
-        });
-      }
-
-      case PR_HUB_WS_METHODS.ignore: {
-        const body = stripRequestTag(request.body);
-        yield* prHub.ignore(body);
-        return yield* prHub.getOverview({
-          accountGeneration:
-            "accountGeneration" in request.body ? request.body.accountGeneration : undefined,
-        });
-      }
-
-      case PR_HUB_WS_METHODS.unignore: {
-        const body = stripRequestTag(request.body);
-        yield* prHub.unignore(body);
-        return yield* prHub.getOverview({
-          accountGeneration:
-            "accountGeneration" in request.body ? request.body.accountGeneration : undefined,
-        });
-      }
-
-      case PR_HUB_WS_METHODS.bulkUpdate:
-        return yield* prHub.bulkUpdate(stripRequestTag(request.body));
-
-      case PR_HUB_WS_METHODS.acknowledgeAttention:
-        yield* prHub.acknowledgeAttention(stripRequestTag(request.body));
-        return yield* prHub.getOverview({
-          accountGeneration:
-            "accountGeneration" in request.body ? request.body.accountGeneration : undefined,
-        });
-
-      case PR_HUB_WS_METHODS.markSeen: {
-        const body = stripRequestTag(request.body);
-        yield* prHub.markSeen(body);
-        return yield* prHub.getOverview({
-          accountGeneration:
-            "accountGeneration" in request.body ? request.body.accountGeneration : undefined,
-        });
-      }
-
-      case PR_HUB_WS_METHODS.markNotified: {
-        const body = stripRequestTag(request.body);
-        yield* prHub.markNotified(body);
-        return yield* prHub.getOverview({
-          accountGeneration:
-            "accountGeneration" in request.body ? request.body.accountGeneration : undefined,
-        });
-      }
-
-      case PR_HUB_WS_METHODS.analyzeAdvisories: {
-        const body = stripRequestTag(request.body);
-        return yield* prHubAdvisory.analyzeAdvisories(body);
-      }
-
-      case MCP_APPS_WS_METHODS.toolInfo:
-        return yield* (yield* awaitOrchestrationRuntimeForRoute).mcpApps.toolInfo(
-          stripRequestTag(request.body),
-        );
-      case MCP_APPS_WS_METHODS.callTool:
-        return yield* (yield* awaitOrchestrationRuntimeForRoute).mcpApps.callTool(
-          stripRequestTag(request.body),
-        );
-      case MCP_APPS_WS_METHODS.readResource:
-        return yield* (yield* awaitOrchestrationRuntimeForRoute).mcpApps.readResource(
-          stripRequestTag(request.body),
-        );
-      case MCP_APPS_WS_METHODS.updateModelContext:
-        return yield* (yield* awaitOrchestrationRuntimeForRoute).mcpApps.updateModelContext(
-          stripRequestTag(request.body),
-        );
       case THREAD_SETTLEMENT_WS_METHODS.settleProjectIdle:
         return yield* (yield* awaitOrchestrationRuntimeForRoute).threadSettlement.settleProjectIdle(
           request.body.projectId,
         );
-      case PR_WATCH_WS_METHODS.list:
-        return yield* (yield* awaitOrchestrationRuntimeForRoute).pullRequestWatches.list(
-          request.body.threadId,
-        );
-      case PR_WATCH_WS_METHODS.start:
-        return yield* (yield* awaitOrchestrationRuntimeForRoute).pullRequestWatches.startWatch(
-          stripRequestTag(request.body),
-        );
-      case PR_WATCH_WS_METHODS.stop:
-        return yield* (yield* awaitOrchestrationRuntimeForRoute).pullRequestWatches.stopWatch(
-          stripRequestTag(request.body),
-        );
-      case PR_HUB_WS_METHODS.getReviewGuide:
-        return yield* prHubReviewGuide.get(stripRequestTag(request.body));
-      case PR_HUB_WS_METHODS.generateReviewGuide:
-        return yield* prHubReviewGuide.generate(stripRequestTag(request.body));
-
-      case PR_HUB_WS_METHODS.getAdvisories: {
-        const body = stripRequestTag(request.body);
-        return yield* prHubAdvisory.getAdvisories(body);
-      }
-
-      case PR_HUB_WS_METHODS.resolveLocalCheckout: {
-        const body = stripRequestTag(request.body);
-        return yield* prHub.resolveLocalCheckout(body);
-      }
-      case PR_HUB_WS_METHODS.listLocalCheckoutCandidates: {
-        const body = stripRequestTag(request.body);
-        return yield* prHub.listLocalCheckoutCandidates(body);
-      }
-
-      case PR_HUB_WS_METHODS.getDetail: {
-        const body = stripRequestTag(request.body);
-        return yield* prHub.getDetail(body);
-      }
-
-      case PR_HUB_WS_METHODS.getTimeline: {
-        const body = stripRequestTag(request.body);
-        return yield* prHub.getTimeline(body);
-      }
-
-      case PR_HUB_WS_METHODS.getUnresolvedThreads: {
-        const body = stripRequestTag(request.body);
-        return yield* prHub.getUnresolvedThreads(body);
-      }
-      case PR_HUB_WS_METHODS.prepareComment:
-        return yield* prHub.prepareComment(stripRequestTag(request.body));
-      case PR_HUB_WS_METHODS.submitComment:
-        return yield* prHub.submitComment(stripRequestTag(request.body));
-      case PR_HUB_WS_METHODS.getCommentOperation:
-        return yield* prHub.getCommentOperation(stripRequestTag(request.body));
-      case PR_HUB_WS_METHODS.recoverComment:
-        return yield* prHub.recoverComment(stripRequestTag(request.body));
-      case PR_HUB_WS_METHODS.prepareQuickReview:
-        return yield* prHub.prepareQuickReview(stripRequestTag(request.body));
-      case PR_HUB_WS_METHODS.prepareReview:
-        return yield* prHub.prepareReview(stripRequestTag(request.body));
-      case PR_HUB_WS_METHODS.submitReview:
-        return yield* prHub.submitReview(stripRequestTag(request.body));
-      case PR_HUB_WS_METHODS.getReviewOperation:
-        return yield* prHub.getReviewOperation(stripRequestTag(request.body));
-      case PR_HUB_WS_METHODS.track:
-        return yield* prHub.track(stripRequestTag(request.body));
-      case PR_HUB_WS_METHODS.recoverReview:
-        return yield* prHub.recoverReview(stripRequestTag(request.body));
-      case PR_HUB_WS_METHODS.cancelReviewPreparation:
-        return yield* prHub.cancelReviewPreparation(stripRequestTag(request.body));
-      case PR_HUB_WS_METHODS.replyReviewThread:
-        return yield* prHub.replyReviewThread(stripRequestTag(request.body));
-      case PR_HUB_WS_METHODS.recoverReply:
-        return yield* prHub.recoverReply(stripRequestTag(request.body));
-      case PR_HUB_WS_METHODS.getReplyDraft:
-        return yield* prHub.getReplyDraft(stripRequestTag(request.body));
-      case PR_HUB_WS_METHODS.saveReplyDraft:
-        return yield* prHub.saveReplyDraft(stripRequestTag(request.body));
-      case PR_HUB_WS_METHODS.getReplyOperation:
-        return yield* prHub.getReplyOperation(stripRequestTag(request.body));
-      case PR_HUB_WS_METHODS.getReviewThreads:
-        return yield* prHub.getReviewThreads(stripRequestTag(request.body));
-      case PR_HUB_WS_METHODS.setReviewThreadState:
-        return yield* prHub.setReviewThreadState(stripRequestTag(request.body));
-      case PR_HUB_WS_METHODS.getReviewDraft: {
-        return yield* prHub.getReviewDraft(stripRequestTag(request.body));
-      }
-      case PR_HUB_WS_METHODS.saveReviewDraft: {
-        return yield* prHub.saveReviewDraft(stripRequestTag(request.body));
-      }
-      case PR_HUB_WS_METHODS.getFiles: {
-        const body = stripRequestTag(request.body);
-        return yield* prHub.getFiles(body);
-      }
-
-      case PR_HUB_WS_METHODS.updateComment: {
-        const body = stripRequestTag(request.body);
-        return yield* prHub.updateComment(body);
-      }
-
-      case PR_HUB_WS_METHODS.setReaction: {
-        const body = stripRequestTag(request.body);
-        return yield* prHub.setReaction(body);
-      }
-
-      case PR_HUB_WS_METHODS.changeReviewers: {
-        const body = stripRequestTag(request.body);
-        return yield* prHub.changeReviewers(body);
-      }
-
-      case PR_HUB_WS_METHODS.updateBranch: {
-        const body = stripRequestTag(request.body);
-        return yield* prHub.updateBranch(body);
-      }
-
-      case PR_HUB_WS_METHODS.clearData:
-        yield* prHub.clearData(stripRequestTag(request.body));
-        return yield* prHub.getOverview({
-          accountGeneration:
-            "accountGeneration" in request.body ? request.body.accountGeneration : undefined,
-        });
-
-      case WS_METHODS.previewOpen: {
-        const body = stripRequestTag(request.body);
-        return yield* previewManager.open(body).pipe(
-          Effect.mapError(
-            (error) =>
-              new RouteRequestError({
-                message: error.message,
-              }),
-          ),
-        );
-      }
-
-      case WS_METHODS.previewNavigate: {
-        const body = stripRequestTag(request.body);
-        return yield* previewManager.navigate(body).pipe(
-          Effect.mapError(
-            (error) =>
-              new RouteRequestError({
-                message: error.message,
-              }),
-          ),
-        );
-      }
-
-      case WS_METHODS.previewReportStatus: {
-        const body = stripRequestTag(request.body);
-        return yield* previewManager.reportStatus(body).pipe(
-          Effect.mapError(
-            (error) =>
-              new RouteRequestError({
-                message: error.message,
-              }),
-          ),
-        );
-      }
-
-      case WS_METHODS.previewReportRecordingMetrics: {
-        const body = stripRequestTag(request.body);
-        yield* increment(previewRecordingFramesDroppedTotal, {}, body.droppedFrames);
-        return undefined;
-      }
-
-      case WS_METHODS.previewRefresh: {
-        const body = stripRequestTag(request.body);
-        return yield* previewManager.refresh(body).pipe(
-          Effect.mapError(
-            (error) =>
-              new RouteRequestError({
-                message: error.message,
-              }),
-          ),
-        );
-      }
-
-      case WS_METHODS.previewClose: {
-        const body = stripRequestTag(request.body);
-        return yield* previewManager.close(body).pipe(
-          Effect.tap(() => previewAutomationBroker.clearTargets(body.threadId, body.tabId)),
-          Effect.mapError(
-            (error) =>
-              new RouteRequestError({
-                message: error.message,
-              }),
-          ),
-        );
-      }
-
-      case WS_METHODS.previewList: {
-        const body = stripRequestTag(request.body);
-        return yield* previewManager.list(body);
-      }
-
-      case WS_METHODS.previewListLocalServers: {
-        const servers = yield* Effect.tryPromise({
-          try: () => scanLocalServers(ownedPreviewUrls.urls),
-          catch: (cause) =>
-            new RouteRequestError({
-              message: `Failed to discover local servers: ${String(cause)}`,
-            }),
-        });
-        const result = { servers, scannedAt: new Date().toISOString() };
-        yield* pushBus.publishClient(ws, WS_CHANNELS.previewLocalServersUpdated, result);
-        return result;
-      }
-
-      case WS_METHODS.previewAutomationReportOwner: {
-        const body = stripRequestTag(request.body);
-        const clientId = getServerPreviewAutomationClientId(ws, body.clientId);
-        if (!body.supportsAutomation) {
-          yield* previewAutomationBroker.clearOwner(clientId, body.connectionId);
-          return {
-            clientId: body.clientId,
-            connectionId: body.connectionId ?? "preview-disabled",
-            leaseExpiresAt: new Date().toISOString(),
-          };
-        }
-        if (body.tabId) {
-          const previewList = yield* previewManager.list({ threadId: body.threadId });
-          const ownsTab = previewList.sessions.some((session) => session.tabId === body.tabId);
-          if (!ownsTab) {
-            yield* previewAutomationBroker.clearOwner(clientId, body.connectionId);
-            return {
-              clientId: body.clientId,
-              connectionId: body.connectionId ?? "preview-invalid-tab",
-              leaseExpiresAt: new Date().toISOString(),
-            };
-          }
-        }
-        return yield* previewAutomationBroker.reportOwner(
-          {
-            ...body,
-            clientId,
-            supportsAutomation: true,
-            focusedAt: new Date().toISOString(),
-          },
-          {
-            clientId,
-            rendererClientId: body.clientId,
-            hostId: getPreviewAutomationHostId(ws),
-            send: (automationRequest) =>
-              pushBus.publishClient(ws, WS_CHANNELS.previewAutomationRequest, automationRequest),
-          },
-        );
-      }
-
-      case WS_METHODS.previewAutomationClearOwner: {
-        const body = stripRequestTag(request.body);
-        const clientIds = previewAutomationClientIdsByWs.get(ws);
-        const serverClientId = clientIds?.get(body.clientId);
-        if (serverClientId) {
-          yield* previewAutomationBroker.clearOwner(serverClientId, body.connectionId);
-          clientIds?.delete(body.clientId);
-        }
-        return undefined;
-      }
-
-      case HTML_RENDER_WS_METHODS.host: {
-        const body = stripRequestTag(request.body);
-        if (body.available)
-          htmlPreviewBroker.register(getPreviewAutomationHostId(ws), {
-            push: (request) => pushBus.publishClient(ws, WS_CHANNELS.htmlRenderRequest, request),
-          });
-        else htmlPreviewBroker.unregister(getPreviewAutomationHostId(ws));
-        return undefined;
-      }
-      case HTML_RENDER_WS_METHODS.respond: {
-        const body = stripRequestTag(request.body);
-        htmlPreviewBroker.respond(getPreviewAutomationHostId(ws), body);
-        return undefined;
-      }
-      case WS_METHODS.previewAutomationRespond: {
-        const body = stripRequestTag(request.body);
-        yield* previewAutomationBroker.respond(
-          body,
-          authorizedPreviewAutomationClientIds(ws),
-          previewAutomationHostIdByWs.get(ws),
-        );
-        return undefined;
-      }
-
-      case WS_METHODS.previewAutomationSetPaused: {
-        const body = stripRequestTag(request.body);
-        if (!body.paused && Option.isSome(computerAutomationBroker)) {
-          const broker = computerAutomationBroker.value;
-          yield* Effect.try({
-            try: () => broker.assertRemoteResumeAllowed(body.threadId),
-            catch: () =>
-              new RouteRequestError({
-                message: "Resume computer control on the computer running F5.",
-              }),
-          });
-        }
-        yield* previewAutomationBroker.setPaused(body.threadId, body.paused);
-        if (Option.isSome(computerAutomationBroker))
-          computerAutomationBroker.value.setPaused(body.threadId, body.paused);
-        return undefined;
-      }
-
-      case WS_METHODS.computerChromeRelease: {
-        if (Option.isNone(computerAutomationBroker))
-          return { released: false, outcome: "not-holder" as const };
-        const broker = computerAutomationBroker.value;
-        const body = stripRequestTag(request.body);
-        // The same path preemption uses: only an idle holder in this profile gives way.
-        const outcome = yield* Effect.promise(() =>
-          broker.releaseChromeHolderOutcome(body.threadId),
-        );
-        return { released: outcome === "released", outcome };
-      }
-
-      case WS_METHODS.computerAccessRevoke:
-      case WS_METHODS.computerAccessList:
-      case WS_METHODS.computerAccessListRemembered:
-      case WS_METHODS.computerAccessForgetRemembered: {
-        if (Option.isNone(computerAutomationBroker))
-          return request.body._tag === WS_METHODS.computerAccessList ||
-            request.body._tag === WS_METHODS.computerAccessListRemembered
-            ? []
-            : undefined;
-        const access = computerAutomationBroker.value.access;
-        const body = stripRequestTag(request.body);
-        if (
-          request.body._tag === WS_METHODS.computerAccessRevoke &&
-          "threadId" in body &&
-          typeof body.threadId === "string" &&
-          "appId" in body &&
-          typeof body.appId === "string"
-        ) {
-          access.revoke(body.threadId, body.appId);
-          return undefined;
-        }
-        if (
-          request.body._tag === WS_METHODS.computerAccessList &&
-          "threadId" in body &&
-          typeof body.threadId === "string"
-        )
-          return access.grants(body.threadId);
-        if (
-          request.body._tag === WS_METHODS.computerAccessListRemembered &&
-          "projectId" in body &&
-          typeof body.projectId === "string"
-        )
-          return access.listRemembered(body.projectId);
-        if (
-          "projectId" in body &&
-          typeof body.projectId === "string" &&
-          "appId" in body &&
-          typeof body.appId === "string"
-        )
-          yield* Effect.promise(() =>
-            access.forgetRemembered(body.projectId as string, body.appId as string),
-          );
-        return undefined;
-      }
-      case WS_METHODS.claudeChromeRestoreNativeHost:
-      case WS_METHODS.codexChromeRestoreNativeHost: {
-        const body = stripRequestTag(request.body);
-        const provider =
-          request.body._tag === WS_METHODS.claudeChromeRestoreNativeHost ? "claude" : "codex";
-        const service = yield* ProviderService;
-        const sessions = yield* service.listSessions();
-        // Storage-only: works without a live runtime, after restarts and SDK upgrades.
-        return yield* restoreChromeSessionSetup({
-          stateDir: serverConfig.stateDir,
-          provider,
-          transactionId: body.transactionId,
-          broker: Option.getOrUndefined(computerAutomationBroker),
-          stopSessions: async () => {
-            for (const session of sessions)
-              if (
-                isChromeRuntimeSession(session.threadId) &&
-                ((provider === "claude" && session.provider === "claudeAgent") ||
-                  (provider === "codex" && session.provider === "codex"))
-              )
-                await Effect.runPromise(service.stopSession({ threadId: session.threadId }));
-          },
-        }).pipe(
-          Effect.provideService(FileSystem.FileSystem, fileSystem),
-          Effect.provideService(Path.Path, path),
-          Effect.catchDefect((cause) =>
-            Effect.fail(
-              new RouteRequestError({
-                message: cause instanceof Error ? cause.message : "Chrome restoration failed.",
-              }),
-            ),
-          ),
-        );
-      }
-      case WS_METHODS.chromeNativeHostListTransactions: {
-        const body = stripRequestTag(request.body);
-        return yield* listChromeSessionSetups(serverConfig.stateDir, body.provider).pipe(
-          Effect.provideService(FileSystem.FileSystem, fileSystem),
-          Effect.provideService(Path.Path, path),
-          Effect.catchDefect(() =>
-            Effect.fail(
-              new RouteRequestError({ message: "Chrome transactions could not be read." }),
-            ),
-          ),
-        );
-      }
-      case WS_METHODS.chromeGetReadiness: {
-        const body = stripRequestTag(request.body);
-        const instanceId = ProviderInstanceId.make(body.providerInstanceId);
-        const instance = yield* providerInstanceRegistry.getInstance(instanceId);
-        const settings = yield* serverSettings.getSettings;
-        const checkedAt = new Date().toISOString();
-        const provider = instance?.driverKind === "codex" ? "codex" : "claude";
-        const enabled =
-          provider === "claude" ? settings.enableClaudeInChrome : settings.enableCodexChrome;
-        // Disabled instances and settings answer cheaply without touching disk; a closed
-        // certification gate is static, so its reason is reported even while off.
-        if (!instance?.enabled || !enabled || !instance.adapter.getChromeReadiness) {
-          const reason =
-            instance && !instance.adapter.getChromeReadiness
-              ? "This agent has no provider-native Chrome integration."
-              : integrationUnavailableDetail(
-                  provider === "claude" ? "claude-chrome" : "codex-chrome",
-                  process.platform,
-                  process.arch,
-                );
-          return {
-            providerInstanceId: body.providerInstanceId,
-            provider,
-            eligibility: "off" as const,
-            ...(reason ? { reason } : {}),
-            checkedAt,
-          };
-        }
-        const readiness = yield* instance.adapter.getChromeReadiness();
-        return { providerInstanceId: body.providerInstanceId, provider, checkedAt, ...readiness };
-      }
-
-      case WS_METHODS.serverReportClientDiagnostics:
-        yield* clientDiagnosticsReporter.report(stripRequestTag(request.body));
-        return undefined;
-      case WS_METHODS.serverProbe:
-        // Lets a client holding requests notice readiness even if a push is lost.
-        return { runtime: currentRuntimeReadiness() };
-
-      case WS_METHODS.serverGetHealth:
-        return readServerHealth();
-
-      case WS_METHODS.serverGetConfig:
-        const keybindingsConfig = yield* keybindingsManager.loadConfigState;
-        const providers = yield* providerAdvisoryProjection.getProviders;
-        const settings = yield* serverSettings.getSettings.pipe(
-          Effect.map(redactServerSettingsForClient),
-        );
-        return {
-          cwd,
-          keybindingsConfigPath,
-          keybindings: keybindingsConfig.keybindings,
-          customKeybindings: keybindingsConfig.customKeybindings,
-          issues: keybindingsConfig.issues,
-          providers,
-          availableEditors,
-          settings,
-          diagnostics: publicOtlpConfiguration(
-            resolveOtlpConfiguration(settings.observability, process.env),
-          ),
-        };
-
-      case WS_METHODS.serverGetProjectSettings: {
-        const { projectId } = stripRequestTag(request.body);
-        const projected = yield* projectionProjects.getById({ projectId });
-        if (Option.isNone(projected) || projected.value.deletedAt !== null)
-          return yield* new RouteRequestError({ message: "Project not found." });
-        const project = { ...projected.value, id: projected.value.projectId };
-        const global = yield* serverSettings.getSettings.pipe(
-          Effect.map(redactServerSettingsForClient),
-        );
-        const ready = yield* Deferred.isDone(orchestrationRuntime);
-        const runtime = ready
-          ? yield* Deferred.await(orchestrationRuntime).pipe(Effect.option)
-          : Option.none();
-        return {
-          ...(yield* readProjectSettings(global, project)),
-          skillScanWarnings: Option.isSome(runtime)
-            ? yield* runtime.value.projectSkillSyncService.getWarnings(projectId)
-            : [],
-        };
-      }
-      case WS_METHODS.serverMigrateClientSetting:
-        return yield* serverSettings.migrateClientSetting(request.body);
-      case WS_METHODS.serverUpdateSettings: {
-        const body = stripRequestTag(request.body);
-        if (body.projectSettingsOverrides) {
-          const { orchestrationEngine } = yield* awaitOrchestrationRuntimeForRoute;
-          const model = yield* orchestrationEngine.getReadModel();
-          for (const [id, value] of Object.entries(body.projectSettingsOverrides)) {
-            if (value !== null && !model.projects.some((p) => p.id === id && !p.deletedAt)) {
-              return yield* new RouteRequestError({
-                message: "Cannot override settings for a missing project.",
-              });
-            }
-          }
-        }
-        const update = serverSettings.updateSettings(body);
-        // Computer policy changes go through the broker's admission barrier before they persist:
-        // admissions close, revisions bump, host scopes drain, then the change applies. On a
-        // persistence failure the barrier reloads policies and reopens under a fresh revision.
-        // Only patches that change effective computer policy pass the barrier, and a project
-        // override change interrupts only that project's threads.
-        const change = Option.isSome(computerAutomationBroker)
-          ? computerPolicyChange(yield* serverSettings.getSettings, body)
-          : null;
-        const guarded =
-          change && Option.isSome(computerAutomationBroker)
-            ? Effect.promise(() =>
-                computerAutomationBroker.value.policyTransition(
-                  () => Effect.runPromise(Effect.exit(update)),
-                  change.global
-                    ? undefined
-                    : (projectId) => projectId !== undefined && change.projects.has(projectId),
-                ),
-              ).pipe(Effect.flatMap((exit) => exit))
-            : update;
-        return yield* guarded.pipe(
-          Effect.map(redactServerSettingsForClient),
-          Effect.mapError(
-            (error) =>
-              new RouteRequestError({
-                message: error.message,
-              }),
-          ),
-        );
-      }
-
-      case WS_METHODS.serverRefreshProviders: {
-        const { instanceId } = stripRequestTag(request.body);
-        if (instanceId) yield* providerRegistry.refreshInstance(instanceId);
-        else yield* providerRegistry.refresh();
-        const providers = yield* providerAdvisoryProjection.getProviders;
-        return { providers };
-      }
-
-      case WS_METHODS.serverCheckProviderUpdates: {
-        const body = stripRequestTag(request.body);
-        yield* providerUpdateAdvisor.refreshAdvisories({ mode: "explicit", ...body });
-        return { providers: yield* providerAdvisoryProjection.getProviders };
-      }
-
-      case WS_METHODS.serverRunProviderUpdate: {
-        const { instanceId } = stripRequestTag(request.body);
-        const result = yield* providerUpdateAdvisor
-          .runUpdate(instanceId)
-          .pipe(Effect.mapError((error) => new RouteRequestError({ message: error.message })));
-        return { ...result, providers: yield* providerAdvisoryProjection.getProviders };
-      }
-
-      case WS_METHODS.serverSaveProviderFeedback: {
-        const body = stripRequestTag(request.body);
-        const instance = yield* providerInstanceRegistry.getInstance(body.instanceId);
-        if (!instance || instance.driverKind !== "codex" || !instance.saveFeedback)
-          return yield* new RouteRequestError({
-            message: "Feedback bundles are only available for a configured Codex provider.",
-          });
-        return yield* instance
-          .saveFeedback()
-          .pipe(
-            Effect.mapError(
-              (error) => new RouteRequestError({ message: error.detail ?? error.message }),
-            ),
-          );
-      }
-      case WS_METHODS.serverGetProviderInventory: {
-        const body = stripRequestTag(request.body);
-        const instance = yield* providerInstanceRegistry.getInstance(body.instanceId);
-        if (!instance) {
-          return yield* new RouteRequestError({ message: "Provider instance not found." });
-        }
-        let projectRoot: string | undefined;
-        if (body.projectId) {
-          const { orchestrationEngine } = yield* awaitOrchestrationRuntimeForRoute;
-          const model = yield* orchestrationEngine.getReadModel();
-          const project = model.projects.find(
-            (p) => p.id === body.projectId && p.deletedAt === null,
-          );
-          if (!project) return yield* new RouteRequestError({ message: "Project not found." });
-          projectRoot = project.workspaceRoot;
-        }
-        const entries = instance.inventory
-          ? yield* instance
-              .inventory({ projectRoot })
-              .pipe(
-                Effect.mapError(
-                  (error) => new RouteRequestError({ message: error.detail ?? error.message }),
-                ),
-              )
-          : {
-              hooks: [],
-              plugins: [],
-              connectors: [],
-              agents: [],
-              warnings: ["This provider does not report an inventory."],
-            };
-        return {
-          instanceId: instance.instanceId,
-          driver: instance.driverKind,
-          generatedAt: new Date().toISOString(),
-          ...(body.projectId ? { projectId: body.projectId } : {}),
-          ...entries,
-        };
-      }
-
-      case WS_METHODS.serverValidateHarnesses: {
-        const body = stripRequestTag(request.body);
-        const results = yield* harnessValidation
-          .validate(
-            body.providerOptions !== undefined
-              ? { providerOptions: body.providerOptions }
-              : undefined,
-          )
-          .pipe(
-            Effect.mapError((error) =>
-              error._tag === "ProviderValidationBusyError"
-                ? new RouteRequestError({
-                    message: error.message,
-                  })
-                : new RouteRequestError({
-                    message: "Harness validation failed.",
-                  }),
-            ),
-          );
-        return { results };
-      }
-
-      case WS_METHODS.serverUpsertKeybinding: {
-        const body = stripRequestTag(request.body);
-        const keybindingsConfig = yield* keybindingsManager.upsertKeybindingRule(body);
-        return keybindingsConfig;
-      }
-
-      case WS_METHODS.serverAddKeybinding: {
-        const body = stripRequestTag(request.body);
-        return yield* keybindingsManager.addKeybindingRule(body.rule).pipe(
-          Effect.mapError(
-            (error) =>
-              new RouteRequestError({
-                message: error.message,
-              }),
-          ),
-        );
-      }
-
-      case WS_METHODS.serverUpdateKeybinding: {
-        const body = stripRequestTag(request.body);
-        return yield* keybindingsManager.updateKeybindingRule(body).pipe(
-          Effect.mapError(
-            (error) =>
-              new RouteRequestError({
-                message: error.message,
-              }),
-          ),
-        );
-      }
-
-      case WS_METHODS.serverRemoveKeybinding: {
-        const body = stripRequestTag(request.body);
-        return yield* keybindingsManager.removeKeybindingRule(body).pipe(
-          Effect.mapError(
-            (error) =>
-              new RouteRequestError({
-                message: error.message,
-              }),
-          ),
-        );
-      }
-
-      case WS_METHODS.serverResetKeybindings: {
-        return yield* keybindingsManager.resetKeybindingRules.pipe(
-          Effect.mapError(
-            (error) =>
-              new RouteRequestError({
-                message: error.message,
-              }),
-          ),
-        );
-      }
-
-      case WS_METHODS.storageGetUsage: {
-        const { storageMaintenance } = yield* awaitOrchestrationRuntimeForRoute;
-        const body = stripRequestTag(request.body);
-        return yield* storageMaintenance.getUsage(body).pipe(
-          Effect.mapError(
-            (error) =>
-              new RouteRequestError({
-                message: error.message,
-              }),
-          ),
-        );
-      }
-
-      case WS_METHODS.storageGetStatus: {
-        const { storageMaintenance } = yield* awaitOrchestrationRuntimeForRoute;
-        return yield* storageMaintenance.getStatus;
-      }
-      case WS_METHODS.storageGetTargets: {
-        const { storageMaintenance } = yield* awaitOrchestrationRuntimeForRoute;
-        return yield* storageMaintenance
-          .getTargets(stripRequestTag(request.body))
-          .pipe(Effect.mapError((error) => new RouteRequestError({ message: error.message })));
-      }
-      case WS_METHODS.storageGetOperation: {
-        const { storageMaintenance } = yield* awaitOrchestrationRuntimeForRoute;
-        return yield* storageMaintenance
-          .getOperation(stripRequestTag(request.body))
-          .pipe(Effect.mapError((error) => new RouteRequestError({ message: error.message })));
-      }
-      case WS_METHODS.storageCleanup: {
-        const { storageMaintenance } = yield* awaitOrchestrationRuntimeForRoute;
-        const body = stripRequestTag(request.body);
-        const result = yield* storageMaintenance.acceptCleanup(body).pipe(
-          Effect.mapError(
-            (error) =>
-              new RouteRequestError({
-                message: error.message,
-              }),
-          ),
-        );
-        return result;
-      }
-
-      case WS_METHODS.storageGetDiskSpace: {
-        if (diskSpaceMonitor._tag === "None") {
-          return yield* new RouteRequestError({
-            message: "Free disk space monitoring is unavailable.",
-          });
-        }
-        const body = stripRequestTag(request.body);
-        return yield* diskSpaceMonitor.value.getStatus({ force: body.force ?? false });
-      }
-
-      case WS_METHODS.storageCancelCleanup: {
-        const { storageMaintenance } = yield* awaitOrchestrationRuntimeForRoute;
-        const body = stripRequestTag(request.body);
-        yield* storageMaintenance.cancel(body.operationId);
-        return undefined;
-      }
-
-      case WS_METHODS.storageScheduleCompaction: {
-        const { storageMaintenance } = yield* awaitOrchestrationRuntimeForRoute;
-        const body = stripRequestTag(request.body);
-        const result = yield* storageMaintenance
-          .scheduleCompaction(body.when)
-          .pipe(Effect.mapError((error) => new RouteRequestError({ message: error.message })));
-        if (diskSpaceMonitor._tag === "Some") yield* diskSpaceMonitor.value.noteStorageChanged;
-        return result;
-      }
-
-      case WS_METHODS.storageAutomationDryRun: {
-        const { storageCleanupWorker, defaultBranchAutoPull } =
-          yield* awaitOrchestrationRuntimeForRoute;
-        const cleanup = yield* storageCleanupWorker.dryRun;
-        const pulls = yield* defaultBranchAutoPull.dryRun;
-        return { ...cleanup, targets: [...cleanup.targets, ...pulls] };
-      }
-
-      case WS_METHODS.storageAutomationAudit: {
-        const body = stripRequestTag(request.body);
-        const entries = yield* listStorageAutomationAudit(body.limit ?? 100, body.source).pipe(
-          Effect.mapError(
-            (error) => new RouteRequestError({ message: `Cannot read audit: ${error.message}` }),
-          ),
-        );
-        const scheduledBackupStatus = yield* Effect.tryPromise({
-          try: () => readScheduledBackupStatus(path.join(serverConfig.stateDir, "backups")),
-          catch: (cause) =>
-            new RouteRequestError({ message: `Cannot read backup status: ${String(cause)}` }),
-        });
-        return { entries, scheduledBackupStatus };
-      }
-
-      case WS_METHODS.worktreesMoveThread: {
-        const { workspaceTransition } = yield* awaitOrchestrationRuntimeForRoute;
-        return yield* workspaceTransition
-          .moveThread(stripRequestTag(request.body))
-          .pipe(Effect.mapError((error) => new RouteRequestError({ message: error.message })));
-      }
-      case WS_METHODS.worktreesDiscardMovedChanges: {
-        const { workspaceTransition } = yield* awaitOrchestrationRuntimeForRoute;
-        return yield* workspaceTransition
-          .discardMovedChanges(stripRequestTag(request.body))
-          .pipe(Effect.mapError((error) => new RouteRequestError({ message: error.message })));
-      }
-      case WS_METHODS.worktreesSwitchWorkspace: {
-        const { workspaceTransition } = yield* awaitOrchestrationRuntimeForRoute;
-        return yield* workspaceTransition.switchWorkspace(stripRequestTag(request.body)).pipe(
-          Effect.mapError(
-            (error) =>
-              new RouteRequestError({
-                message: error.message,
-                ...(error instanceof WorkspaceRequiresNewWorktreeError ? { code: error.code } : {}),
-              }),
-          ),
-        );
-      }
-      case WS_METHODS.worktreesGetTransition: {
-        const { workspaceTransition } = yield* awaitOrchestrationRuntimeForRoute;
-        return yield* workspaceTransition
-          .getTransition(stripRequestTag(request.body))
-          .pipe(Effect.mapError((error) => new RouteRequestError({ message: error.message })));
-      }
-      case WS_METHODS.worktreesPreviewTransitionRecovery: {
-        const { workspaceTransition } = yield* awaitOrchestrationRuntimeForRoute;
-        return yield* workspaceTransition
-          .previewRecovery(stripRequestTag(request.body))
-          .pipe(Effect.mapError((error) => new RouteRequestError({ message: error.message })));
-      }
-      case WS_METHODS.worktreesResolveTransition: {
-        const { workspaceTransition } = yield* awaitOrchestrationRuntimeForRoute;
-        return yield* workspaceTransition
-          .resolve(stripRequestTag(request.body))
-          .pipe(Effect.mapError((error) => new RouteRequestError({ message: error.message })));
-      }
-      case WS_METHODS.worktreesList: {
-        const { worktreeManager } = yield* awaitOrchestrationRuntimeForRoute;
-        return yield* worktreeManager
-          .list(stripRequestTag(request.body))
-          .pipe(Effect.mapError((error) => new RouteRequestError({ message: error.message })));
-      }
-      case WS_METHODS.worktreesInspect: {
-        const { worktreeManager } = yield* awaitOrchestrationRuntimeForRoute;
-        return yield* worktreeManager
-          .inspect(request.body)
-          .pipe(Effect.mapError((error) => new RouteRequestError({ message: error.message })));
-      }
-      case WS_METHODS.worktreesRemove: {
-        const { worktreeManager } = yield* awaitOrchestrationRuntimeForRoute;
-        return yield* worktreeManager
-          .remove(request.body)
-          .pipe(Effect.mapError((error) => new RouteRequestError({ message: error.message })));
-      }
-      case WS_METHODS.worktreesThreadState: {
-        const { worktreeManager } = yield* awaitOrchestrationRuntimeForRoute;
-        return yield* worktreeManager
-          .threadState(request.body)
-          .pipe(Effect.mapError((error) => new RouteRequestError({ message: error.message })));
-      }
-      case WS_METHODS.worktreesSwitchAvailability: {
-        const { worktreeManager } = yield* awaitOrchestrationRuntimeForRoute;
-        return yield* worktreeManager
-          .switchAvailability(stripRequestTag(request.body))
-          .pipe(Effect.mapError((error) => new RouteRequestError({ message: error.message })));
-      }
-      case WS_METHODS.worktreesRecover: {
-        const { worktreeManager } = yield* awaitOrchestrationRuntimeForRoute;
-        return yield* worktreeManager
-          .recover(request.body)
-          .pipe(Effect.mapError((error) => new RouteRequestError({ message: error.message })));
-      }
-      case WS_METHODS.worktreeSetupSubscribe: {
-        const body = stripRequestTag(request.body);
-        const { worktreeSetup } = yield* awaitOrchestrationRuntimeForRoute;
-        const snapshot = yield* worktreeSetup.get(body.threadId);
-        return {
-          snapshot,
-          ...(snapshot
-            ? { generation: snapshot.generation, sequence: snapshot.sequence }
-            : yield* worktreeSetup.ordering(body.threadId)),
-        };
-      }
-
-      case WS_METHODS.worktreeSetupCancel:
-      case WS_METHODS.worktreeSetupRetry:
-      case WS_METHODS.worktreeSetupWorkLocally: {
-        const body = stripRequestTag(request.body);
-        const { worktreeSetup } = yield* awaitOrchestrationRuntimeForRoute;
-        const action =
-          request.body._tag === WS_METHODS.worktreeSetupCancel
-            ? worktreeSetup.cancel
-            : request.body._tag === WS_METHODS.worktreeSetupRetry
-              ? worktreeSetup.retry
-              : worktreeSetup.workLocally;
-        const snapshot = yield* action(body.threadId, body.expectedOperationId).pipe(
-          Effect.mapError(
-            (error) =>
-              new RouteRequestError({
-                message: error.message,
-                ...(error.code !== undefined ? { code: error.code } : {}),
-              }),
-          ),
-        );
-        yield* publishNextTurnQueueSnapshot(body.threadId).pipe(Effect.ignoreCause({ log: true }));
-        return {
-          snapshot,
-          ...(snapshot
-            ? { generation: snapshot.generation, sequence: snapshot.sequence }
-            : yield* worktreeSetup.ordering(body.threadId)),
-        };
-      }
-
-      case WS_METHODS.nextTurnQueueList: {
-        const body = stripRequestTag(request.body);
-        return yield* getNextTurnQueueSnapshot(body.threadId).pipe(
-          Effect.mapError(mapNextTurnQueueRouteError),
-        );
-      }
-
-      case WS_METHODS.nextTurnQueueSummary:
-        return yield* nextTurnQueueStore.summary.pipe(Effect.mapError(mapNextTurnQueueRouteError));
-
-      case WS_METHODS.nextTurnQueueSubmit:
-        return yield* submitTurnSubmission(stripRequestTag(request.body), {
-          submissionSource: "human",
-        });
-
-      case WS_METHODS.nextTurnQueueUpdate: {
-        const body = stripRequestTag(request.body);
-        const item = yield* nextTurnQueueStore
-          .updateCommand({
-            itemId: body.itemId,
-            expectedUpdatedAt: body.expectedUpdatedAt,
-            update: (command) => {
-              const { skillCall: currentSkillCall, ...messageWithoutSkillCall } = command.message;
-              return {
-                ...command,
-                ...(body.provider !== undefined ? { provider: body.provider } : {}),
-                ...(body.model !== undefined ? { model: body.model } : {}),
-                ...(body.modelSelection !== undefined
-                  ? { modelSelection: body.modelSelection }
-                  : {}),
-                ...(body.modelOptions !== undefined ? { modelOptions: body.modelOptions } : {}),
-                ...(body.runtimeMode !== undefined ? { runtimeMode: body.runtimeMode } : {}),
-                ...(body.interactionMode !== undefined
-                  ? { interactionMode: body.interactionMode }
-                  : {}),
-                message: {
-                  ...messageWithoutSkillCall,
-                  ...(body.text !== undefined ? { text: body.text } : {}),
-                  ...(body.skillCall === undefined
-                    ? currentSkillCall === undefined
-                      ? {}
-                      : { skillCall: currentSkillCall }
-                    : body.skillCall === null
-                      ? {}
-                      : { skillCall: body.skillCall }),
-                },
-              };
-            },
-          })
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        yield* (yield* awaitOrchestrationRuntimeForRoute).nextTurnQueueDispatcher.notify(
-          item.threadId,
-        );
-        return yield* getNextTurnQueueSnapshot(item.threadId).pipe(
-          Effect.mapError(mapNextTurnQueueRouteError),
-        );
-      }
-
-      case WS_METHODS.nextTurnQueueCancel: {
-        const body = stripRequestTag(request.body);
-        const removed = yield* nextTurnQueueStore
-          .softDelete(body)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        const { nextTurnQueueDispatcher } = yield* awaitOrchestrationRuntimeForRoute;
-        yield* nextTurnQueueDispatcher.notify(removed.threadId);
-        return {
-          snapshot: yield* nextTurnQueueDispatcher
-            .getSnapshot(removed.threadId)
-            .pipe(Effect.mapError(mapNextTurnQueueRouteError)),
-          removed: [removed],
-        };
-      }
-
-      case WS_METHODS.nextTurnQueueReorder: {
-        const body = stripRequestTag(request.body);
-        yield* nextTurnQueueStore
-          .replacePositions(body)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        const { nextTurnQueueDispatcher } = yield* awaitOrchestrationRuntimeForRoute;
-        yield* nextTurnQueueDispatcher.notify(body.threadId);
-        return yield* nextTurnQueueDispatcher
-          .getSnapshot(body.threadId)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-      }
-
-      case WS_METHODS.nextTurnQueueRetry: {
-        const body = stripRequestTag(request.body);
-        const item = yield* nextTurnQueueStore
-          .retry(body)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        const { nextTurnQueueDispatcher } = yield* awaitOrchestrationRuntimeForRoute;
-        yield* nextTurnQueueDispatcher.notify(item.threadId);
-        return yield* nextTurnQueueDispatcher
-          .getSnapshot(item.threadId)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-      }
-
-      case WS_METHODS.nextTurnQueueSteer: {
-        const body = stripRequestTag(request.body);
-        const item = yield* nextTurnQueueStore
-          .getItem(body.itemId)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        if (!item)
-          return yield* new RouteRequestError({ message: "That queued turn no longer exists." });
-        const runtime = yield* awaitOrchestrationRuntimeForRoute;
-        const thread = (yield* runtime.orchestrationEngine.getReadModel()).threads.find(
-          (entry) => entry.id === item.threadId,
-        );
-        if (
-          !thread?.session?.activeTurnId ||
-          thread.runtimeMode !== item.command.runtimeMode ||
-          thread.interactionMode !== item.command.interactionMode
-        )
-          return yield* new RouteRequestError({
-            message:
-              "Steering requires an active turn with the same Build/Plan and permission modes.",
-          });
-        // Re-check the routed session generation and executable support; a
-        // restart later changes the active turn id, which dispatch rejects.
-        yield* providerService
-          .assertSessionAction({
-            threadId: item.threadId,
-            action: "steer",
-            ...(body.expectedSessionGeneration !== undefined
-              ? { expectedGeneration: body.expectedSessionGeneration }
-              : {}),
-          })
-          .pipe(
-            Effect.mapError(
-              (error) =>
-                new RouteRequestError({
-                  message:
-                    error._tag === "ProviderSessionActionUnavailableError"
-                      ? error.reason.message
-                      : error.message,
-                }),
-            ),
-          );
-        yield* nextTurnQueueStore
-          .setSteer(item.itemId, body.expectedRevision, thread.session.activeTurnId)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        yield* runtime.nextTurnQueueDispatcher.notify(item.threadId);
-        return yield* runtime.nextTurnQueueDispatcher
-          .getSnapshot(item.threadId)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-      }
-      case WS_METHODS.nextTurnQueuePromote: {
-        const body = stripRequestTag(request.body);
-        const { nextTurnQueueDispatcher } = yield* awaitOrchestrationRuntimeForRoute;
-        return yield* nextTurnQueueDispatcher
-          .promote(body)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-      }
-
-      case WS_METHODS.nextTurnQueueScheduleUsageLimitResume: {
-        const body = stripRequestTag(request.body);
-        const { nextTurnQueueDispatcher } = yield* awaitOrchestrationRuntimeForRoute;
-        return yield* nextTurnQueueDispatcher
-          .scheduleUsageLimitResume({ ...body, source: "manual" })
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-      }
-      case WS_METHODS.nextTurnQueueCancelUsageLimitResume: {
-        const body = stripRequestTag(request.body);
-        const { nextTurnQueueDispatcher } = yield* awaitOrchestrationRuntimeForRoute;
-        return yield* nextTurnQueueDispatcher
-          .cancelUsageLimitResume(body)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-      }
-      case WS_METHODS.nextTurnQueueRefreshUsageLimitResume: {
-        const body = stripRequestTag(request.body);
-        const { nextTurnQueueDispatcher } = yield* awaitOrchestrationRuntimeForRoute;
-        return yield* nextTurnQueueDispatcher
-          .refreshUsageLimitResume(body)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-      }
-      case WS_METHODS.nextTurnQueueSetPaused: {
-        const body = stripRequestTag(request.body);
-        yield* nextTurnQueueStore
-          .setPaused({
-            threadId: body.threadId,
-            paused: body.paused,
-            reasonCode: body.paused ? "manual_pause" : null,
-            expectedRevision: body.expectedRevision,
-          })
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        const { nextTurnQueueDispatcher } = yield* awaitOrchestrationRuntimeForRoute;
-        yield* nextTurnQueueDispatcher.notify(body.threadId);
-        return yield* nextTurnQueueDispatcher
-          .getSnapshot(body.threadId)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-      }
-
-      case WS_METHODS.nextTurnQueueDuplicate: {
-        const body = stripRequestTag(request.body);
-        const item = yield* nextTurnQueueStore
-          .duplicate(body)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        const { nextTurnQueueDispatcher } = yield* awaitOrchestrationRuntimeForRoute;
-        yield* nextTurnQueueDispatcher.notify(item.threadId);
-        return yield* nextTurnQueueDispatcher
-          .getSnapshot(item.threadId)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-      }
-
-      case WS_METHODS.nextTurnQueueRefreshGate: {
-        const body = stripRequestTag(request.body);
-        const { nextTurnQueueDispatcher } = yield* awaitOrchestrationRuntimeForRoute;
-        return yield* nextTurnQueueDispatcher
-          .refreshGate(body.threadId)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-      }
-
-      case WS_METHODS.nextTurnQueueClear: {
-        const body = stripRequestTag(request.body);
-        const removed = yield* nextTurnQueueStore
-          .clear(body)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        const { nextTurnQueueDispatcher } = yield* awaitOrchestrationRuntimeForRoute;
-        yield* nextTurnQueueDispatcher.notify(body.threadId);
-        return {
-          snapshot: yield* nextTurnQueueDispatcher
-            .getSnapshot(body.threadId)
-            .pipe(Effect.mapError(mapNextTurnQueueRouteError)),
-          removed: [...removed],
-        };
-      }
-
-      case WS_METHODS.nextTurnQueueRestore: {
-        const body = stripRequestTag(request.body);
-        const restored = yield* nextTurnQueueStore
-          .restore(body)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        const { nextTurnQueueDispatcher } = yield* awaitOrchestrationRuntimeForRoute;
-        yield* nextTurnQueueDispatcher.notify(body.threadId);
-        return {
-          snapshot: yield* nextTurnQueueDispatcher
-            .getSnapshot(body.threadId)
-            .pipe(Effect.mapError(mapNextTurnQueueRouteError)),
-          removed: [...restored],
-        };
-      }
 
       case WS_METHODS.serverGetClaudeTranscriptRepair:
       case WS_METHODS.serverRepairClaudeTranscript:
@@ -7158,122 +6377,6 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
         return yield* operation;
       }
 
-      case WS_METHODS.nextTurnQueueRecheckDelivery: {
-        const body = stripRequestTag(request.body);
-        const { providerTurnDeliveryWorker, nextTurnQueueDispatcher } =
-          yield* awaitOrchestrationRuntimeForRoute;
-        // Recheck the delivery that paused the queue, not the thread's latest
-        // delivery: a newer accepted send can supersede the paused one.
-        const blocking = yield* nextTurnQueueDispatcher
-          .getBlockingDelivery(body.threadId)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        const rechecked = blocking
-          ? yield* providerTurnDeliveryWorker
-              .recheckWithReason(body.threadId, blocking.deliveryId)
-              .pipe(Effect.mapError(toDeliveryRecoveryError))
-          : null;
-        const delivery = rechecked?.delivery ?? null;
-        if (delivery?.state === "accepted") {
-          yield* nextTurnQueueDispatcher
-            .handleDeliveryOutcome({
-              deliveryId: delivery.deliveryId,
-              commandId: delivery.commandId,
-              threadId: delivery.threadId,
-              state: "accepted",
-              detail: null,
-            })
-            .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-          yield* providerTurnDeliveryWorker
-            .acknowledgeOutcome(delivery.deliveryId)
-            .pipe(Effect.mapError(toDeliveryRecoveryError));
-        }
-        yield* nextTurnQueueDispatcher
-          .reconcileDeliveryPause(body.threadId)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        // Otherwise Recheck looks like it did nothing while history is unreadable.
-        if (delivery?.state === "ambiguous" && rechecked?.historyError)
-          return yield* new RouteRequestError({
-            code: "NextTurnQueueDeliveryRecoveryError",
-            message: `Couldn't read provider history: ${rechecked.historyError}`,
-          });
-        return yield* nextTurnQueueDispatcher
-          .getSnapshot(body.threadId)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-      }
-
-      case WS_METHODS.nextTurnQueueRetryDelivery: {
-        const body = stripRequestTag(request.body);
-        const { providerTurnDeliveryWorker, nextTurnQueueDispatcher } =
-          yield* awaitOrchestrationRuntimeForRoute;
-        const blocking = yield* nextTurnQueueDispatcher
-          .getBlockingDelivery(body.threadId)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        if (blocking) {
-          const delivery = yield* providerTurnDeliveryWorker
-            .retry({ ...body, deliveryId: blocking.deliveryId })
-            .pipe(Effect.mapError(toDeliveryRecoveryError));
-          yield* nextTurnQueueStore
-            .retryDelivery({ commandId: delivery.commandId })
-            .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-          yield* nextTurnQueueStore
-            .setPaused({ threadId: body.threadId, paused: false })
-            .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-          yield* nextTurnQueueDispatcher.notify(body.threadId);
-        } else {
-          // Nothing left to retry; release a pause left by a superseded delivery.
-          yield* nextTurnQueueDispatcher
-            .reconcileDeliveryPause(body.threadId)
-            .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        }
-        return yield* nextTurnQueueDispatcher
-          .getSnapshot(body.threadId)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-      }
-
-      case WS_METHODS.nextTurnQueueDiscardDelivery: {
-        const body = stripRequestTag(request.body);
-        const { providerTurnDeliveryWorker, nextTurnQueueDispatcher } =
-          yield* awaitOrchestrationRuntimeForRoute;
-        const blocking = yield* nextTurnQueueDispatcher
-          .getBlockingDelivery(body.threadId)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        if (blocking) {
-          const delivery = yield* providerTurnDeliveryWorker
-            .discard(body.threadId, blocking.deliveryId)
-            .pipe(Effect.mapError(toDeliveryRecoveryError));
-          yield* nextTurnQueueStore
-            .discardDelivery({ commandId: delivery.commandId })
-            .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-          // Discard keeps the queue paused. With no other failed delivery left it
-          // becomes a manual pause the user can resume; otherwise the pause
-          // describes the delivery that still needs recovery.
-          const remaining = yield* nextTurnQueueDispatcher
-            .getBlockingDelivery(body.threadId)
-            .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-          yield* nextTurnQueueStore
-            .setPaused(
-              remaining
-                ? {
-                    threadId: body.threadId,
-                    paused: true,
-                    reasonCode:
-                      remaining.state === "ambiguous" ? "delivery_ambiguous" : "delivery_rejected",
-                    detail: remaining.errorDetail ?? "The provider did not confirm this turn.",
-                  }
-                : { threadId: body.threadId, paused: true, reasonCode: "manual_pause" },
-            )
-            .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        } else {
-          yield* nextTurnQueueDispatcher
-            .reconcileDeliveryPause(body.threadId)
-            .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-        }
-        yield* nextTurnQueueDispatcher.notify(body.threadId);
-        return yield* nextTurnQueueDispatcher
-          .getSnapshot(body.threadId)
-          .pipe(Effect.mapError(mapNextTurnQueueRouteError));
-      }
-
       case WS_METHODS.globalSearchQuery: {
         const body = stripRequestTag(request.body);
         return yield* globalSearch.query(body).pipe(
@@ -7286,387 +6389,6 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
         );
       }
 
-      case WS_METHODS.workflowPlatformListTemplates:
-        return { templates: BUILTIN_WORKFLOW_TEMPLATES };
-
-      case WS_METHODS.workflowPlatformCreateRun: {
-        const { workflowService, codeReviewWorkflowService, investigationWorkflowService } =
-          yield* awaitOrchestrationRuntimeForRoute;
-        const body = stripRequestTag(request.body) as WorkflowPlatformCreateRunInput;
-        return yield* createWorkflowPlatformRun(body, {
-          planning: workflowService,
-          codeReview: codeReviewWorkflowService,
-          investigation: investigationWorkflowService,
-        }).pipe(
-          Effect.mapError(
-            (cause) =>
-              new RouteRequestError({ message: `Failed to create workflow run: ${String(cause)}` }),
-          ),
-        );
-      }
-
-      case WS_METHODS.workflowPlatformInspectRun: {
-        const body = stripRequestTag(request.body);
-        const { orchestrationEngine } = yield* awaitOrchestrationRuntimeForRoute;
-        const snapshot = yield* orchestrationEngine.getReadModel();
-        return yield* Effect.try({
-          try: () => ({
-            inspection: inspectWorkflowPlatformRun(body, snapshot),
-            ...(body.includeWorkflow
-              ? {
-                  workflowDetails:
-                    body.runKind === "planning"
-                      ? {
-                          runKind: "planning" as const,
-                          workflow: snapshot.planningWorkflows.find(
-                            (workflow) => workflow.id === body.workflowId,
-                          )!,
-                        }
-                      : body.runKind === "codeReview"
-                        ? {
-                            runKind: "codeReview" as const,
-                            workflow: snapshot.codeReviewWorkflows.find(
-                              (workflow) => workflow.id === body.workflowId,
-                            )!,
-                          }
-                        : {
-                            runKind: "investigation" as const,
-                            workflow: snapshot.investigationWorkflows.find(
-                              (workflow) => workflow.id === body.workflowId,
-                            )!,
-                          },
-                }
-              : {}),
-          }),
-          catch: (cause) =>
-            new RouteRequestError({ message: `Failed to inspect workflow run: ${String(cause)}` }),
-        });
-      }
-
-      case WS_METHODS.mcpGetProjectConfig: {
-        const body = stripRequestTag(request.body);
-        return yield* projectMcpConfigService.readProjectConfig(body.projectId).pipe(
-          Effect.mapError(
-            (error) =>
-              new RouteRequestError({
-                message: error.message,
-              }),
-          ),
-        );
-      }
-
-      case WS_METHODS.mcpGetCommonConfig:
-        return yield* projectMcpConfigService.readCommonConfig().pipe(
-          Effect.mapError(
-            (error) =>
-              new RouteRequestError({
-                message: error.message,
-              }),
-          ),
-        );
-
-      case WS_METHODS.mcpReplaceProjectConfig: {
-        const body = stripRequestTag(request.body);
-        const result = yield* projectMcpConfigService.replaceProjectConfig(body).pipe(
-          Effect.mapError(
-            (error) =>
-              new RouteRequestError({
-                message: error.message,
-              }),
-          ),
-        );
-        yield* codexMcpEventBus.publishStatusUpdated({
-          scope: "project",
-          projectId: body.projectId,
-          reason: "updated",
-          ...(result.version ? { configVersion: result.version } : {}),
-        });
-        return result;
-      }
-
-      case WS_METHODS.mcpReplaceCommonConfig: {
-        const body = stripRequestTag(request.body);
-        const result = yield* projectMcpConfigService.replaceCommonConfig(body).pipe(
-          Effect.mapError(
-            (error) =>
-              new RouteRequestError({
-                message: error.message,
-              }),
-          ),
-        );
-        yield* codexMcpEventBus.publishStatusUpdated({
-          scope: "common",
-          reason: "updated",
-          ...(result.version ? { configVersion: result.version } : {}),
-        });
-        return result;
-      }
-
-      case WS_METHODS.mcpGetEffectiveConfig: {
-        const body = stripRequestTag(request.body);
-        return yield* projectMcpConfigService.readEffectiveConfig(body.projectId).pipe(
-          Effect.mapError(
-            (error) =>
-              new RouteRequestError({
-                message: error.message,
-              }),
-          ),
-        );
-      }
-
-      case WS_METHODS.mcpGetProviderStatus: {
-        const requestBody = stripRequestTag(request.body);
-        const body = yield* profileCall(() => resolveMcpAccount(requestBody));
-        return yield* mcpRuntimeService.getProviderStatus(body).pipe(
-          Effect.mapError(
-            (error) =>
-              new RouteRequestError({
-                message: error.message,
-              }),
-          ),
-        );
-      }
-
-      case WS_METHODS.mcpGetServerStatuses: {
-        const requestBody = stripRequestTag(request.body);
-        const body = yield* profileCall(() => resolveMcpAccount(requestBody));
-        return yield* mcpRuntimeService.getServerStatuses(body).pipe(
-          Effect.mapError(
-            (error) =>
-              new RouteRequestError({
-                message: error.message,
-              }),
-          ),
-        );
-      }
-
-      case WS_METHODS.mcpListImportCandidates: {
-        const requestBody = stripRequestTag(request.body);
-        const body = yield* profileCall(() => resolveMcpAccount(requestBody));
-        const execution = yield* resolveMcpFeatureExecution(body).pipe(
-          Effect.mapError((error) => new RouteRequestError({ message: error.message })),
-        );
-        return yield* profileCall(() =>
-          detectMcpImports({
-            environment: execution.environment,
-            ...(body.projectId ? { cwd: execution.cwd } : {}),
-          }),
-        );
-      }
-
-      case WS_METHODS.mcpProbeServer: {
-        const requestBody = stripRequestTag(request.body);
-        if (!Schema.is(McpServerWriteDefinition)(requestBody.server))
-          return yield* new RouteRequestError({
-            message: "Invalid MCP draft. Check the command, HTTP URL, and options.",
-          });
-        const body = yield* profileCall(() => resolveMcpAccount(requestBody));
-        const execution = yield* resolveMcpFeatureExecution(body).pipe(
-          Effect.mapError((error) => new RouteRequestError({ message: error.message })),
-        );
-        const resolved = yield* resolveMcpSecrets(
-          { [body.serverName]: body.server },
-          profileSecrets,
-        );
-        const server = resolved.servers[body.serverName];
-        if (!server)
-          return {
-            ok: false,
-            durationMs: 0,
-            tools: [],
-            toolsTruncated: false,
-            resourceCount: 0,
-            promptCount: 0,
-            authRequired: false,
-            error: resolved.issues[0]?.message ?? "Stored secret is unavailable.",
-          };
-        return yield* probeMcpServer({ ...body, server }, execution);
-      }
-
-      case WS_METHODS.mcpStoreSecret: {
-        const { value } = stripRequestTag(request.body);
-        return yield* storeMcpSecret(value).pipe(
-          Effect.mapError((error) => new RouteRequestError({ message: error.message })),
-        );
-      }
-
-      case WS_METHODS.mcpInspectServer: {
-        const requestBody = stripRequestTag(request.body);
-        const body = yield* profileCall(() => resolveMcpAccount(requestBody));
-        return yield* mcpRuntimeService
-          .inspectServer(body)
-          .pipe(Effect.mapError((error) => new RouteRequestError({ message: error.message })));
-      }
-
-      case WS_METHODS.mcpReconnectServer: {
-        const requestBody = stripRequestTag(request.body);
-        const body = yield* profileCall(() => resolveMcpAccount(requestBody));
-        const targetResult =
-          body.provider === "codex" && providerService.getMcpReconnectTargets
-            ? yield* providerService
-                .getMcpReconnectTargets(body)
-                .pipe(Effect.mapError((error) => new RouteRequestError({ message: error.message })))
-            : { threadIds: [], failures: [] };
-        const targets = targetResult.threadIds;
-        const result = yield* mcpRuntimeService
-          .reconnectServer(body)
-          .pipe(Effect.mapError((error) => new RouteRequestError({ message: error.message })));
-        if (body.provider === "claudeAgent") return result;
-        if (targets.length === 0)
-          return yield* mcpRuntimeService
-            .sanitizeReconnectResult(body, {
-              ...result,
-              failures: [...result.failures, ...targetResult.failures],
-            })
-            .pipe(Effect.mapError((error) => new RouteRequestError({ message: error.message })));
-        const { providerCommandReactor } = yield* awaitOrchestrationRuntimeForRoute;
-        const applied = yield* providerCommandReactor
-          .applyMcpConfigToLiveSessions({
-            scope: "project",
-            projectId: body.projectId,
-            instanceId: body.instanceId,
-            threadIds: targets,
-            retryUnchanged: true,
-          })
-          .pipe(Effect.mapError((error) => new RouteRequestError({ message: error.message })));
-        yield* codexMcpEventBus.publishStatusUpdated({
-          scope: "project",
-          projectId: body.projectId,
-          ...(body.instanceId ? { instanceId: body.instanceId } : {}),
-          reason: "reloaded",
-        });
-        const sessions = applied.sessions ?? [];
-        return yield* mcpRuntimeService
-          .sanitizeReconnectResult(body, {
-            ...result,
-            sessionsMatched: targets.length,
-            sessionsReconnected: sessions.filter((session) => session.disposition === "applied")
-              .length,
-            sessions,
-            failures: [
-              ...result.failures,
-              ...targetResult.failures,
-              ...sessions
-                .filter((session) => session.disposition !== "applied")
-                .map((session) => ({
-                  threadId: session.threadId,
-                  message:
-                    session.result.errors.map((error) => error.message).join("; ") ||
-                    session.disposition,
-                })),
-            ],
-          })
-          .pipe(Effect.mapError((error) => new RouteRequestError({ message: error.message })));
-      }
-
-      case WS_METHODS.mcpStartLogin: {
-        const requestBody = stripRequestTag(request.body);
-        const body = yield* profileCall(() => resolveMcpAccount(requestBody));
-        return yield* mcpRuntimeService.startLogin(body).pipe(
-          Effect.mapError(
-            (error) =>
-              new RouteRequestError({
-                message: error.message,
-              }),
-          ),
-        );
-      }
-
-      case WS_METHODS.mcpGetLoginStatus: {
-        const requestBody = stripRequestTag(request.body);
-        const body = yield* profileCall(() => resolveMcpAccount(requestBody));
-        return yield* mcpRuntimeService.getLoginStatus(body);
-      }
-
-      case WS_METHODS.mcpGetCodexStatus: {
-        const requestBody = stripRequestTag(request.body);
-        const body = yield* profileCall(() => resolveMcpAccount(requestBody));
-        const providerOptions = toCodexProviderStartOptions({
-          binaryPath: body.binaryPath,
-          homePath: body.homePath,
-        });
-        return yield* codexMcpSyncService.getStatus({
-          projectId: body.projectId,
-          ...(body.instanceId ? { instanceId: body.instanceId } : {}),
-          ...(providerOptions ? { providerOptions } : {}),
-        });
-      }
-
-      case WS_METHODS.mcpReloadProject: {
-        const requestBody = stripRequestTag(request.body);
-        const body = yield* profileCall(() => resolveMcpAccount(requestBody));
-        const providerOptions = toCodexProviderStartOptions({
-          binaryPath: body.binaryPath,
-          homePath: body.homePath,
-        });
-        yield* providerService.reloadMcpConfigForProject({
-          provider: "codex",
-          projectId: body.projectId,
-          ...(body.instanceId ? { instanceId: body.instanceId } : {}),
-          ...(providerOptions ? { providerOptions } : {}),
-        });
-        const status = yield* codexMcpSyncService.getStatus({
-          projectId: body.projectId,
-          ...(body.instanceId ? { instanceId: body.instanceId } : {}),
-          ...(providerOptions ? { providerOptions } : {}),
-        });
-        yield* codexMcpEventBus.publishStatusUpdated({
-          provider: "codex",
-          scope: "project",
-          projectId: body.projectId,
-          ...(body.instanceId ? { instanceId: body.instanceId } : {}),
-          reason: "reloaded",
-          ...(status.configVersion ? { configVersion: status.configVersion } : {}),
-        });
-        return status;
-      }
-
-      case WS_METHODS.mcpApplyToLiveSessions: {
-        const requestBody = stripRequestTag(request.body);
-        if (requestBody.binaryPath !== undefined || requestBody.homePath !== undefined)
-          return yield* new RouteRequestError({
-            message:
-              "Client-supplied provider executable and home paths are not accepted. Select a provider instance.",
-          });
-        const body = requestBody;
-        const { providerCommandReactor } = yield* awaitOrchestrationRuntimeForRoute;
-        const result = yield* providerCommandReactor.applyMcpConfigToLiveSessions(body).pipe(
-          Effect.mapError(
-            (error) =>
-              new RouteRequestError({
-                message: error.message,
-              }),
-          ),
-        );
-        yield* codexMcpEventBus.publishStatusUpdated({
-          scope: result.scope,
-          ...(body.instanceId ? { instanceId: body.instanceId } : {}),
-          ...(result.projectId ? { projectId: result.projectId } : {}),
-          reason: "applied",
-          ...(result.configVersion ? { configVersion: result.configVersion } : {}),
-        });
-        return result;
-      }
-
-      case WS_METHODS.mcpStartOAuthLogin: {
-        const requestBody = stripRequestTag(request.body);
-        const body = yield* profileCall(() => resolveMcpAccount(requestBody));
-        return yield* codexOAuthManager.startLogin(body).pipe(
-          Effect.mapError(
-            (error) =>
-              new RouteRequestError({
-                message: error.message,
-              }),
-          ),
-        );
-      }
-
-      case WS_METHODS.mcpGetOAuthStatus: {
-        const requestBody = stripRequestTag(request.body);
-        const body = yield* profileCall(() => resolveMcpAccount(requestBody));
-        return yield* codexOAuthManager.getStatus(body);
-      }
-
       default: {
         const _exhaustiveCheck: never = request.body;
         return yield* new RouteRequestError({
@@ -7677,7 +6399,9 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
   });
 
   const rpcAdmissions = new WeakMap<WebSocket, RpcAdmission>();
+  const webSocketSessionActive = new WeakMap<WebSocket, () => boolean>();
   const handleMessage = Effect.fnUntraced(function* (ws: WebSocket, raw: unknown) {
+    if (webSocketSessionActive.get(ws)?.() === false) return;
     if (shuttingDown) {
       ws.close(1012, "Server shutting down");
       return;
@@ -7844,10 +6568,25 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
       return;
     }
 
+    const access = serverAuth.trackAuthenticatedSession(request, () => socket.destroy());
+    if (!access.isActive()) return;
+    socket.once("close", access.release);
+    if (url.pathname.startsWith("/env/")) {
+      proxyEnvironmentUpgrade(remoteEnvironments, request, socket, head, url, access.isActive);
+      return;
+    }
+
     wss.handleUpgrade(request, socket, head, (ws) => {
+      if (!access.isActive()) return;
+      webSocketSessionActive.set(ws, access.isActive);
       if (
         url.searchParams.getAll(F5_PROTOCOL_QUERY).length !== 1 ||
-        !protocolMatches(url.searchParams.get(F5_PROTOCOL_QUERY))
+        url.searchParams.getAll(F5_PROTOCOL_MIN_SERVER_QUERY).length > 1 ||
+        !protocolAccepted(
+          url.searchParams.get(F5_PROTOCOL_QUERY),
+          url.searchParams.get(F5_PROTOCOL_MIN_SERVER_QUERY) ?? undefined,
+          { window: protocolWindow },
+        )
       ) {
         ws.on("error", () => {});
         ws.close(F5_UPGRADE_REQUIRED_CLOSE_CODE, JSON.stringify(UPGRADE_REQUIRED));
@@ -7858,6 +6597,7 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
   });
 
   wss.on("connection", (ws) => {
+    let disconnectRecorded = false;
     socketLiveness.add(ws);
     logger.info("websocket transport negotiated", {
       runtime: webSocketRuntimeName(),
@@ -7875,7 +6615,7 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
     let welcomeRuntime: ServerRuntimeReadiness | null = null;
     const welcomeData = {
       backendIncarnation: BACKEND_INCARNATION,
-      bootstrap: SERVER_BOOTSTRAP,
+      bootstrap,
       cwd,
       projectName,
       ...(welcomeBootstrapProjectId ? { bootstrapProjectId: welcomeBootstrapProjectId } : {}),
@@ -7895,14 +6635,7 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
           pushBus.publishClient(ws, WS_CHANNELS.serverWelcome, {
             ...welcomeData,
             runtime: (welcomeRuntime = currentRuntimeReadiness()),
-            profile: snapshot.profiles.find((profile) => profile.isActive) ?? {
-              ...fallbackDefaultProfile(defaultProfileStateDir),
-              ...activeProfile,
-              port,
-              stateDir: serverConfig.stateDir,
-              isActive: true,
-              providerAccounts: [],
-            },
+            profile: snapshot.profiles.find((profile) => profile.isActive) ?? welcomeFallback(),
             ...(snapshot.diagnostic ? { profileDiagnostic: snapshot.diagnostic } : {}),
             ...(getDatabaseDamage() ? { databaseDamage: getDatabaseDamage()! } : {}),
           }),
@@ -7914,7 +6647,18 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
         ),
         Effect.flatMap((delivered) =>
           delivered
-            ? Ref.update(clients, (clients) => clients.add(ws)).pipe(
+            ? Ref.modify(clients, (clients) =>
+                ws.readyState === ws.OPEN &&
+                !disconnectRecorded &&
+                webSocketSessionActive.get(ws)?.() !== false
+                  ? [true, clients.add(ws)]
+                  : [false, clients],
+              )
+            : Effect.succeed(false),
+        ),
+        Effect.flatMap((joined) =>
+          joined
+            ? Effect.void.pipe(
                 // Readiness that changed between the welcome and joining the
                 // broadcast set would otherwise be lost for this client.
                 Effect.andThen(
@@ -7981,7 +6725,6 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
       void runPromise(handleMessage(ws, raw).pipe(Effect.ignoreCause({ log: true })));
     });
 
-    let disconnectRecorded = false;
     const recordDisconnect = () => {
       if (disconnectRecorded) {
         return;
@@ -8034,7 +6777,9 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
     ws.on("error", recordDisconnect);
   });
 
-  return httpServer;
+  return mode === "web" && serverAuth.enabled
+    ? Object.assign(httpServer, { [ISSUE_WEB_LAUNCH_CODE]: serverAuth.issueLaunchCode })
+    : httpServer;
 });
 
 export const ServerLive = Layer.succeed(Server, {

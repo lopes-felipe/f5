@@ -36,7 +36,7 @@ it.effect("keeps backed-off watches in the subscription inventory", () =>
   run((store) =>
     Effect.gen(function* () {
       const row = yield* store.start({ threadId, key, accountId: "one", watch });
-      yield* store.failure(row, now, "2026-10-20T00:00:00.000Z", true);
+      yield* store.failure(row, now, "2026-10-20T00:00:00.000Z", "rate_limited");
       assert.lengthOf(yield* store.due(now), 0);
       assert.lengthOf(yield* store.all(), 1);
     }),
@@ -73,11 +73,11 @@ it.effect("persists retry deadlines without treating rate-limit pauses as failed
     Effect.gen(function* () {
       let row = yield* store.start({ threadId, key, accountId: "one", watch });
       const later = "2026-10-19T12:05:00.000Z";
-      yield* store.failure(row, now, later, true);
+      yield* store.failure(row, now, later, "rate_limited");
       assert.lengthOf(yield* store.due(now), 0);
       row = (yield* store.get(threadId, key))!;
       assert.equal(row.readFailures, 0);
-      yield* store.failure(row, now, later, false);
+      yield* store.failure(row, now, later, "permanent");
       assert.equal((yield* store.get(threadId, key))?.readFailures, 1);
       assert.lengthOf(yield* store.due(later), 1);
     }),

@@ -65,7 +65,7 @@ const fixture = () => {
         calls.enqueue++;
         return "queued";
       }),
-    snapshot: () => Effect.succeed({ paused: false, blockedKind: null, items: [own] }),
+    snapshot: () => Effect.succeed({ paused: false, items: [own] }),
     notify: () =>
       Effect.sync(() => {
         calls.notify++;
@@ -102,8 +102,7 @@ it.each(["paused", "failed", "closed", "expired", "stale", "busy", "edited", "re
       ...f.deps,
       ...(mode === "paused"
         ? {
-            snapshot: () =>
-              Effect.succeed({ paused: true, blockedKind: "paused" as const, items: [own] }),
+            snapshot: () => Effect.succeed({ paused: true, items: [own] }),
           }
         : {}),
       ...(mode === "failed"
@@ -111,21 +110,19 @@ it.each(["paused", "failed", "closed", "expired", "stale", "busy", "edited", "re
             snapshot: () =>
               Effect.succeed({
                 paused: false,
-                blockedKind: "error" as const,
                 items: [{ ...own, status: "failed" as const }],
               }),
           }
         : {}),
       ...(mode === "busy" ? { enqueue: () => Effect.succeed("rejected" as const) } : {}),
       ...(mode === "removed"
-        ? { snapshot: () => Effect.succeed({ paused: false, blockedKind: null, items: [] }) }
+        ? { snapshot: () => Effect.succeed({ paused: false, items: [] }) }
         : {}),
       ...(mode === "edited"
         ? {
             snapshot: () =>
               Effect.succeed({
                 paused: false,
-                blockedKind: null,
                 items: [{ ...own, command: { ...own.command, continuationRequestId: "edited" } }],
               }),
           }

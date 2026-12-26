@@ -5,7 +5,8 @@ import type { PrHubAdvisory, ThreadId, TrackedPullRequest } from "@t3tools/contr
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 import { OpenLinkThread } from "../../hooks/useOpenLink";
 import { prQuickActions, type PrQuickActionRequest } from "../../lib/prQuickActions";
-import { formatAbsoluteTimeLabel, formatRelativeTimeLabel } from "../../lib/relativeTime";
+import { formatAbsoluteTimeLabel } from "../../lib/relativeTime";
+import { RelativeTimeLabel } from "../RelativeTimeLabel";
 import { cn } from "../../lib/utils";
 import {
   useThreadPullRequestWatches,
@@ -20,6 +21,7 @@ import { PrPageActions } from "./PrPageActions";
 import { prPageActionAvailability, prRowPrimaryAction } from "./prQueueModel";
 import { usePrActions } from "./usePrActions";
 import { usePrMarkSeen } from "./usePrMarkSeen";
+import { PrChangeStat } from "./PrChangeStat";
 
 export interface PrPageContentProps {
   pr: TrackedPullRequest;
@@ -200,13 +202,12 @@ export function PrPageContent({
             </button>
           ) : null}
           <span className="tabular-nums">
-            <span className="text-success-foreground">+{pr.additions}</span>{" "}
-            <span className="text-destructive-foreground">−{pr.deletions}</span>
+            <PrChangeStat pr={pr} eager />
             {" · "}
             {pr.changedFiles} {pr.changedFiles === 1 ? "file" : "files"}
           </span>
           <span title={formatAbsoluteTimeLabel(pr.updatedAt)}>
-            Updated {formatRelativeTimeLabel(pr.updatedAt)}
+            Updated <RelativeTimeLabel iso={pr.updatedAt} />
           </span>
         </div>
       </header>

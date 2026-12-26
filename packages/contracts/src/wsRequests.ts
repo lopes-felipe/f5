@@ -1,10 +1,22 @@
 import * as Scheduled from "./scheduledTasks";
+import {
+  RemoteEnvironmentSettings,
+  RemoteEnvironmentTarget,
+  RemoteEnvironmentUninstall,
+  RemoteEnvironmentForwardInput,
+  RemoteEnvironmentTestInput,
+  RemoteEnvironmentUpdate,
+} from "./remoteEnvironments";
+import { AgentSessionImportInput } from "./agentSessions";
+import { ServerCodexConfigurationInput } from "./codexConfiguration";
 import { ThreadSearchInput } from "./threadSearch";
 import {
   MCP_APPS_WS_METHODS,
   McpAppCallToolInput,
   McpAppReadResourceInput,
   McpAppToolInfoInput,
+  McpAppEnsureSessionInput,
+  McpAppApproveToolCallInput,
   McpAppUpdateModelContextInput,
 } from "./mcpApps";
 import { THREAD_SETTLEMENT_WS_METHODS, SettleProjectIdleInput } from "./threadSettlement";
@@ -13,10 +25,20 @@ import {
   PullRequestWatchInput,
   PullRequestWatchListInput,
 } from "./pullRequestWatch";
-import { HTML_RENDER_WS_METHODS, HtmlPreviewHostInput, HtmlPreviewResponse } from "./threadTools";
+import {
+  HTML_RENDER_WS_METHODS,
+  HtmlPreviewHostInput,
+  HtmlPreviewResponse,
+  HtmlRenderUpdateModelContextInput,
+} from "./threadTools";
 import { ReportClientDiagnosticsInput } from "./server";
+import { CaptureCpuProfileInput, ResourceUsageInput } from "./resources";
 import { Schema, Struct, Tuple } from "effect";
-import { AttachmentCloneToUploadInput, AttachmentUploadsInput } from "./attachmentUpload";
+import {
+  AttachmentCloneToUploadInput,
+  AttachmentDiscardMaterializedInput,
+  AttachmentUploadsInput,
+} from "./attachmentUpload";
 import { ProjectId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas";
 import {
   NATIVE_OPERATION_WS_METHODS,
@@ -54,6 +76,7 @@ import {
   PrHubPeekInput,
   PrHubSetViewedFileInput,
   PrHubStackInput,
+  PrHubCompletionsInput,
   PrHubThreadLinksInput,
   PrHubThreadsForPrInput,
   PrHubViewedFilesInput,
@@ -65,6 +88,7 @@ import {
   GithubLoginHandleInput,
   ProfileCreateInput,
   ProfileDeleteInput,
+  ProfileReadSettingsTransferInput,
   ProfileUpdateInput,
   ProviderAccountHandleInput,
   ProviderAccountInput,
@@ -77,10 +101,8 @@ import {
   WorktreesGetTransitionInput,
   WorktreesInspectInput,
   WorktreesListInput,
-  WorktreesPreviewTransitionRecoveryInput,
   WorktreesRecoverInput,
   WorktreesRemoveInput,
-  WorktreesResolveTransitionInput,
   WorktreesSwitchAvailabilityInput,
   WorktreesSwitchWorkspaceInput,
   WorktreesThreadStateInput,
@@ -127,7 +149,11 @@ import {
   AgentsGetSnapshotInput,
   AgentsReadTranscriptInput,
 } from "./backgroundWork";
-import { ProjectGetCheckedInConfigInput } from "./checkedInProjectFile";
+import {
+  ProjectGetCheckedInConfigInput,
+  ProjectListRepositoriesInput,
+  ProjectSetRepositoryInput,
+} from "./checkedInProjectFile";
 import { OpenInEditorInput, RevealInFileManagerInput } from "./editor";
 import { ELICITATION_WS_METHODS, ElicitationSubmitInput } from "./elicitation";
 import { FilesystemBrowseInput } from "./filesystem";
@@ -149,9 +175,9 @@ import { GlobalSearchQueryInput } from "./globalSearch";
 import { KeybindingRule } from "./keybindings";
 import {
   McpApplyToLiveSessionsRequest,
-  McpGetCodexStatusRequest,
   McpGetCommonConfigRequest,
   McpGetEffectiveConfigRequest,
+  McpGetHubStatusRequest,
   McpGetLoginStatusRequest,
   McpGetProjectConfigRequest,
   McpGetProviderStatusRequest,
@@ -160,13 +186,28 @@ import {
   McpProbeServerRequest,
   McpStoreSecretRequest,
   McpInspectServerRequest,
-  McpOauthLoginStatusRequest,
+  McpReconnectHubServerRequest,
+  McpGetHubAuthStatusRequest,
+  McpStartHubSignInRequest,
+  McpCompleteHubSignInRequest,
+  McpSignOutHubServerRequest,
+  McpListToolPinsRequest,
+  McpAcceptToolChangesRequest,
+  McpListActivityRequest,
+  McpGetThreadServersRequest,
+  McpSetThreadServerEnabledRequest,
+  McpListComposerPromptsRequest,
+  McpGetComposerPromptRequest,
+  McpCompleteComposerPromptRequest,
+  McpListComposerResourcesRequest,
+  McpReadComposerResourceRequest,
+  McpSearchCatalogRequest,
+  McpGetRepositoryServersRequest,
+  McpSetRepositoryServerTrustRequest,
   McpReconnectServerRequest,
-  McpReloadProjectRequest,
   McpReplaceCommonConfigRequest,
   McpReplaceProjectConfigRequest,
   McpStartLoginRequest,
-  McpStartOauthLoginRequest,
 } from "./mcp";
 import {
   NextTurnQueueCancelInput,
@@ -178,11 +219,13 @@ import {
   NextTurnQueuePromoteInput,
   NextTurnQueueRecheckDeliveryInput,
   NextTurnQueueRefreshGateInput,
+  NextTurnQueueSetSendConditionInput,
   NextTurnQueueRefreshUsageLimitResumeInput,
   NextTurnQueueReorderInput,
   NextTurnQueueRestoreInput,
   NextTurnQueueRetryDeliveryInput,
   NextTurnQueueRetryInput,
+  NextTurnQueueResendAuthFailedTurnInput,
   NextTurnQueueScheduleUsageLimitResumeInput,
   NextTurnQueueSetPausedInput,
   NextTurnQueueSteerInput,
@@ -208,6 +251,7 @@ import {
   OrchestrationGetThreadPeeksInput,
   OrchestrationGetSnapshotInput,
   OrchestrationGetStartupSnapshotInput,
+  OrchestrationGetLatestSequenceInput,
   OrchestrationGetThreadCommandExecutionInput,
   OrchestrationGetThreadCommandExecutionsInput,
   OrchestrationGetThreadDetailsInput,
@@ -216,6 +260,7 @@ import {
   OrchestrationGetThreadHistoryPageInput,
   OrchestrationGetThreadTailDetailsInput,
   OrchestrationGetTurnDiffInput,
+  OrchestrationRetryCheckpointCaptureInput,
   OrchestrationRetryCodeReviewWorkflowInput,
   OrchestrationPostCodeReviewWorkflowInput,
   OrchestrationRetryInvestigationWorkflowInput,
@@ -296,11 +341,13 @@ import {
 import {
   ServerGetProviderInventoryInput,
   ServerSaveProviderFeedbackInput,
+  ServerTrustProviderHooksInput,
 } from "./providerInventory";
 import { ReviewPreviewDiffInput } from "./review";
 import {
   ServerAddKeybindingInput,
   ServerCheckProviderUpdatesInput,
+  ServerRefreshProvidersInput,
   ServerRemoveKeybindingInput,
   ServerResetKeybindingsInput,
   ServerRunProviderUpdateInput,
@@ -308,6 +355,13 @@ import {
   ServerValidateHarnessesInput,
 } from "./server";
 import { MigrateClientSettingInput, ServerSettingsPatch } from "./settings";
+import {
+  MobileAccessEnabled,
+  MobileApnsUpdate,
+  MobileDeviceId,
+  MobileDeviceName,
+  MobileInterfaceConfirmation,
+} from "./mobile/v1";
 import {
   StorageAutomationAuditInput,
   StorageAutomationDryRunInput,
@@ -387,6 +441,19 @@ const tagMcpAccountRequestBody = <
   );
 
 const WebSocketRequestBody = Schema.Union([
+  tagRequestBody(WS_METHODS.environmentsList, Schema.Struct({})),
+  tagRequestBody(WS_METHODS.environmentsAdd, RemoteEnvironmentSettings),
+  tagRequestBody(WS_METHODS.environmentsUpdate, RemoteEnvironmentUpdate),
+  tagRequestBody(WS_METHODS.environmentsRemove, RemoteEnvironmentTarget),
+  tagRequestBody(WS_METHODS.environmentsConnect, RemoteEnvironmentTarget),
+  tagRequestBody(WS_METHODS.environmentsDisconnect, RemoteEnvironmentTarget),
+  tagRequestBody(WS_METHODS.environmentsStopServer, RemoteEnvironmentTarget),
+  tagRequestBody(WS_METHODS.environmentsUpdateRuntime, RemoteEnvironmentTarget),
+  tagRequestBody(WS_METHODS.environmentsUninstall, RemoteEnvironmentUninstall),
+  tagRequestBody(WS_METHODS.environmentsTest, RemoteEnvironmentTestInput),
+  tagRequestBody(WS_METHODS.environmentsSuggestHosts, Schema.Struct({})),
+  tagRequestBody(WS_METHODS.environmentsForwardPort, RemoteEnvironmentForwardInput),
+  tagRequestBody(WS_METHODS.environmentsCloseForward, RemoteEnvironmentForwardInput),
   tagRequestBody(WS_METHODS.githubLoginStart, GithubLoginHandleInput),
   tagRequestBody(WS_METHODS.githubLoginStatus, GithubLoginHandleInput),
   tagRequestBody(WS_METHODS.githubLoginCancel, GithubLoginHandleInput),
@@ -399,6 +466,7 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.profilesCreate, ProfileCreateInput),
   tagRequestBody(WS_METHODS.profilesUpdate, ProfileUpdateInput),
   tagRequestBody(WS_METHODS.profilesDelete, ProfileDeleteInput),
+  tagRequestBody(WS_METHODS.profilesReadSettingsTransfer, ProfileReadSettingsTransferInput),
   tagRequestBody(WS_METHODS.providerAccountLoginStart, ProviderAccountLoginStartInput),
   tagRequestBody(WS_METHODS.providerAccountInput, ProviderAccountInput),
   tagRequestBody(WS_METHODS.providerAccountCancel, ProviderAccountHandleInput),
@@ -437,7 +505,7 @@ const WebSocketRequestBody = Schema.Union([
     ORCHESTRATION_WS_METHODS.dispatchCommand,
     Schema.Struct({ command: ClientOrchestrationCommand }),
   ),
-  tagRequestBody(ORCHESTRATION_WS_METHODS.getLatestSequence, Schema.Struct({})),
+  tagRequestBody(ORCHESTRATION_WS_METHODS.getLatestSequence, OrchestrationGetLatestSequenceInput),
   tagRequestBody(ORCHESTRATION_WS_METHODS.getSnapshot, OrchestrationGetSnapshotInput),
   tagRequestBody(ORCHESTRATION_WS_METHODS.getStartupSnapshot, OrchestrationGetStartupSnapshotInput),
   tagRequestBody(
@@ -453,6 +521,10 @@ const WebSocketRequestBody = Schema.Union([
   ),
   tagRequestBody(ORCHESTRATION_WS_METHODS.getThreadDetails, OrchestrationGetThreadDetailsInput),
   tagRequestBody(ORCHESTRATION_WS_METHODS.getTurnDiff, OrchestrationGetTurnDiffInput),
+  tagRequestBody(
+    ORCHESTRATION_WS_METHODS.retryCheckpointCapture,
+    OrchestrationRetryCheckpointCaptureInput,
+  ),
   tagRequestBody(ORCHESTRATION_WS_METHODS.getFullThreadDiff, OrchestrationGetFullThreadDiffInput),
   tagRequestBody(
     ORCHESTRATION_WS_METHODS.getThreadCommandExecutions,
@@ -530,12 +602,16 @@ const WebSocketRequestBody = Schema.Union([
 
   // Project Search
   tagRequestBody(WS_METHODS.projectsGetCheckedInConfig, ProjectGetCheckedInConfigInput),
+  tagRequestBody(WS_METHODS.projectsListRepositories, ProjectListRepositoriesInput),
+  tagRequestBody(WS_METHODS.projectsSetRepository, ProjectSetRepositoryInput),
   tagRequestBody(WS_METHODS.projectsListEntries, ProjectListEntriesInput),
   tagRequestBody(WS_METHODS.projectsClone, ProjectCloneInput),
   tagRequestBody(WS_METHODS.projectsCloneCancel, ProjectCloneCancelInput),
   tagRequestBody(WS_METHODS.projectsCloneList, Schema.Struct({})),
   tagRequestBody(WS_METHODS.projectsEnsureScratch, Schema.Struct({})),
   tagRequestBody(WS_METHODS.projectsCreateNew, ProjectCreateNewInput),
+  tagRequestBody(WS_METHODS.projectsScanAgentSessions, Schema.Struct({})),
+  tagRequestBody(WS_METHODS.projectsImportAgentSessions, AgentSessionImportInput),
   tagRequestBody(WS_METHODS.projectsFindByRepository, ProjectFindByRepositoryInput),
   tagRequestBody(WS_METHODS.projectsListDirectory, ProjectListDirectoryInput),
   tagRequestBody(WS_METHODS.projectsSearchEntries, ProjectSearchEntriesInput),
@@ -545,6 +621,8 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.attachmentsCloneToUpload, AttachmentCloneToUploadInput),
   tagRequestBody(WS_METHODS.attachmentsGetUploads, AttachmentUploadsInput),
   tagRequestBody(WS_METHODS.attachmentsReleaseUploads, AttachmentUploadsInput),
+  tagRequestBody(WS_METHODS.attachmentsMaterializeUploads, AttachmentUploadsInput),
+  tagRequestBody(WS_METHODS.attachmentsDiscardMaterialized, AttachmentDiscardMaterializedInput),
   tagRequestBody(WS_METHODS.projectsReadFile, ProjectReadFileInput),
   tagRequestBody(WS_METHODS.projectsSetWatchedPaths, ProjectSetWatchedPathsInput),
   tagRequestBody(WS_METHODS.projectsOpenHtmlPreview, ProjectOpenHtmlPreviewInput),
@@ -593,6 +671,7 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.previewListLocalServers, PreviewListLocalServersInput),
   tagRequestBody(HTML_RENDER_WS_METHODS.host, HtmlPreviewHostInput),
   tagRequestBody(HTML_RENDER_WS_METHODS.respond, HtmlPreviewResponse),
+  tagRequestBody(HTML_RENDER_WS_METHODS.updateModelContext, HtmlRenderUpdateModelContextInput),
   tagRequestBody(WS_METHODS.previewAutomationRespond, PreviewAutomationResponse),
   tagRequestBody(WS_METHODS.previewAutomationReportOwner, PreviewAutomationOwner),
   tagRequestBody(WS_METHODS.previewAutomationClearOwner, PreviewAutomationClearOwnerInput),
@@ -629,17 +708,32 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.serverProbe, Schema.Struct({})),
   tagRequestBody(WS_METHODS.serverReportClientDiagnostics, ReportClientDiagnosticsInput),
   tagRequestBody(WS_METHODS.serverGetConfig, Schema.Struct({})),
+  tagRequestBody(WS_METHODS.mobileAccessGetStatus, Schema.Struct({})),
+  tagRequestBody(WS_METHODS.mobileAccessSetEnabled, MobileAccessEnabled),
+  tagRequestBody(WS_METHODS.mobileAccessConfirmInterface, MobileInterfaceConfirmation),
+  tagRequestBody(WS_METHODS.mobileAccessCreatePairingCode, Schema.Struct({})),
+  tagRequestBody(WS_METHODS.mobileAccessListDevices, Schema.Struct({})),
+  tagRequestBody(WS_METHODS.mobileAccessRenameDevice, MobileDeviceName),
+  tagRequestBody(WS_METHODS.mobileAccessRevokeDevice, MobileDeviceId),
+  tagRequestBody(WS_METHODS.mobileAccessSetApnsConfig, MobileApnsUpdate),
+  tagRequestBody(WS_METHODS.mobileAccessSendTestNotification, MobileDeviceId),
   tagRequestBody(WS_METHODS.serverGetHealth, Schema.Struct({})),
+  tagRequestBody(WS_METHODS.serverGetResourceUsage, ResourceUsageInput),
+  tagRequestBody(WS_METHODS.serverCaptureCpuProfile, CaptureCpuProfileInput),
+  tagRequestBody(WS_METHODS.serverListProfileArtifacts, Schema.Struct({})),
+  tagRequestBody(WS_METHODS.serverGetDoctorReport, Schema.Struct({})),
   tagRequestBody(WS_METHODS.serverUpdateSettings, ServerSettingsPatch),
   tagRequestBody(WS_METHODS.serverGetProjectSettings, Schema.Struct({ projectId: ProjectId })),
   tagRequestBody(WS_METHODS.serverMigrateClientSetting, MigrateClientSettingInput.members[0]),
   tagRequestBody(WS_METHODS.serverMigrateClientSetting, MigrateClientSettingInput.members[1]),
-  tagRequestBody(WS_METHODS.serverRefreshProviders, ServerCheckProviderUpdatesInput),
+  tagRequestBody(WS_METHODS.serverRefreshProviders, ServerRefreshProvidersInput),
   tagRequestBody(WS_METHODS.serverCheckProviderUpdates, ServerCheckProviderUpdatesInput),
   tagRequestBody(WS_METHODS.serverRunProviderUpdate, ServerRunProviderUpdateInput),
   tagRequestBody(WS_METHODS.serverValidateHarnesses, ServerValidateHarnessesInput),
   tagRequestBody(WS_METHODS.serverGetProviderInventory, ServerGetProviderInventoryInput),
+  tagRequestBody(WS_METHODS.serverCodexConfiguration, ServerCodexConfigurationInput),
   tagRequestBody(WS_METHODS.serverSaveProviderFeedback, ServerSaveProviderFeedbackInput),
+  tagRequestBody(WS_METHODS.serverTrustProviderHooks, ServerTrustProviderHooksInput),
   tagRequestBody(WS_METHODS.serverUpsertKeybinding, KeybindingRule),
   tagRequestBody(WS_METHODS.serverAddKeybinding, ServerAddKeybindingInput),
   tagRequestBody(WS_METHODS.serverUpdateKeybinding, ServerUpdateKeybindingInput),
@@ -684,6 +778,8 @@ const WebSocketRequestBody = Schema.Union([
     Scheduled.ScheduledAckInput,
   ),
   tagRequestBody(WS_METHODS.nextTurnQueueList, NextTurnQueueListInput),
+  tagRequestBody(WS_METHODS.nextTurnQueueDiagnostics, NextTurnQueueListInput),
+  tagRequestBody(WS_METHODS.nextTurnQueueSetSendCondition, NextTurnQueueSetSendConditionInput),
   tagRequestBody(WS_METHODS.nextTurnQueueSubmit, NextTurnQueueSubmitInput),
   tagRequestBody(WS_METHODS.nextTurnQueueSummary, NextTurnQueueSummaryInput),
   tagRequestBody(WS_METHODS.nextTurnQueueUpdate, NextTurnQueueUpdateInput),
@@ -696,6 +792,10 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(
     WS_METHODS.nextTurnQueueScheduleUsageLimitResume,
     NextTurnQueueScheduleUsageLimitResumeInput,
+  ),
+  tagRequestBody(
+    WS_METHODS.nextTurnQueueResendAuthFailedTurn,
+    NextTurnQueueResendAuthFailedTurnInput,
   ),
   tagRequestBody(
     WS_METHODS.nextTurnQueueCancelUsageLimitResume,
@@ -728,16 +828,12 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.worktreesRecover, WorktreesRecoverInput),
   tagRequestBody(WS_METHODS.worktreesSwitchWorkspace, WorktreesSwitchWorkspaceInput),
   tagRequestBody(WS_METHODS.worktreesGetTransition, WorktreesGetTransitionInput),
-  tagRequestBody(
-    WS_METHODS.worktreesPreviewTransitionRecovery,
-    WorktreesPreviewTransitionRecoveryInput,
-  ),
-  tagRequestBody(WS_METHODS.worktreesResolveTransition, WorktreesResolveTransitionInput),
 
   tagRequestBody(WS_METHODS.worktreeSetupSubscribe, WorktreeSetupThreadInput),
   tagRequestBody(WS_METHODS.worktreeSetupCancel, WorktreeSetupActionInput),
   tagRequestBody(WS_METHODS.worktreeSetupRetry, WorktreeSetupActionInput),
   tagRequestBody(WS_METHODS.worktreeSetupWorkLocally, WorktreeSetupActionInput),
+  tagRequestBody(WS_METHODS.worktreeSetupRerunScript, WorktreeSetupActionInput),
   tagRequestBody(WS_METHODS.globalSearchQuery, GlobalSearchQueryInput),
   tagRequestBody(WS_METHODS.workflowPlatformListTemplates, Schema.Struct({})),
   WorkflowPlatformCreateRunInput.mapMembers(
@@ -758,11 +854,26 @@ const WebSocketRequestBody = Schema.Union([
   tagMcpAccountRequestBody(WS_METHODS.mcpReconnectServer, McpReconnectServerRequest),
   tagMcpAccountRequestBody(WS_METHODS.mcpStartLogin, McpStartLoginRequest),
   tagMcpAccountRequestBody(WS_METHODS.mcpGetLoginStatus, McpGetLoginStatusRequest),
-  tagMcpAccountRequestBody(WS_METHODS.mcpGetCodexStatus, McpGetCodexStatusRequest),
-  tagMcpAccountRequestBody(WS_METHODS.mcpReloadProject, McpReloadProjectRequest),
   tagMcpAccountRequestBody(WS_METHODS.mcpApplyToLiveSessions, McpApplyToLiveSessionsRequest),
-  tagMcpAccountRequestBody(WS_METHODS.mcpStartOAuthLogin, McpStartOauthLoginRequest),
-  tagMcpAccountRequestBody(WS_METHODS.mcpGetOAuthStatus, McpOauthLoginStatusRequest),
+  tagRequestBody(WS_METHODS.mcpGetHubStatus, McpGetHubStatusRequest),
+  tagRequestBody(WS_METHODS.mcpReconnectHubServer, McpReconnectHubServerRequest),
+  tagRequestBody(WS_METHODS.mcpGetHubAuthStatus, McpGetHubAuthStatusRequest),
+  tagRequestBody(WS_METHODS.mcpStartHubSignIn, McpStartHubSignInRequest),
+  tagRequestBody(WS_METHODS.mcpCompleteHubSignIn, McpCompleteHubSignInRequest),
+  tagRequestBody(WS_METHODS.mcpSignOutHubServer, McpSignOutHubServerRequest),
+  tagRequestBody(WS_METHODS.mcpListToolPins, McpListToolPinsRequest),
+  tagRequestBody(WS_METHODS.mcpAcceptToolChanges, McpAcceptToolChangesRequest),
+  tagRequestBody(WS_METHODS.mcpListActivity, McpListActivityRequest),
+  tagRequestBody(WS_METHODS.mcpGetThreadServers, McpGetThreadServersRequest),
+  tagRequestBody(WS_METHODS.mcpSetThreadServerEnabled, McpSetThreadServerEnabledRequest),
+  tagRequestBody(WS_METHODS.mcpListComposerPrompts, McpListComposerPromptsRequest),
+  tagRequestBody(WS_METHODS.mcpGetComposerPrompt, McpGetComposerPromptRequest),
+  tagRequestBody(WS_METHODS.mcpCompleteComposerPrompt, McpCompleteComposerPromptRequest),
+  tagRequestBody(WS_METHODS.mcpListComposerResources, McpListComposerResourcesRequest),
+  tagRequestBody(WS_METHODS.mcpReadComposerResource, McpReadComposerResourceRequest),
+  tagRequestBody(WS_METHODS.mcpSearchCatalog, McpSearchCatalogRequest),
+  tagRequestBody(WS_METHODS.mcpGetRepositoryServers, McpGetRepositoryServersRequest),
+  tagRequestBody(WS_METHODS.mcpSetRepositoryServerTrust, McpSetRepositoryServerTrustRequest),
 
   // PR Hub methods
   tagRequestBody(PR_HUB_WS_METHODS.listAccounts, Schema.Struct({})),
@@ -775,6 +886,8 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(MCP_APPS_WS_METHODS.callTool, McpAppCallToolInput),
   tagRequestBody(MCP_APPS_WS_METHODS.readResource, McpAppReadResourceInput),
   tagRequestBody(MCP_APPS_WS_METHODS.updateModelContext, McpAppUpdateModelContextInput),
+  tagRequestBody(MCP_APPS_WS_METHODS.ensureSession, McpAppEnsureSessionInput),
+  tagRequestBody(MCP_APPS_WS_METHODS.approveToolCall, McpAppApproveToolCallInput),
   tagRequestBody(THREAD_SETTLEMENT_WS_METHODS.settleProjectIdle, SettleProjectIdleInput),
   tagRequestBody(PR_WATCH_WS_METHODS.list, PullRequestWatchListInput),
   tagRequestBody(PR_WATCH_WS_METHODS.start, PullRequestWatchInput),
@@ -791,6 +904,7 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(PR_HUB_WS_METHODS.recoverOperation, ForgeOperationInput),
   tagRequestBody(PR_HUB_WS_METHODS.cancelOperation, ForgeOperationInput),
   tagRequestBody(PR_HUB_WS_METHODS.listReviewerCandidates, PrHubStackInput),
+  tagRequestBody(PR_HUB_WS_METHODS.completions, PrHubCompletionsInput),
   tagRequestBody(PR_HUB_WS_METHODS.getChecks, PrHubChecksInput),
   tagRequestBody(PR_HUB_WS_METHODS.getCheckLog, PrHubCheckLogInput),
 
@@ -825,6 +939,7 @@ const WebSocketRequestBody = Schema.Union([
   tagPrHubRequestBody(PR_HUB_WS_METHODS.getDetail, PrHubDetailInput),
   tagPrHubRequestBody(PR_HUB_WS_METHODS.getTimeline, PrHubTimelineInput),
   tagPrHubRequestBody(PR_HUB_WS_METHODS.getFiles, PrHubFilesInput),
+  tagPrHubRequestBody(PR_HUB_WS_METHODS.getChangeBreakdown, PrHubDetailInput),
   tagPrHubRequestBody(PR_HUB_WS_METHODS.getReviewDraft, PrHubDetailInput),
   tagPrHubRequestBody(PR_HUB_WS_METHODS.getReviewThreads, PrHubThreadsInput),
   tagPrHubRequestBody(PR_HUB_WS_METHODS.getReplyOperation, PrHubThreadsInput),

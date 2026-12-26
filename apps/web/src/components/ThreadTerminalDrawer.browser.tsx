@@ -1,6 +1,12 @@
 import "../index.css";
 
-import { ThreadId, type TerminalEvent, type TerminalSessionSnapshot } from "@t3tools/contracts";
+import {
+  TERMINAL_HISTORY_MAX_BYTES,
+  ThreadId,
+  type TerminalEvent,
+  type TerminalSessionSnapshot,
+} from "@t3tools/contracts";
+import { terminalSequenceStateAfter } from "@t3tools/shared/terminalReplay";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { page } from "vitest/browser";
@@ -187,14 +193,16 @@ describe("ThreadTerminalDrawer height", () => {
   });
 });
 
-describe("ThreadTerminalDrawer selection actions", () => {
+describe("ThreadTerminalDrawer output and selection", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     api.terminal.snapshot.mockResolvedValue(null);
     api.contextMenu.show.mockReset().mockResolvedValue(null);
   });
 
-  async function mountSelection() {
+  async function mountRunningTerminal(
+    history: Pick<TerminalSessionSnapshot, "history" | "historySequenceState">,
+  ) {
     const snapshot: TerminalSessionSnapshot = {
       threadId: "thread-drawer-test",
       terminalId: "default",
@@ -204,7 +212,7 @@ describe("ThreadTerminalDrawer selection actions", () => {
       cwd: "/tmp",
       status: "running",
       pid: 123,
-      history: "",
+      ...history,
       exitCode: null,
       exitSignal: null,
       updatedAt: "2026-11-06T00:00:00.000Z",
@@ -223,7 +231,13 @@ describe("ThreadTerminalDrawer selection actions", () => {
       };
     });
     const mounted = await mountDrawer(300);
-    await vi.waitFor(() => expect(api.terminal.snapshot).toHaveBeenCalled());
+    await vi.waitFor(() =>
+      expect(api.terminal.snapshot).toHaveBeenCalledWith(
+        expect.objectContaining({
+          maxHistoryBytes: TERMINAL_HISTORY_MAX_BYTES,
+        }),
+      ),
+    );
     const active = terminal()!;
     const parsed = () => new Promise<void>((resolve) => active.write("", resolve));
     await parsed();
@@ -236,13 +250,64 @@ describe("ThreadTerminalDrawer selection actions", () => {
         data,
         createdAt: snapshot.updatedAt,
       });
+    return { ...mounted, active, output, parsed };
+  }
+
+  async function mountSelection() {
+    const mounted = await mountRunningTerminal({ history: "" });
+    const { active, output, parsed } = mounted;
     output("\x1b[?1049h\x1b[H" + Array.from({ length: 10 }, (_, i) => "row " + i).join("\r\n"));
     await parsed();
     active.select(0, 6, 5);
     expect(active.getSelection()).toBe("row 6");
     const screen = active.element!.querySelector<HTMLElement>(".xterm-screen")!;
-    return { ...mounted, active, screen, output, parsed };
+    return { ...mounted, screen };
   }
+
+  it.each([
+    ["\x1bPz", ["omitted payload", "\u0085ready"]],
+    ["\x1bPz", ["ÅÍ日本\u2140", "\x1b", "\\ready"]],
+    ["\x1bPz", ["\ud83d", "\ude42\u0085ready"]],
+    ["\x1bPz", ["\u008dready"]],
+    ["\x1b_omitted", ["Í日本 ready"]],
+    ["\x1b_omitted", ["\u0085ready"]],
+    ["\x1b]0;omitted", ["Å日本", "\u0085ready"]],
+    ["\x1b]0;omitted", ["Å日本", "\x1b", "\\ready"]],
+    ["\x1b[123", ["é rest"]],
+    ["\x1b[123", ["\ufeffmready"]],
+    ["\x1b[1;<", ["日本", "mready"]],
+    ["\x1bP123", ["é rest"]],
+  ] as const)(
+    "matches attached xterm after truncating %j and receiving %j",
+    async (pending, chunks) => {
+      const attached = new Terminal({ cols: 80, rows: 10 });
+      const mounted = await mountRunningTerminal({
+        history: "",
+        historySequenceState: terminalSequenceStateAfter(0, pending, 0, pending.length),
+      });
+      const view = (terminal: Terminal) => {
+        const buffer = terminal.buffer.active;
+        return {
+          cursor: [buffer.cursorX, buffer.cursorY],
+          lines: Array.from({ length: buffer.length }, (_, row) =>
+            buffer.getLine(row)?.translateToString(true),
+          ),
+        };
+      };
+      try {
+        await new Promise<void>((resolve) => attached.write(pending, resolve));
+        for (const chunk of chunks) {
+          mounted.output(chunk);
+          await new Promise<void>((resolve) => attached.write(chunk, resolve));
+          await mounted.parsed();
+          expect(view(mounted.active)).toEqual(view(attached));
+        }
+      } finally {
+        attached.dispose();
+        await mounted.cleanup();
+      }
+    },
+  );
 
   it("opens the delayed selection menu despite intervening output and uses shifted lines", async () => {
     let choose: (action: string) => void = () => {};

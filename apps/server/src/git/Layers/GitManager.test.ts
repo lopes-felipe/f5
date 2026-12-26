@@ -9,15 +9,18 @@ import type { ProjectionProject } from "../../persistence/Services/ProjectionPro
 import type { TextGenerationShape } from "../Services/TextGeneration";
 import { makeGitProjectRepositories } from "../testDoubles";
 import { emptyGitProjectRepositories } from "../testDoubles";
+import { realpathSync } from "node:fs";
 import path from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { Effect, Layer, Stream } from "effect";
+import { Deferred, Effect, Layer, Stream } from "effect";
 import { describe, expect, it, vi } from "vitest";
 
 import { ForgeAccounts, type ForgeAccountsShape } from "../../sourceControl/accountRouting.ts";
 import { makeGitManager } from "./GitManager.ts";
 import { GitWorkspaceSwitch } from "../workspaceSwitch.ts";
+import { GitPlaceholderRename } from "../placeholderRename.ts";
+import type { WorktreePreparationReceipt } from "../../persistence/Services/WorktreePreparations.ts";
 import { GitCommandError, GitHubCliError } from "../Errors.ts";
 import { GitCore, type GitCoreShape, type GitStatusDetails } from "../Services/GitCore.ts";
 import { GitHubCli } from "../Services/GitHubCli.ts";
@@ -73,7 +76,6 @@ function makeServerConfig(): ServerConfigShape {
     providerLogsDir: path.join(logsDir, "provider"),
     providerEventLogPath: path.join(logsDir, "provider", "events.log"),
     terminalLogsDir: path.join(logsDir, "terminals"),
-    anonymousIdPath: path.join(stateDir, "anonymous-id"),
     staticDir: undefined,
     devUrl: undefined,
     noBrowser: true,
@@ -92,13 +94,21 @@ async function makeManager(options?: {
   readonly projects?: readonly ProjectionProject[];
   readonly textGeneration?: Partial<TextGenerationShape>;
   readonly gitHub?: FakeGitHubCliOptions;
+  readonly listOpenPullRequests?: ReturnType<
+    typeof makeFakeGitHubCli
+  >["service"]["listOpenPullRequests"];
   readonly forgeAccounts?: ForgeAccountsShape;
 }) {
   const git = makeFakeGitCore(options?.gitCore);
   const github = makeFakeGitHubCli(options?.gitHub);
   const layer = Layer.mergeAll(
     Layer.succeed(GitCore, git.service),
-    Layer.succeed(GitHubCli, github.service),
+    Layer.succeed(
+      GitHubCli,
+      options?.listOpenPullRequests
+        ? { ...github.service, listOpenPullRequests: options.listOpenPullRequests }
+        : github.service,
+    ),
     Layer.succeed(TextGeneration, makeFakeTextGeneration(options?.textGeneration)),
     Layer.succeed(ServerConfig, makeServerConfig()),
     ServerSettingsService.layerTest(options?.settings),
@@ -115,6 +125,110 @@ async function makeManager(options?: {
 }
 
 describe("GitManager unit", () => {
+  it("finishes status while optional progress delivery is stalled", async () => {
+    const waiting = Promise.withResolvers<void>();
+    const release = Deferred.makeUnsafe<void>();
+    const { manager } = await makeManager({
+      gitCore: { statusDetails: () => Effect.succeed(cleanStatus) },
+      listOpenPullRequests: () => Effect.succeed([]),
+    });
+    const status = Effect.runPromise(
+      manager.status({ cwd }, () =>
+        Effect.sync(() => waiting.resolve()).pipe(Effect.andThen(Deferred.await(release))),
+      ),
+    );
+    await waiting.promise;
+    try {
+      expect((await status).branch).toBe(cleanStatus.branch);
+    } finally {
+      await Effect.runPromise(Deferred.succeed(release, undefined));
+    }
+  });
+  it("replays one interim to joiners even when the initiating caller aborts", async () => {
+    const forge = Deferred.makeUnsafe<void>();
+    const scanned = vi.fn(() => Effect.succeed(cleanStatus));
+    const { manager } = await makeManager({
+      gitCore: { statusDetails: scanned },
+      listOpenPullRequests: () => Deferred.await(forge).pipe(Effect.as([])),
+    });
+    const firstInterim = Promise.withResolvers<void>();
+    const secondInterim = Promise.withResolvers<void>();
+    const abort = new AbortController();
+    const first = Effect.runPromise(
+      manager.status({ cwd }, (local) =>
+        Effect.sync(() => {
+          expect(local.pr).toBeNull();
+          firstInterim.resolve();
+        }),
+      ),
+      { signal: abort.signal },
+    );
+    const canceled = expect(first).rejects.toThrow();
+    await firstInterim.promise;
+    const joined = Effect.runPromise(
+      manager.status({ cwd, includeRemote: true }, () =>
+        Effect.sync(() => secondInterim.resolve()),
+      ),
+    );
+    await secondInterim.promise;
+    abort.abort();
+    await canceled;
+    expect(scanned).toHaveBeenCalledTimes(1);
+    await Effect.runPromise(Deferred.succeed(forge, undefined));
+    expect((await joined).branch).toBe(cleanStatus.branch);
+    await Effect.runPromise(manager.status({ cwd }));
+    expect(scanned).toHaveBeenCalledTimes(2);
+  });
+
+  it("uses a new status run after invalidation while an older scan is in flight", async () => {
+    const release = Deferred.makeUnsafe<void>();
+    const firstScan = Promise.withResolvers<void>();
+    let runs = 0;
+    const { manager } = await makeManager({
+      gitCore: {
+        statusDetails: () =>
+          ++runs === 1
+            ? Effect.sync(() => firstScan.resolve()).pipe(
+                Effect.andThen(Deferred.await(release)),
+                Effect.as(cleanStatus),
+              )
+            : Effect.succeed(dirtyStatus),
+      },
+    });
+    const oldRun = Effect.runPromise(manager.status({ cwd, includePullRequest: false }));
+    await firstScan.promise;
+    await Effect.runPromise(manager.invalidateStatus(cwd + "/subfolder/"));
+    const fresh = await Effect.runPromise(manager.status({ cwd, includePullRequest: false }));
+    expect(fresh.hasWorkingTreeChanges).toBe(true);
+    await Effect.runPromise(Deferred.succeed(release, undefined));
+    expect((await oldRun).hasWorkingTreeChanges).toBe(false);
+    expect(runs).toBe(2);
+  });
+  it("tells invalidation listeners about every status invalidation until they unsubscribe", async () => {
+    const { manager } = await makeManager({});
+    const seen: Array<string | null> = [];
+    const unsubscribe = manager.onStatusInvalidated!((value) => {
+      seen.push(value);
+    });
+    const failing = manager.onStatusInvalidated!(() => {
+      throw new Error("listener failure");
+    });
+    // Registered after the failing listener, so it proves later listeners still run.
+    const after: Array<string | null> = [];
+    const unsubscribeAfter = manager.onStatusInvalidated!((value) => {
+      after.push(value);
+    });
+    await Effect.runPromise(manager.invalidateStatus(cwd));
+    await Effect.runPromise(manager.invalidateStatus());
+    unsubscribe();
+    failing();
+    unsubscribeAfter();
+    await Effect.runPromise(manager.invalidateStatus(cwd));
+    // Listeners receive the resolved path.
+    const resolved = realpathSync(cwd);
+    expect(seen).toEqual([resolved, null]);
+    expect(after).toEqual([resolved, null]);
+  });
   it("fails before Git mutations when project settings cannot be resolved", async () => {
     const { manager, git } = await makeManager({
       projectLookup: () =>
@@ -231,6 +345,55 @@ describe("GitManager unit", () => {
     expect(github.calls).toEqual([]);
     expect(git.calls.statusDetails).toHaveLength(1);
     expect(git.calls.inspectCheckoutIdentity).toHaveLength(0);
+  });
+  it("does not query the forge for a branch that only tracks a local branch", async () => {
+    const { manager, github } = await makeManager({
+      gitCore: {
+        statusDetails: () => Effect.succeed({ ...cleanStatus, upstreamRef: "test" }),
+        readConfigValue: (_cwd, key) =>
+          Effect.succeed(key === "branch.feature/test.remote" ? "." : null),
+        resolveCommit: (_cwd, ref) =>
+          Effect.succeed(ref === "refs/heads/feature/test" ? "local-head" : null),
+      },
+    });
+    const status = await Effect.runPromise(manager.status({ cwd }));
+    expect(status.pr).toBeNull();
+    expect(status.changeRequest).toBeNull();
+    expect(github.calls).toEqual([]);
+  });
+  it("finds a locally tracking branch's own PR when the branch was published separately", async () => {
+    const { manager } = await makeManager({
+      gitCore: {
+        statusDetails: () => Effect.succeed({ ...cleanStatus, upstreamRef: "test" }),
+        readConfigValue: (_cwd, key) =>
+          Effect.succeed(key === "branch.feature/test.remote" ? "." : null),
+        resolveCommit: (_cwd, ref) =>
+          Effect.succeed(
+            ["refs/heads/feature/test", "refs/remotes/origin/feature/test"].includes(ref)
+              ? "local-head"
+              : null,
+          ),
+      },
+      gitHub: {
+        pullRequests: [
+          {
+            number: 1,
+            title: "Tracked branch",
+            url: "https://github.com/t3tools/f5/pull/1",
+            baseRefName: "main",
+            headRefName: "test",
+          },
+          {
+            number: 2,
+            title: "Published feature",
+            url: "https://github.com/t3tools/f5/pull/2",
+            baseRefName: "main",
+            headRefName: "feature/test",
+          },
+        ],
+      },
+    });
+    expect((await Effect.runPromise(manager.status({ cwd }))).pr?.number).toBe(2);
   });
   it("rejects remote metadata when the checked-out branch changes during the lookup", async () => {
     let reads = 0;
@@ -492,7 +655,7 @@ describe("GitManager unit", () => {
         prepareCommitContext: () =>
           Effect.succeed({ stagedSummary: "change", stagedPatch: "+change" }),
         listLocalBranchNames: () =>
-          Effect.succeed(["main", "feature/generated-commit", "feature/generated-commit-1"]),
+          Effect.succeed(["main", "f5/feat/generated-commit", "f5/feat/generated-commit-1"]),
       },
     });
 
@@ -500,11 +663,31 @@ describe("GitManager unit", () => {
       manager.runStackedAction({ cwd, action: "commit_push", featureBranch: true }),
     );
 
-    expect(result.branch).toEqual({ status: "created", name: "feature/generated-commit-2" });
+    expect(result.branch).toEqual({ status: "created", name: "f5/feat/generated-commit-2" });
     expect(git.calls.createBranch).toHaveLength(0);
     expect(git.calls.checkoutBranch).toHaveLength(0);
-    expect(git.calls.commitPrepared[0]?.[4]).toEqual({ newBranch: "feature/generated-commit-2" });
-    expect(git.calls.pushCurrentBranch).toEqual([[cwd, "feature/generated-commit-2"]]);
+    expect(git.calls.commitPrepared[0]?.[4]).toEqual({ newBranch: "f5/feat/generated-commit-2" });
+    expect(git.calls.pushCurrentBranch).toEqual([[cwd, "f5/feat/generated-commit-2"]]);
+  });
+
+  it.each([
+    ["Fix crash in login", "f5/fix/fix-crash-in-login"],
+    ["refactor: extract the session store", "f5/refactor/extract-the-session-store"],
+  ])("types the feature branch for %j from the message", async (commitMessage, expected) => {
+    const { manager, git } = await makeManager({
+      gitCore: {
+        statusDetails: () => Effect.succeed(dirtyStatus),
+        prepareCommitContext: () =>
+          Effect.succeed({ stagedSummary: "change", stagedPatch: "+change" }),
+      },
+    });
+
+    const result = await Effect.runPromise(
+      manager.runStackedAction({ cwd, action: "commit", featureBranch: true, commitMessage }),
+    );
+
+    expect(result.branch).toEqual({ status: "created", name: expected });
+    expect(git.calls.commitPrepared[0]?.[4]).toEqual({ newBranch: expected });
   });
 
   it.each(["created", "context_changed"] as const)(
@@ -535,13 +718,131 @@ describe("GitManager unit", () => {
         ),
       );
       expect(order).toEqual(["switch", "commit"]);
-      expect(switched).toEqual([{ cwd, branch: "feature/generated-commit", create: true }]);
+      expect(switched).toEqual([{ cwd, branch: "f5/feat/generated-commit", create: true }]);
       expect(git.calls.commitPrepared[0]?.[4]).toBeUndefined();
       expect(git.calls.createBranch).toHaveLength(0);
-      expect(result.branch).toEqual({ status: "created", name: "feature/generated-commit" });
+      expect(result.branch).toEqual({ status: "created", name: "f5/feat/generated-commit" });
       if (status === "context_changed") expect(git.calls.pushCurrentBranch).toHaveLength(0);
     },
   );
+
+  const placeholderReceipt = (branch: string, namingIntent = "temporary") =>
+    Effect.succeed({ branch, namingIntent } as unknown as WorktreePreparationReceipt);
+
+  it("gives an unpushed placeholder branch its final name before the first push", async () => {
+    const placeholder = { ...dirtyStatus, branch: "f5/wip/foo", upstreamRef: null };
+    const { manager, git } = await makeManager({
+      gitCore: {
+        statusDetails: () => Effect.succeed(placeholder),
+        readWorktreePreparation: () => placeholderReceipt("f5/wip/foo"),
+        prepareCommitContext: () =>
+          Effect.succeed({ stagedSummary: "change", stagedPatch: "+change" }),
+      },
+    });
+
+    const result = await Effect.runPromise(
+      manager.runStackedAction({ cwd, action: "commit_push" }),
+    );
+
+    expect(git.calls.renameBranch).toEqual([
+      [{ cwd, oldBranch: "f5/wip/foo", newBranch: "f5/feat/generated-commit" }],
+    ]);
+    expect(result.branch).toEqual({ status: "renamed", name: "f5/feat/generated-commit" });
+    expect(git.calls.pushCurrentBranch).toEqual([[cwd, "f5/feat/generated-commit"]]);
+  });
+
+  it.each(["f5/wip/fix-login-redirect", "t3code-abcd1234"])(
+    "does not publish the placeholder slug of %s when nothing was committed",
+    async (branch) => {
+      const { manager, git } = await makeManager({
+        gitCore: {
+          statusDetails: () => Effect.succeed({ ...cleanStatus, branch, upstreamRef: null }),
+          readWorktreePreparation: () => placeholderReceipt(branch),
+        },
+      });
+
+      await Effect.runPromise(manager.runStackedAction({ cwd, action: "commit_push" }));
+
+      expect(git.calls.renameBranch).toEqual([
+        [{ cwd, oldBranch: branch, newBranch: "f5/feat/update" }],
+      ]);
+    },
+  );
+
+  it("renames through the transport hook and pushes what another rename left", async () => {
+    const renames: unknown[] = [];
+    const { manager, git } = await makeManager({
+      gitCore: {
+        statusDetails: (() => {
+          let calls = 0;
+          return () =>
+            Effect.succeed({
+              ...dirtyStatus,
+              branch: calls++ === 0 ? "f5/wip/foo" : "f5/fix/foo",
+              upstreamRef: null,
+            });
+        })(),
+        readWorktreePreparation: () => placeholderReceipt("f5/wip/foo"),
+        prepareCommitContext: () =>
+          Effect.succeed({ stagedSummary: "change", stagedPatch: "+change" }),
+      },
+    });
+
+    const result = await Effect.runPromise(
+      manager.runStackedAction({ cwd, action: "commit_push" }).pipe(
+        Effect.provideService(GitPlaceholderRename, (input) =>
+          Effect.sync(() => {
+            renames.push(input);
+            return null;
+          }),
+        ),
+      ),
+    );
+
+    expect(renames).toEqual([
+      { cwd, oldBranch: "f5/wip/foo", newBranch: "f5/feat/generated-commit" },
+    ]);
+    expect(git.calls.renameBranch).toHaveLength(0);
+    expect(result.branch).toEqual({ status: "renamed", name: "f5/fix/foo" });
+    expect(git.calls.pushCurrentBranch).toEqual([[cwd, "f5/fix/foo"]]);
+  });
+
+  it.each([
+    ["a placeholder that already has an upstream", "f5/wip/foo", "origin/f5/wip/foo", "temporary"],
+    ["a named branch without an upstream", "feature/test", null, "temporary"],
+    ["a look-alike under another prefix", "alice/wip/spike", null, "temporary"],
+    ["a placeholder-shaped branch the user chose", "f5/wip/spike", null, "explicit"],
+  ])("does not rename %s before pushing", async (_label, branch, upstreamRef, namingIntent) => {
+    const { manager, git } = await makeManager({
+      gitCore: {
+        statusDetails: () => Effect.succeed({ ...dirtyStatus, branch, upstreamRef }),
+        readWorktreePreparation: () => placeholderReceipt(branch, namingIntent),
+        prepareCommitContext: () =>
+          Effect.succeed({ stagedSummary: "change", stagedPatch: "+change" }),
+      },
+    });
+
+    await Effect.runPromise(manager.runStackedAction({ cwd, action: "commit_push" }));
+
+    expect(git.calls.renameBranch).toHaveLength(0);
+    expect(git.calls.pushCurrentBranch).toEqual([[cwd, branch]]);
+  });
+
+  it("does not rename a placeholder in a checkout F5 did not prepare", async () => {
+    const { manager, git } = await makeManager({
+      gitCore: {
+        statusDetails: () =>
+          Effect.succeed({ ...dirtyStatus, branch: "f5/wip/foo", upstreamRef: null }),
+        readWorktreePreparation: () => Effect.succeed(null),
+        prepareCommitContext: () =>
+          Effect.succeed({ stagedSummary: "change", stagedPatch: "+change" }),
+      },
+    });
+
+    await Effect.runPromise(manager.runStackedAction({ cwd, action: "commit_push" }));
+
+    expect(git.calls.renameBranch).toHaveLength(0);
+  });
 
   it("rejects push actions from detached HEAD before mutating Git", async () => {
     const { manager, git } = await makeManager({
@@ -948,7 +1249,8 @@ describe("GitManager unit", () => {
     "configures tracking only when reusing %s",
     async (_label, branchName, upstreamWrites) => {
       const worktreePath = "/tmp/f5-existing-main-worktree";
-      const { manager, git } = await makeManager({
+      const pullRequestUrl = "https://github.com/t3tools/f5/pull/42";
+      const { manager, git, github } = await makeManager({
         gitCore: {
           statusDetails: () => Effect.succeed({ ...cleanStatus, branch: branchName }),
           listBranches: () =>
@@ -970,7 +1272,7 @@ describe("GitManager unit", () => {
           pullRequest: {
             number: 42,
             title: "Fork PR",
-            url: "https://github.com/t3tools/f5/pull/42",
+            url: pullRequestUrl,
             baseRefName: "main",
             headRefName: "main",
             isCrossRepository: true,
@@ -986,6 +1288,9 @@ describe("GitManager unit", () => {
 
       expect(result).toMatchObject({ branch: "t3code/pr-42/main", worktreePath });
       expect(git.calls.setBranchUpstream).toHaveLength(upstreamWrites);
+      expect(github.cloneLookups).toEqual(
+        upstreamWrites ? [{ cwd: worktreePath, repository: "contributor/f5", pullRequestUrl }] : [],
+      );
       expect(git.calls.fetchPullRequestBranch).toHaveLength(0);
       expect(git.calls.createWorktree).toHaveLength(0);
     },

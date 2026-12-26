@@ -1,0 +1,1 @@
+- Restrict GitHub media credentials to supported attachment paths on the selected account's origin, and drop credentials for the rest of a cross-origin redirect chain.

@@ -1,6 +1,12 @@
 import * as NodeChildProcess from "node:child_process";
 
 import type { SpawnedProcess, SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
+import {
+  admitAgentProcess,
+  agentInvocation,
+  type AgentLaunchPolicy,
+} from "./AgentProcessPolicy.ts";
+import type { ProcessOwner } from "../resources/processOwners.ts";
 
 const GROUP_WATCH_SCRIPT = [
   "{ trap '' TERM; read -r _ <&3; kill -TERM 0; sleep 5; kill -KILL 0; } </dev/null >/dev/null 2>&1 &",
@@ -24,12 +30,16 @@ const GROUP_WATCH_SCRIPT = [
 export function makeClaudeProcessGroupSpawner(
   onStderr: (data: string) => void,
   platform: NodeJS.Platform = process.platform,
+  owner?: ProcessOwner,
+  policy: AgentLaunchPolicy = { priority: "normal", nicePath: null },
 ): ((options: SpawnOptions) => SpawnedProcess) | undefined {
   if (platform === "win32") return undefined;
   return (options) => {
+    const invocation = agentInvocation({ file: options.command, args: options.args }, policy);
+    const spawnedAt = Date.now();
     const child = NodeChildProcess.spawn(
       "/bin/sh",
-      ["-c", GROUP_WATCH_SCRIPT, "f5-claude", options.command, ...options.args],
+      ["-c", GROUP_WATCH_SCRIPT, "f5-claude", invocation.file, ...invocation.args],
       {
         ...(options.cwd ? { cwd: options.cwd } : {}),
         env: options.env,
@@ -38,6 +48,11 @@ export function makeClaudeProcessGroupSpawner(
         detached: true,
       },
     );
+    if (owner && child.pid !== undefined) {
+      const release = admitAgentProcess(child.pid, owner, policy, spawnedAt);
+      child.once("exit", release);
+      child.once("error", release);
+    }
     child.stderr!.setEncoding("utf8");
     child.stderr!.on("data", onStderr);
     child.once("exit", () => {

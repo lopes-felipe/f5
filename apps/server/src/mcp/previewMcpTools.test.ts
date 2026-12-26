@@ -46,7 +46,7 @@ describe("preview tool catalog", () => {
   it("derives strict JSON schemas with the original property names and required fields", () => {
     const expected: Record<string, { properties: string[]; required: string[] }> = {
       preview_status: { properties: [], required: [] },
-      preview_open: { properties: ["url", "show", "reuseExistingTab"], required: [] },
+      preview_open: { properties: ["url", "target", "show", "reuseExistingTab"], required: [] },
       preview_navigate: { properties: ["url", "target", "readiness", "timeoutMs"], required: [] },
       preview_snapshot: { properties: ["includeImage", "save"], required: [] },
       preview_click: { properties: ["selector", "locator", "x", "y", "timeoutMs"], required: [] },
@@ -164,6 +164,28 @@ describe("callPreviewTool", () => {
       { url: "example.com/docs" },
     );
     assert.deepEqual((calls[0]!.input as { url?: string }).url, "https://example.com/docs");
+  });
+
+  it("opens an environment port in one broker operation and gives it precedence over a URL", async () => {
+    const { broker, calls } = recordingBroker();
+    const context = { broker, policy: ENABLED, threadId, automationSessionId: "s" };
+    const target = { kind: "environment-port", port: 5173, protocol: "https", path: "/docs" };
+    const result = await callPreviewTool(context, "preview_open", {
+      target,
+      url: "https://example.com",
+      show: false,
+      reuseExistingTab: false,
+    });
+    assert.equal(result.isError, undefined);
+    assert.deepEqual(
+      calls.map(({ operation, input }) => ({ operation, input })),
+      [{ operation: "open", input: { target, show: false, reuseExistingTab: false } }],
+    );
+    const invalid = await callPreviewTool(context, "preview_open", {
+      target: { ...target, port: 0 },
+    });
+    assert.equal(invalid.isError, true);
+    assert.equal(calls.length, 1);
   });
 
   it("returns a text-only snapshot when the agent asks for no image", async () => {

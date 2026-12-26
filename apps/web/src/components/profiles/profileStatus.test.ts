@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   PROFILE_STATUS_STYLES,
+  hasProfileLaunchCommand,
+  isLinuxVmGuestWindow,
   isProfileEditable,
   orderProfiles,
   previewProfileSlug,
@@ -28,6 +30,18 @@ const makeProfile = (overrides: Partial<ProfileSummary> = {}): ProfileSummary =>
     providerAccounts: [],
     ...overrides,
   }) as ProfileSummary;
+
+describe("Linux VM profiles", () => {
+  it("have no launch command, and an active one means the guest window", () => {
+    const vm = makeProfile({ executionEnvironment: "linux-vm", isDefault: false });
+    expect(hasProfileLaunchCommand(vm)).toBe(false);
+    expect(hasProfileLaunchCommand(makeProfile())).toBe(true);
+    expect(hasProfileLaunchCommand(makeProfile({ executionEnvironment: "host" }))).toBe(true);
+    expect(isLinuxVmGuestWindow(vm)).toBe(true);
+    expect(isLinuxVmGuestWindow(makeProfile())).toBe(false);
+    expect(isLinuxVmGuestWindow(null)).toBe(false);
+  });
+});
 
 describe("profile status styles", () => {
   it("covers every lifecycle status in the contract", () => {
@@ -121,6 +135,25 @@ describe("profile warnings", () => {
     expect(new Set(warnings.map((warning) => warning.key)).size).toBe(2);
     expect(warnings[0]!.detail).toContain("C:\\gone");
     expect(warnings[1]!.detail).toContain("Work, Personal");
+  });
+
+  it("groups several unavailable project folders into one warning", () => {
+    const warnings = profileWarnings(
+      makeProfile({
+        invalidDirectories: [
+          { directory: "/gone/a", reason: "Missing." },
+          { directory: "/gone/b", reason: "Missing." },
+          { directory: "/gone/c", reason: "Not a directory." },
+        ],
+      }),
+    );
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]!.title).toBe("3 project folders are unavailable");
+    expect(warnings[0]!.items).toEqual([
+      "/gone/a — Missing.",
+      "/gone/b — Missing.",
+      "/gone/c — Not a directory.",
+    ]);
   });
 });
 

@@ -906,14 +906,12 @@ describe("terminalNavigationShortcutData", () => {
     );
   });
 
-  it("maps Ctrl+Arrow on non-macOS to word movement", () => {
-    assert.strictEqual(
+  it("lets the terminal encode Ctrl+Arrow on Windows and Linux", () => {
+    assert.isNull(
       terminalNavigationShortcutData(event({ key: "ArrowLeft", ctrlKey: true }), "Win32"),
-      "\u001bb",
     );
-    assert.strictEqual(
+    assert.isNull(
       terminalNavigationShortcutData(event({ key: "ArrowRight", ctrlKey: true }), "Linux"),
-      "\u001bf",
     );
   });
 
@@ -959,7 +957,67 @@ describe("plus key parsing", () => {
 import {
   DEFAULT_RESOLVED_KEYBINDINGS,
   compileResolvedKeybindingsConfig,
+  mergeWithDefaultKeybindings,
 } from "@t3tools/shared/keybindings";
+
+describe("Agents panel shortcut", () => {
+  it.each(["MacIntel", "Win32", "Linux"])("toggles outside the terminal on %s", (platform) => {
+    const pressed = event({
+      key: "B",
+      shiftKey: true,
+      metaKey: platform === "MacIntel",
+      ctrlKey: platform !== "MacIntel",
+    });
+    assert.equal(
+      resolveShortcutCommand(pressed, DEFAULT_RESOLVED_KEYBINDINGS, {
+        platform,
+        context: { composerFocus: true, terminalFocus: false },
+      }),
+      "agents.toggle",
+    );
+    assert.isNull(
+      resolveShortcutCommand(pressed, DEFAULT_RESOLVED_KEYBINDINGS, {
+        platform,
+        context: { terminalFocus: true },
+      }),
+    );
+  });
+
+  it("gives a saved shortcut priority where its condition matches", () => {
+    const bindings = mergeWithDefaultKeybindings(
+      compileResolvedKeybindingsConfig([
+        { key: "mod+shift+b", command: "script.custom-action.run", when: "composerFocus" },
+      ]),
+    );
+    const pressed = event({ key: "B", ctrlKey: true, shiftKey: true });
+    assert.equal(
+      resolveShortcutCommand(pressed, bindings, {
+        platform: "Linux",
+        context: { composerFocus: true },
+      }),
+      "script.custom-action.run",
+    );
+    assert.equal(resolveShortcutCommand(pressed, bindings, { platform: "Linux" }), "agents.toggle");
+  });
+
+  it("replaces the default when the Agents panel shortcut is reassigned", () => {
+    const bindings = mergeWithDefaultKeybindings(
+      compileResolvedKeybindingsConfig([{ key: "mod+alt+b", command: "agents.toggle" }]),
+    );
+    assert.equal(
+      resolveShortcutCommand(event({ key: "b", altKey: true, ctrlKey: true }), bindings, {
+        platform: "Linux",
+      }),
+      "agents.toggle",
+    );
+    assert.isNull(
+      resolveShortcutCommand(event({ key: "B", shiftKey: true, ctrlKey: true }), bindings, {
+        platform: "Linux",
+      }),
+    );
+  });
+});
+
 describe("Phase 3 shortcut contexts", () => {
   it.each([
     ["w", false, "rightPanel.closeTab"],
@@ -1128,6 +1186,20 @@ describe("favorite model shortcuts", () => {
     assert.strictEqual(resolve("ArrowLeft"), "model.favorite.previous");
     assert.strictEqual(resolve("ArrowUp"), "composer.effortUp");
     assert.strictEqual(resolve("ArrowDown"), "composer.effortDown");
+  });
+
+  it("jumps between work log issues with alt arrows outside text fields", () => {
+    const resolve = (key: string, context: Record<string, boolean> = desktop) =>
+      resolveShortcutCommand(event({ key, altKey: true }), DEFAULT_RESOLVED_KEYBINDINGS, {
+        platform: "MacIntel",
+        context,
+      });
+    assert.strictEqual(resolve("ArrowDown"), "timeline.nextIssue");
+    assert.strictEqual(resolve("ArrowUp"), "timeline.previousIssue");
+    // Option+arrow keeps moving the caret in the composer and other fields.
+    assert.isNull(resolve("ArrowDown", { ...desktop, editableFocus: true }));
+    assert.isNull(resolve("ArrowUp", { ...desktop, terminalFocus: true }));
+    assert.isNull(resolve("ArrowDown", { ...desktop, dialogFocus: true }));
   });
 
   it("matches an Option binding on macOS by its physical key", () => {

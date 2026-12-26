@@ -1,0 +1,25 @@
+appId: io.github.lopesfelipe.f5.mobile
+---
+# Questions open in the request sheet, which closes itself once the host resolves them.
+- waitForAnimationToEnd:
+    timeout: 5000
+- tapOn:
+    text: "^Answer$"
+    enabled: true
+    retryTapIfNoChange: true
+- extendedWaitUntil:
+    visible: "Which target[?]"
+    timeout: 15000
+- scrollUntilVisible:
+    element:
+      text: "^Dismiss question$"
+      enabled: true
+    direction: DOWN
+    centerElement: true
+- tapOn:
+    text: "^Dismiss question$"
+    enabled: true
+    retryTapIfNoChange: true
+- extendedWaitUntil:
+    notVisible: "Which target[?]"
+    timeout: 20000

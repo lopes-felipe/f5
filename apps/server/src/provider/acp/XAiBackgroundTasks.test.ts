@@ -3,6 +3,7 @@ import { TurnId } from "@t3tools/contracts";
 
 import {
   buildGrokBackgroundTaskEvents,
+  GrokBackgroundTaskCompletions,
   type GrokBackgroundTaskRecord,
 } from "./XAiBackgroundTasks.ts";
 
@@ -29,6 +30,49 @@ function mapper() {
 }
 
 describe("Grok background tasks", () => {
+  it("keeps an unmatched completion through settlement until a late ACK arrives", () => {
+    const { tasks, update } = mapper();
+    const completions = new GrokBackgroundTaskCompletions();
+    completions.remember({ sessionId: "session", update: { task_id: "shell-1" } });
+    expect(completions.drain(tasks, turnId)).toEqual([]);
+    expect(update(shell, { completions, turnId: undefined })[0]?.type).toBe("task.started");
+    expect(completions.drain(tasks)).toEqual([
+      {
+        type: "task.completed",
+        payload: { taskId: "shell-1", status: "completed" },
+      },
+    ]);
+  });
+  it.each([false, true])(
+    "retains a failure through settlement with early completion=%s",
+    (early) => {
+      const { tasks, update } = mapper();
+      const completions = new GrokBackgroundTaskCompletions();
+      const failure = {
+        sessionId: "session",
+        update: {
+          task_id: "shell-1",
+          task_snapshot: { exit_code: 2, output: "failed\nmore" },
+        },
+      };
+      if (early) completions.remember(failure);
+      expect(update(shell, { completions, toolCallStatus: "inProgress" })[0]?.type).toBe(
+        "task.started",
+      );
+      if (!early) completions.remember(failure);
+      completions.remember({ sessionId: "session", update: { task_id: "shell-1" } });
+      expect(tasks.has("shell-1")).toBe(true);
+      expect(completions.drain(tasks, turnId)).toEqual([
+        {
+          type: "task.completed",
+          turnId,
+          payload: { taskId: "shell-1", status: "failed", summary: "failed" },
+        },
+      ]);
+      expect(tasks.has("shell-1")).toBe(false);
+      expect(update(shell, { completions })).toEqual([]);
+    },
+  );
   it.each([
     [monitor, "monitor-1", "monitor", "Watch"],
     [shell, "shell-1", "shell", "sleep 40"],
@@ -50,6 +94,19 @@ describe("Grok background tasks", () => {
     expect(update(shell, { toolCallStatus: "inProgress" })[0]?.type).toBe("task.started");
     expect(update(monitor, { toolCallStatus: "inProgress" })).toEqual([]);
     expect(update(monitor, { toolCallStatus: "failed" })).toEqual([]);
+  });
+
+  it("registers a sparse ACK from an execution tool", () => {
+    const { update } = mapper();
+    expect(
+      update({ type: "BackgroundTaskStarted", task_id: "shell-1" }, { toolCallKind: "execute" }),
+    ).toEqual([
+      {
+        type: "task.started",
+        turnId,
+        payload: { taskId: "shell-1", taskType: "shell", description: "Background command" },
+      },
+    ]);
   });
 
   it.each([

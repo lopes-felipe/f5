@@ -1,4 +1,5 @@
 import { makeCodexCatalogCache } from "../codexCatalogCache";
+import { CodexConfigurationService } from "../../codex/CodexConfigurationService";
 import { saveCodexFeedback } from "../codexFeedback";
 import { ComputerAutomationBroker } from "../../computer/ComputerAutomationBroker";
 import { createHash } from "node:crypto";
@@ -28,6 +29,7 @@ import { ChildProcessSpawner } from "effect/unstable/process";
 import { makeCodexTextGeneration } from "../../git/Layers/CodexTextGeneration.ts";
 import { ServerConfig } from "../../config.ts";
 import { PreviewMcpHttpServer } from "../../mcp/PreviewMcpHttpServer.ts";
+import { nativeMcpHubAdapterOptions } from "../../mcp/hub/nativeHubOptions.ts";
 import {
   checkCodexProviderPreflight,
   type ProviderPreflightStatus,
@@ -50,7 +52,8 @@ import { parseLaunchArgv } from "@t3tools/shared/cliArgs";
 import { createModelCapabilities } from "@t3tools/shared/model";
 import { mergeReportedProviderModels, providerModelsFromSettings } from "../providerSnapshot.ts";
 import { type CodexInstanceCatalog, probeCodexInstanceCatalog } from "../codexModelCatalog.ts";
-import { readCodexInventory } from "../codexInventory.ts";
+import { codexHookTrustScope, readCodexInventory } from "../codexInventory.ts";
+import { trustCodexHooks } from "../codexHookTrust.ts";
 
 const DRIVER_KIND = ProviderDriverKind.make("codex");
 const SNAPSHOT_REFRESH_INTERVAL = Duration.minutes(5);
@@ -89,7 +92,8 @@ export function providerOptionsFromCodexSettings(settings: CodexSettings): Provi
     codex: {
       ...(settings.binaryPath.trim().length > 0 ? { binaryPath: settings.binaryPath } : {}),
       ...(settings.homePath.trim().length > 0 ? { homePath: settings.homePath } : {}),
-      ...(launchArgs.argv.length > 0 ? { launchArgs: [...launchArgs.argv] } : {}),
+      ...(launchArgs.argv.length > 0 ? { launchArgs: launchArgs.argv } : {}),
+      ...(settings.modelProvider ? { modelProvider: settings.modelProvider } : {}),
     },
   };
 }
@@ -295,6 +299,7 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {
         defaultProviderOptions,
         processEnvironment,
         instanceId,
+        ...(yield* nativeMcpHubAdapterOptions),
       });
       const consumeResetCredit = (idempotencyKey: string) =>
         Effect.gen(function* () {
@@ -380,6 +385,9 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {
           try: (signal) =>
             probeCodexInstanceCatalog(
               {
+                ...(effectiveConfig.modelProvider
+                  ? { modelProvider: effectiveConfig.modelProvider }
+                  : {}),
                 binaryPath: effectiveConfig.binaryPath,
                 homePath: effectiveConfig.homePath,
                 ...(defaultProviderOptions.codex?.launchArgs
@@ -466,18 +474,33 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {
         ),
       );
 
+      const { modelProvider: _selectedProvider, ...nativeConfig } = effectiveConfig;
+      const configurationOptions = providerOptionsFromCodexSettings(nativeConfig);
       const controlEnvironment = {
         binaryPath: effectiveConfig.binaryPath,
         homePath: effectiveConfig.homePath,
-        ...(defaultProviderOptions.codex?.launchArgs
-          ? { launchArgs: defaultProviderOptions.codex.launchArgs }
+        ...(configurationOptions.codex?.launchArgs
+          ? { launchArgs: configurationOptions.codex.launchArgs }
           : {}),
         cwd: serverConfig.cwd,
         processEnvironment,
       };
+      const configurationService = new CodexConfigurationService(controlEnvironment);
+      yield* Effect.addFinalizer(() => Effect.promise(() => configurationService.close()));
       return {
         instanceId,
         driverKind: DRIVER_KIND,
+        codexConfiguration: (action) =>
+          Effect.tryPromise({
+            try: () => configurationService.execute(action),
+            catch: (cause) =>
+              new ProviderDriverError({
+                driver: DRIVER_KIND,
+                instanceId,
+                detail: cause instanceof Error ? cause.message : String(cause),
+                cause,
+              }),
+          }),
         resolveInstallTarget: makeInstanceInstallTargetResolver({
           driver: DRIVER_KIND,
           binaryPath: effectiveConfig.binaryPath,
@@ -514,7 +537,11 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {
           }),
         inventory: ({ projectRoot }) =>
           Effect.tryPromise({
-            try: () => readCodexInventory(controlEnvironment, { projectRoot }),
+            try: () =>
+              readCodexInventory(controlEnvironment, {
+                projectRoot,
+                trustTokenScope: codexHookTrustScope(instanceId, projectRoot),
+              }),
             catch: (cause) =>
               new ProviderDriverError({
                 driver: DRIVER_KIND,
@@ -524,6 +551,22 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {
                 cause,
               }),
           }).pipe(Effect.map((inventory) => ({ ...inventory, agents: [] }))),
+        trustHooks: ({ projectRoot, hooks }) =>
+          Effect.tryPromise({
+            try: () =>
+              trustCodexHooks(controlEnvironment, {
+                projectRoot,
+                trustTokenScope: codexHookTrustScope(instanceId, projectRoot),
+                hooks,
+              }),
+            catch: (cause) =>
+              new ProviderDriverError({
+                driver: DRIVER_KIND,
+                instanceId,
+                detail: cause instanceof Error ? cause.message : "Could not approve the hooks.",
+                cause,
+              }),
+          }),
       } satisfies ProviderInstance;
     }),
 };

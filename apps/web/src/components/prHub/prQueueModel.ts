@@ -354,7 +354,7 @@ export function prStatusChecklist(pr: TrackedPullRequest): PrChecklistItem[] {
 }
 
 /** The sync pill's short text; unfinished background work is not shown as a problem. */
-export function prSyncPillLabel(sync: PrHubSyncState | undefined, now = Date.now()): string {
+export function prSyncPillLabel(sync: PrHubSyncState | undefined, now: number): string {
   if (!sync) return "Loading";
   const synced = sync.lastSyncedAt
     ? `Synced ${formatRelativeTimeLabel(sync.lastSyncedAt, now)}`

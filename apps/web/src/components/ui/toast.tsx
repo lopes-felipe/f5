@@ -60,6 +60,7 @@ export type ToastSource =
   | "thread"
   | "pr"
   | "scheduled"
+  | "queue"
   | "upstream"
   | "update"
   | "errors"

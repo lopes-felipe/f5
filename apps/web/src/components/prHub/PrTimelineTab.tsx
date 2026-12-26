@@ -1,6 +1,7 @@
 import { ForgeReactionControl } from "./ForgeReactionControl";
 import { ForgeOperationPanel } from "./ForgeOperationPanel";
 import { PrSendToAgent } from "./PrSendToAgent";
+import { PrAddCommentToChat } from "./PrAddCommentToChat";
 import { PrMarkdown } from "./PrMarkdown";
 import { PrAuthorLink } from "./PrAuthorLink";
 import { createContext, useContext, useEffect, useState, type SetStateAction } from "react";
@@ -27,12 +28,12 @@ import {
   prHubReviewThreadsQueryOptions,
   prHubTimelineQueryOptions,
 } from "../../lib/prHubReactQuery";
-import { formatRelativeTimeLabel } from "../../lib/relativeTime";
+import { RelativeTimeLabel } from "../RelativeTimeLabel";
 import { cn } from "../../lib/utils";
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import { Textarea } from "../ui/textarea";
+import { PrCompletionTextarea as Textarea } from "./PrCompletionTextarea";
 import { PrReactionBar } from "./PrReactionBar";
 import { prDetailCapability } from "./prDetails.logic";
 import {
@@ -102,7 +103,7 @@ function TimelineComment({
                 : comment.kind === "review"
                   ? "review"
                   : "comment"}{" "}
-              · {formatRelativeTimeLabel(comment.createdAt)}
+              · <RelativeTimeLabel iso={comment.createdAt} />
             </span>
           </div>
         </div>
@@ -131,7 +132,8 @@ function TimelineComment({
         </div>
       </header>
 
-      {comment.path ? (
+      <PrAddCommentToChat pr={pr} body={comment.body} path={comment.path} line={comment.line} />
+      {comment.path || (pr.provider === "gitlab" && comment.kind === "review-comment") ? (
         <PrSendToAgent pr={pr} body={comment.body} path={comment.path} line={comment.line} />
       ) : null}
       {showPath && comment.path ? (
@@ -143,7 +145,11 @@ function TimelineComment({
 
       {isEditing ? (
         <div className="space-y-2">
-          <Textarea value={draft} onChange={(event) => setDraft(event.target.value)} />
+          <Textarea
+            prKey={pr.key}
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+          />
           <div className="flex gap-2">
             {pr.provider !== "github" ? (
               <ForgeOperationPanel
@@ -224,7 +230,10 @@ function TimelineReviewThread({
   const path = thread.path ?? root.path;
 
   return (
-    <section className="space-y-2" aria-label={`Review thread on ${path ?? "a file"}`}>
+    <section
+      className="space-y-2"
+      aria-label={path ? `Review thread on ${path}` : "Overview review thread"}
+    >
       <button
         type="button"
         aria-expanded={expanded}
@@ -233,7 +242,7 @@ function TimelineReviewThread({
       >
         <FileCode2Icon aria-hidden className="size-3.5 shrink-0" />
         <span className="min-w-0 truncate font-mono">
-          {path ?? "file"}
+          {path ?? "Overview discussion"}
           {line !== null ? `:${line}` : ""}
         </span>
         {thread.isResolved ? (
@@ -369,7 +378,11 @@ export function PrTimelineTab({
   const entries = pages.flatMap((page) => page.entries);
   const warning = pages.find((page) => page.warning)?.warning;
   const truncated = pages.some((page) => page.pageInfo.truncated);
-  const rows = groupTimelineReviewThreads(entries, useTimelineReviewThreads(pr, active));
+  const rows = groupTimelineReviewThreads(
+    entries,
+    useTimelineReviewThreads(pr, active),
+    pr.provider === "gitlab",
+  );
 
   if (query.isPending) {
     return (
@@ -461,7 +474,8 @@ export function PrTimelineTab({
                     <p className="mt-0.5 text-xs text-muted-foreground">
                       <span className="font-mono">{entry.oid.slice(0, 8)}</span>
                       {entry.authors[0] ? ` · ${entry.authors[0].login}` : ""}
-                      {` · ${formatRelativeTimeLabel(entry.committedAt)}`}
+                      {" · "}
+                      <RelativeTimeLabel iso={entry.committedAt} />
                     </p>
                   </div>
                 </article>
@@ -474,7 +488,7 @@ export function PrTimelineTab({
           <Button
             size="sm"
             variant="outline"
-            disabled={query.isFetchingNextPage}
+            disabled={query.isFetchingNextPage || !query.isFetched}
             onClick={() => void query.fetchNextPage()}
           >
             {query.isFetchingNextPage ? "Loading…" : "Load older activity"}

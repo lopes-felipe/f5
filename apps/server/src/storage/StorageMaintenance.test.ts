@@ -96,6 +96,7 @@ function makeCheckpointStoreStub(): CheckpointStoreShape {
     hasCheckpointRef: notImplemented,
     readCheckpointRefs: () => Effect.succeed({}),
     restoreCheckpoint: notImplemented,
+    streamCheckpointDiff: () => Effect.die("unused"),
     diffCheckpoints: notImplemented,
     deleteCheckpointRefs: () => Effect.void,
   } as unknown as CheckpointStoreShape;
@@ -740,6 +741,52 @@ for (const mode of ["fallback", "another-copy", "remaining"] as const) {
     ),
   );
 }
+
+for (const owner of ["live", "deleted", "scratch"] as const)
+  it.effect(
+    owner === "live"
+      ? "does not warn about refs checkpoint-ref collection already removed"
+      : `warns about missing refs of a ${owner} project's thread, which collection skips`,
+    () =>
+      withHomeSandbox(
+        Effect.gen(function* () {
+          const checkpoints: CheckpointStoreShape = {
+            ...makeCheckpointStoreStub(),
+            isGitRepository: () => Effect.succeed(true),
+            readCheckpointRefs: () => Effect.succeed({}),
+            deleteCheckpointRefs: () => Effect.die("nothing to delete"),
+          };
+          return yield* Effect.gen(function* () {
+            const storage = yield* StorageMaintenance,
+              sql = yield* SqlClient.SqlClient,
+              config = yield* ServerConfig;
+            const threadId = ThreadId.makeUnsafe("purge-collected-refs");
+            const workspace = NodePath.join(config.baseDir, "collected-root");
+            yield* Effect.promise(() =>
+              NodeFS.mkdir(NodePath.join(workspace, ".git"), { recursive: true }),
+            );
+            yield* seedThread({ sql, threadId, deletedAt: daysAgo(10) });
+            yield* sql`UPDATE projection_projects SET workspace_root = ${workspace}`;
+            if (owner === "deleted")
+              yield* sql`UPDATE projection_projects SET deleted_at = ${daysAgo(9)}`;
+            if (owner === "scratch") yield* sql`UPDATE projection_projects SET kind = 'scratch'`;
+            yield* sql`INSERT INTO projection_turns (thread_id, turn_id, state, requested_at, checkpoint_turn_count, checkpoint_ref, checkpoint_files_json)
+          VALUES (${threadId}, 'collected-turn', 'completed', ${daysAgo(10)}, 1, 'refs/t3/checkpoints/collected/1', '[]')`;
+            const result = yield* storage.purgeThreads({
+              operationId: "purge-collected",
+              deletedBefore: daysAgo(7),
+              archivedBefore: null,
+              maxThreads: 1,
+            });
+            assert.deepStrictEqual(result.purgedThreadIds, [threadId]);
+            assert.strictEqual(
+              result.warnings.some((warning) => warning.reason.includes("moved repository")),
+              owner !== "live",
+            );
+          }).pipe(Effect.provide(makeStorageTestLayer({ checkpointStore: checkpoints })));
+        }),
+      ),
+  );
 
 it.effect(
   "manual acceptance and automatic purge share lock order without holding attachment access during stop",

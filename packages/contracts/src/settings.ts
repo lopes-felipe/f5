@@ -4,7 +4,13 @@ import { Effect } from "effect";
 import * as Combiner from "effect/Combiner";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
-import { IsoDateTime, ProjectId, TrimmedNonEmptyString, TrimmedString } from "./baseSchemas";
+import {
+  IsoDateTime,
+  PositiveInt,
+  ProjectId,
+  TrimmedNonEmptyString,
+  TrimmedString,
+} from "./baseSchemas";
 import {
   DEFAULT_GIT_TEXT_GENERATION_MODEL,
   ProviderOptionSelections,
@@ -15,6 +21,7 @@ import { ProviderInstanceConfig, ProviderInstanceId } from "./providerInstance";
 import { ThreadEnvMode, type ThreadEnvMode as ThreadEnvModeType } from "./threadEnvMode";
 import { ComputerPasswordMasking } from "./computerAutomation";
 import { UpstreamPortsSettings, UpstreamPortsSettingsPatch } from "./upstreamPortsWire";
+import { ShipPolicy, ShipPolicyPatch } from "./shipPolicy";
 export { ThreadEnvMode };
 
 // ── Client Settings (local-only) ───────────────────────────────
@@ -135,6 +142,7 @@ const CodexHomePathSetting = Schema.String.pipe(
 );
 
 export const CodexSettings = Schema.Struct({
+  modelProvider: Schema.optionalKey(TrimmedNonEmptyString),
   enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
   binaryPath: makeBinaryPathSetting("codex"),
   homePath: CodexHomePathSetting,
@@ -164,7 +172,16 @@ export const ClaudeSettings = Schema.Struct({
 });
 export type ClaudeSettings = typeof ClaudeSettings.Type;
 
+/**
+ * Cursor harness: `acp` runs the CLI's ACP server (`agent acp`); `sdk` runs
+ * `@cursor/sdk`'s local runtime. Fixed per provider instance: moving a thread
+ * between harnesses is a switch between two Cursor instances.
+ */
+export const CursorHarness = Schema.Literals(["acp", "sdk"]);
+export type CursorHarness = typeof CursorHarness.Type;
+
 export const CursorSettings = Schema.Struct({
+  harness: CursorHarness.pipe(Schema.withDecodingDefault(() => "acp" as const)),
   enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
   binaryPath: makeBinaryPathSetting("agent"),
   apiEndpoint: TrimmedString.pipe(Schema.withDecodingDefault(() => "")),
@@ -196,12 +213,61 @@ export const MuseSettings = Schema.Struct({
 });
 export type MuseSettings = typeof MuseSettings.Type;
 
+/** Antigravity sign-in methods, named as upstream T3 Code and the `agy` CLI name them. */
+export const ANTIGRAVITY_AUTH_METHODS = [
+  { value: "oauth-personal", label: "Google account" },
+  { value: "oauth-business", label: "Gemini Enterprise" },
+  { value: "gemini-api-key", label: "Gemini API key" },
+  { value: "agent-platform", label: "Agent Platform (Vertex AI)" },
+] as const;
+export const AntigravityAuthMethod = Schema.Literals(
+  ANTIGRAVITY_AUTH_METHODS.map((method) => method.value),
+);
+export type AntigravityAuthMethod = typeof AntigravityAuthMethod.Type;
+/**
+ * Methods F5 offers and accepts. The others decode (so settings written by a newer build or by
+ * upstream round-trip) but stay unavailable until their live checks pass.
+ */
+export const ANTIGRAVITY_EXPOSED_AUTH_METHODS = [
+  "oauth-personal",
+  "gemini-api-key",
+] as const satisfies ReadonlyArray<AntigravityAuthMethod>;
+
 export const AntigravitySettings = Schema.Struct({
-  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+  // On by default like the other built-ins. Status checks only read local files, so nothing is
+  // installed or started until the user clicks Install and signs in.
+  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
   customModels: Schema.Array(CustomModelSetting).pipe(Schema.withDecodingDefault(() => [])),
   nativeCompaction: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+  /**
+   * Read subscription limits and the AI credits balance by running the CLI's own `/usage` and
+   * `/credits` commands. On by default: Antigravity's terms permit running the unmodified CLI in
+   * headless mode. F5 never calls Google's quota APIs or uses the sign-in token itself.
+   */
+  readLimitsWithCli: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
+  /**
+   * Let Antigravity spend Google AI credits once a quota runs out (the CLI's `useG1Credits`).
+   * Off by default because credits cost money.
+   */
+  useAiCredits: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+  authMethod: AntigravityAuthMethod.pipe(
+    Schema.withDecodingDefault(() => "oauth-personal" as const),
+  ),
+  /** Gemini API key. Persisted only as a secret-store reference (`apiKeyRedacted`). */
+  apiKey: TrimmedString.pipe(Schema.withDecodingDefault(() => "")),
+  apiKeyRedacted: Schema.optionalKey(Schema.Boolean),
 });
 export type AntigravitySettings = typeof AntigravitySettings.Type;
+
+/**
+ * The legacy `providers.antigravity` block never carries a key. Only explicit instances keep one,
+ * in the secret store; a key written into the legacy block by hand is dropped on decode, so it is
+ * never stored in plaintext, sent to clients or left behind by sign-out. Editing the default
+ * instance in Settings moves it into `providerInstances`, where the key can be entered.
+ */
+export const LegacyAntigravitySettings = AntigravitySettings.mapFields(
+  ({ apiKey: _apiKey, apiKeyRedacted: _apiKeyRedacted, ...fields }) => fields,
+);
 
 /** Pi is instantiated only through an explicit provider-instance entry. */
 export const PiSettings = Schema.Struct({
@@ -487,6 +553,8 @@ export const ProjectSettingsOverrides = Schema.Struct({
   enableAgentComputerUse: Schema.optionalKey(Schema.Boolean),
   autoPullDefaultBranch: Schema.optionalKey(Schema.Boolean),
   upstreamPorts: Schema.optionalKey(UpstreamPortsSettings),
+  /** Only the fields the project sets; the rest follow the global policy. */
+  shipPolicy: Schema.optionalKey(ShipPolicyPatch),
 });
 export type ProjectSettingsOverrides = typeof ProjectSettingsOverrides.Type;
 
@@ -506,18 +574,150 @@ export const keepUnknownOverrideKeys = <Entry extends Schema.Struct<Schema.Struc
   Entry["EncodingServices"]
 > => Schema.StructWithRest(entry, [UnknownOverrideKeys]);
 
+export const TextGeneratorConfig = Schema.Struct({
+  kind: Schema.Literals(["openaiCompatible", "anthropic"]),
+  label: TrimmedNonEmptyString,
+  baseUrl: TrimmedNonEmptyString.check(
+    Schema.makeFilter((value) => {
+      try {
+        const url = new URL(value);
+        return (
+          (url.protocol === "https:" ||
+            (url.protocol === "http:" &&
+              ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))) &&
+          !url.username &&
+          !url.password &&
+          !url.hash &&
+          !url.search
+        );
+      } catch {
+        return false;
+      }
+    }),
+  ),
+  apiKey: Schema.String.pipe(Schema.withDecodingDefault(() => "")),
+  apiKeyRedacted: Schema.optional(Schema.Boolean),
+  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
+  models: Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(100)),
+});
+export type TextGeneratorConfig = typeof TextGeneratorConfig.Type;
+const TextGeneratorId = ProviderInstanceId.check(Schema.isPattern(/^textgen_/));
+
+// The current and previous 90-day comparison windows, with slack for timezone boundaries.
+export const DEFAULT_USAGE_HISTORY_RETENTION_DAYS = 182;
+export const UsageHistoryRetention = Schema.Union([PositiveInt, Schema.Literal("unlimited")]);
+export type UsageHistoryRetention = typeof UsageHistoryRetention.Type;
+
+const MobileAccessPort = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }));
+const MobileApnsConfig = Schema.Struct({
+  teamId: Schema.String.pipe(Schema.withDecodingDefault(() => "")),
+  keyId: Schema.String.pipe(Schema.withDecodingDefault(() => "")),
+  baseBundleId: Schema.String.pipe(Schema.withDecodingDefault(() => "")),
+});
+const MobileAccessSettings = Schema.Struct({
+  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+  port: Schema.NullOr(MobileAccessPort).pipe(Schema.withDecodingDefault(() => null)),
+  advertisedHost: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(() => null)),
+  confirmedInterface: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(() => null)),
+  apns: MobileApnsConfig.pipe(
+    Schema.withDecodingDefault(() => ({ teamId: "", keyId: "", baseBundleId: "" })),
+  ),
+});
+
+export const THEME_CSS_MAX_LENGTH = 100_000;
+export const MAX_ENVIRONMENT_THEMES = 32;
+const PublishedThemeId = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,63}$/));
+const EnvironmentAppearanceMode = Schema.Literals(["light", "dark", "system"]);
+const PublishedThemeColor = Schema.String.check(
+  Schema.isPattern(/^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i),
+);
+export const EnvironmentThemeDefinition = Schema.Struct({
+  version: Schema.Literal(1),
+  id: PublishedThemeId,
+  name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
+  parameters: Schema.Struct({
+    baseHue: Schema.Finite,
+    chroma: Schema.Finite,
+    contrast: Schema.Finite,
+  }),
+  overrides: Schema.optional(
+    Schema.Struct({
+      light: Schema.optional(Schema.Record(Schema.String, PublishedThemeColor)),
+      dark: Schema.optional(Schema.Record(Schema.String, PublishedThemeColor)),
+    }),
+  ),
+  css: Schema.optional(Schema.String.check(Schema.isMaxLength(THEME_CSS_MAX_LENGTH))),
+});
+export type EnvironmentThemeDefinition = typeof EnvironmentThemeDefinition.Type;
+export const EnvironmentThemeSetInput = Schema.Struct({
+  remove: Schema.optionalKey(Schema.Boolean),
+  theme: Schema.optionalKey(EnvironmentThemeDefinition),
+  themeId: Schema.optionalKey(PublishedThemeId),
+  appearance: Schema.optionalKey(EnvironmentAppearanceMode),
+});
+export type EnvironmentThemeSetInput = typeof EnvironmentThemeSetInput.Type;
+const EnvironmentThemeSelection = Schema.Struct({
+  theme: Schema.optionalKey(Schema.Struct({ value: PublishedThemeId, generation: Schema.String })),
+  appearance: Schema.optionalKey(
+    Schema.Struct({ value: EnvironmentAppearanceMode, generation: Schema.String }),
+  ),
+});
+const EnvironmentThemes = Schema.Array(EnvironmentThemeDefinition).check(
+  Schema.isMaxLength(MAX_ENVIRONMENT_THEMES),
+  Schema.makeFilter((themes) => new Set(themes.map(({ id }) => id)).size === themes.length),
+  Schema.makeFilter(
+    (themes) => new TextEncoder().encode(JSON.stringify(themes)).byteLength <= 2 * 1024 * 1024,
+  ),
+);
+
+const AgentProcessPriority = Schema.Literals(["normal", "below-normal"]);
+const AgentIdleStopMinutes = Schema.NullOr(
+  Schema.Int.check(Schema.isBetween({ minimum: 5, maximum: 1440 })),
+);
+const AgentMemoryStopGiB = Schema.NullOr(
+  Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 256 })),
+);
+
 export const ServerSettings = Schema.Struct({
+  resourceHistoryLogging: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+  agentProcessPriority: AgentProcessPriority.pipe(
+    Schema.withDecodingDefault(() => "below-normal" as const),
+  ),
+  agentIdleStopMinutes: AgentIdleStopMinutes.pipe(Schema.withDecodingDefault(() => 30)),
+  agentMemoryStopGiB: AgentMemoryStopGiB.pipe(Schema.withDecodingDefault(() => null)),
+  environmentThemes: EnvironmentThemes.pipe(Schema.withDecodingDefault(() => [])),
+  environmentThemeSelection: EnvironmentThemeSelection.pipe(Schema.withDecodingDefault(() => ({}))),
+  mobileAccess: MobileAccessSettings.pipe(
+    Schema.withDecodingDefault(() => Schema.decodeSync(MobileAccessSettings)({})),
+  ),
+  keepAwakeWhileAgentsWork: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+  textGenerators: Schema.Record(TextGeneratorId, TextGeneratorConfig).pipe(
+    Schema.withDecodingDefault(() => ({})),
+  ),
   removeAgentCreditsOnMerge: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   autoSettleOnPullRequestMerge: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   autoSettleAfterDays: AutoSettleAfterDays.pipe(Schema.withDecodingDefault(() => null)),
   autoSettleKeepPullRequests: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
   usagePriceOverrides: Schema.Array(UsagePriceOverride).pipe(Schema.withDecodingDefault(() => [])),
+  usageLocalProviderHistory: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+  usageCursorAccountHistory: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+  usageListPricing: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   usageModelAliases: UsageModelAliases.pipe(Schema.withDecodingDefault(() => ({}))),
+  usageHistoryRetentionDays: UsageHistoryRetention.pipe(
+    Schema.withDecodingDefault(() => DEFAULT_USAGE_HISTORY_RETENTION_DAYS),
+  ),
   usageMonthlyBudget: Schema.NullOr(UsageMonthlyBudget).pipe(
     Schema.withDecodingDefault(() => null),
   ),
   /** Background account-limit sampling for quota history and forecasts. */
   usageBackgroundSampling: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
+  /**
+   * Refuse shell commands that corporate endpoint-security software tends to treat as hostile (all-process
+   * listings, scanning another vendor's binary, reading other agents' or secret home folders, bulk deletes
+   * outside the thread's folder). Covers Claude, Cursor, Antigravity, Grok and custom ACP agents: F5 checks each command
+   * before it runs, or before it answers the agent's permission request for it. Not a sandbox.
+   */
+  endpointSafeCommands: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   autoResumeUsageLimitedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   resumeActiveTurnsAfterRestart: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   defaultRuntimeMode: RuntimeMode.pipe(Schema.withDecodingDefault(() => "full-access" as const)),
@@ -536,6 +736,9 @@ export const ServerSettings = Schema.Struct({
   enableClaudePromptSuggestions: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   enableAssistantStreaming: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
   enableProviderUpdateChecks: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
+  enableRemoteModelManifest: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+  /** HTML pages agents show may send a confirmed message and tell the agent their state. */
+  htmlRenderInteractivity: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   defaultThreadEnvMode: ThreadEnvMode.pipe(
     Schema.withDecodingDefault(() => "local" as const satisfies ThreadEnvModeType),
   ),
@@ -600,13 +803,17 @@ export const ServerSettings = Schema.Struct({
   ),
   /** Global within this profile. Fast masking can miss fields omitted by accessibility. */
   computerUsePasswordMasking: ComputerPasswordMasking.pipe(
-    Schema.withDecodingDefault(() => "fast" as const),
+    Schema.withDecodingDefault(() => "conservative" as const),
   ),
   /** Allow agents to request control of apps. Each app still requires approval. */
   enableAgentComputerUse: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
   autoPullDefaultBranch: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+  /** Extends existing GitHub shell PR linking to GitLab; opt-in automatic behavior. */
+  autoLinkShellCreatedMergeRequests: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   /** Upstream tracking schedule and models. Local only; a checked-in file never sets it. */
   upstreamPorts: UpstreamPortsSettings.pipe(Schema.withDecodingDefault(() => ({}))),
+  /** How far agents take approved work on their own. Local only; a checked-in file never sets it. */
+  shipPolicy: ShipPolicy.pipe(Schema.withDecodingDefault(() => ({}))),
   /**
    * How GitHub API requests travel: f5's HTTP client, or `gh api` as before
    * the HTTP move. "gh" is a fallback kept for one release.
@@ -625,7 +832,7 @@ export const ServerSettings = Schema.Struct({
     cursor: CursorSettings.pipe(Schema.withDecodingDefault(() => ({}))),
     opencode: OpenCodeSettings.pipe(Schema.withDecodingDefault(() => ({}))),
     grok: GrokSettings.pipe(Schema.withDecodingDefault(() => ({}))),
-    antigravity: AntigravitySettings.pipe(Schema.withDecodingDefault(() => ({}))),
+    antigravity: LegacyAntigravitySettings.pipe(Schema.withDecodingDefault(() => ({}))),
     muse: MuseSettings.pipe(Schema.withDecodingDefault(() => ({}))),
   }).pipe(Schema.withDecodingDefault(() => ({}))),
   // New driver-agnostic instance map. Keyed by `ProviderInstanceId`; values
@@ -647,7 +854,13 @@ export const ServerSettings = Schema.Struct({
     ),
   }).pipe(Schema.withDecodingDefault(() => ({}))),
   agentBridge: AgentBridgeSettings.pipe(Schema.withDecodingDefault(() => ({}))),
-});
+}).check(
+  Schema.makeFilter((settings) =>
+    Object.keys(settings.textGenerators).every(
+      (id) => !Object.hasOwn(settings.providerInstances, id),
+    ),
+  ),
+);
 export type ServerSettings = typeof ServerSettings.Type;
 
 export const DEFAULT_SERVER_SETTINGS: ServerSettings = Schema.decodeSync(ServerSettings)({});
@@ -682,6 +895,7 @@ const ModelSelectionPatch = Schema.Struct({
 });
 
 const CodexSettingsPatch = Schema.Struct({
+  modelProvider: Schema.optionalKey(TrimmedNonEmptyString),
   enabled: Schema.optionalKey(Schema.Boolean),
   binaryPath: Schema.optionalKey(Schema.String),
   homePath: Schema.optionalKey(Schema.String),
@@ -705,6 +919,7 @@ const ClaudeSettingsPatch = Schema.Struct({
 });
 
 const CursorSettingsPatch = Schema.Struct({
+  harness: Schema.optionalKey(CursorHarness),
   enabled: Schema.optionalKey(Schema.Boolean),
   binaryPath: Schema.optionalKey(Schema.String),
   apiEndpoint: Schema.optionalKey(Schema.String),
@@ -740,15 +955,38 @@ const PrHubSettingsPatch = Schema.Struct({
 });
 
 export const ServerSettingsPatch = Schema.Struct({
+  resourceHistoryLogging: Schema.optionalKey(Schema.Boolean),
+  agentProcessPriority: Schema.optionalKey(AgentProcessPriority),
+  agentIdleStopMinutes: Schema.optionalKey(AgentIdleStopMinutes),
+  agentMemoryStopGiB: Schema.optionalKey(AgentMemoryStopGiB),
+  environmentThemes: Schema.optionalKey(EnvironmentThemes),
+  environmentThemeSelection: Schema.optionalKey(EnvironmentThemeSelection),
+  mobileAccess: Schema.optionalKey(
+    Schema.Struct({
+      enabled: Schema.optionalKey(Schema.Boolean),
+      port: Schema.optionalKey(Schema.NullOr(MobileAccessPort)),
+      advertisedHost: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      confirmedInterface: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      apns: Schema.optionalKey(MobileApnsConfig),
+    }),
+  ),
+  keepAwakeWhileAgentsWork: Schema.optionalKey(Schema.Boolean),
+  htmlRenderInteractivity: Schema.optionalKey(Schema.Boolean),
+  textGenerators: Schema.optionalKey(Schema.Record(TextGeneratorId, TextGeneratorConfig)),
   removeAgentCreditsOnMerge: Schema.optionalKey(Schema.Boolean),
   autoSettleOnPullRequestMerge: Schema.optionalKey(Schema.Boolean),
   autoSettleAfterDays: Schema.optionalKey(AutoSettleAfterDays),
   autoSettleKeepPullRequests: Schema.optionalKey(Schema.Boolean),
   usagePriceOverrides: Schema.optionalKey(Schema.Array(UsagePriceOverride)),
+  usageLocalProviderHistory: Schema.optionalKey(Schema.Boolean),
+  usageCursorAccountHistory: Schema.optionalKey(Schema.Boolean),
+  usageListPricing: Schema.optionalKey(Schema.Boolean),
   /** Replaces every mapping. */
   usageModelAliases: Schema.optionalKey(UsageModelAliases),
+  usageHistoryRetentionDays: Schema.optionalKey(UsageHistoryRetention),
   usageMonthlyBudget: Schema.optionalKey(Schema.NullOr(UsageMonthlyBudget)),
   usageBackgroundSampling: Schema.optionalKey(Schema.Boolean),
+  endpointSafeCommands: Schema.optionalKey(Schema.Boolean),
   autoResumeUsageLimitedThreads: Schema.optionalKey(Schema.Boolean),
   resumeActiveTurnsAfterRestart: Schema.optionalKey(Schema.Boolean),
   defaultRuntimeMode: Schema.optionalKey(RuntimeMode),
@@ -762,6 +1000,7 @@ export const ServerSettingsPatch = Schema.Struct({
   enableClaudePromptSuggestions: Schema.optionalKey(Schema.Boolean),
   enableAssistantStreaming: Schema.optionalKey(Schema.Boolean),
   enableProviderUpdateChecks: Schema.optionalKey(Schema.Boolean),
+  enableRemoteModelManifest: Schema.optionalKey(Schema.Boolean),
   defaultThreadEnvMode: Schema.optionalKey(ThreadEnvMode),
   addProjectBaseDirectory: Schema.optionalKey(Schema.String),
   projectsRoot: Schema.optionalKey(Schema.String),
@@ -788,8 +1027,10 @@ export const ServerSettingsPatch = Schema.Struct({
   computerUseBackend: Schema.optionalKey(Schema.Literals(["auto", "f5"])),
   computerUseExecutionMode: Schema.optionalKey(ComputerUseExecutionMode),
   computerUsePasswordMasking: Schema.optionalKey(ComputerPasswordMasking),
+  autoLinkShellCreatedMergeRequests: Schema.optionalKey(Schema.Boolean),
   autoPullDefaultBranch: Schema.optionalKey(Schema.Boolean),
   upstreamPorts: Schema.optionalKey(UpstreamPortsSettingsPatch),
+  shipPolicy: Schema.optionalKey(ShipPolicyPatch),
   githubTransport: Schema.optionalKey(GitHubTransport),
   observability: Schema.optionalKey(
     Schema.Struct({
@@ -858,6 +1099,7 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "enableAgentComputerUse",
   "autoPullDefaultBranch",
   "upstreamPorts",
+  "shipPolicy",
 ] as const satisfies ReadonlyArray<keyof ServerSettings>;
 export type ProjectScopedServerSettingKey = (typeof PROJECT_SCOPED_SERVER_SETTING_KEYS)[number];
 export const ProjectSettingSource = Schema.Literals([
@@ -876,6 +1118,17 @@ export const ProjectSkillScanWarning = Schema.Struct({
 });
 export type ProjectSkillScanWarning = typeof ProjectSkillScanWarning.Type;
 export const ProjectSettingsResult = Schema.Struct({
+  ignoredCheckedIn: Schema.optional(
+    Schema.Record(
+      Schema.Literals(PROJECT_SCOPED_SERVER_SETTING_KEYS),
+      Schema.optionalKey(
+        Schema.Struct({
+          requested: Schema.Unknown,
+          sourceFile: Schema.Literals(["f5.json", "t3.json"]),
+        }),
+      ),
+    ),
+  ),
   skillScanWarnings: Schema.optional(Schema.Array(ProjectSkillScanWarning)),
   settings: ServerSettings,
   sources: Schema.Record(Schema.Literals(PROJECT_SCOPED_SERVER_SETTING_KEYS), ProjectSettingSource),

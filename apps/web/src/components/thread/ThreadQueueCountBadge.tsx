@@ -5,7 +5,9 @@ import {
   useNextTurnQueueBadge,
   useNextTurnQueueCount,
   useNextTurnQueueScheduledResumeAt,
+  useNextTurnQueueStore,
 } from "../../nextTurnQueueStore";
+import { describeQueueReason } from "../chat/NextTurnQueuePanel.logic";
 import { cn } from "../../lib/utils";
 import { Badge } from "../ui/badge";
 
@@ -28,6 +30,13 @@ export function ThreadQueueCountBadge({
   const count = useNextTurnQueueCount(threadId);
   const scheduledResumeAt = useNextTurnQueueScheduledResumeAt(threadId);
   const badge = useNextTurnQueueBadge(threadId);
+  const reason = useNextTurnQueueStore((state) => {
+    const snapshot = state.byThreadId[threadId]?.snapshot;
+    if (snapshot)
+      return describeQueueReason(snapshot.holds[0]?.reasonCode ?? null, snapshot.holds[0]?.detail);
+    const summary = state.summary.threads.find((entry) => entry.threadId === threadId);
+    return describeQueueReason(summary?.holdReasons[0] ?? null);
+  });
 
   if (badge === "none") return null;
 
@@ -45,7 +54,7 @@ export function ThreadQueueCountBadge({
       variant={badge === "paused" ? "warning" : "secondary"}
       size="sm"
       aria-label={label}
-      title={label}
+      title={reason ? `${label}. ${reason}` : label}
       className={cn("shrink-0 rounded-full px-1.5 tabular-nums", compact && "gap-0.5", className)}
     >
       {emptyPaused ? (

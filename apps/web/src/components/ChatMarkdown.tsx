@@ -1,5 +1,6 @@
 import { suffixSince, type TextRevision } from "../lib/streamingTextRevision";
 import { useOpenLink } from "../hooks/useOpenLink";
+import { backendAttachmentUrl } from "../lib/backendAttachmentUrl";
 import { useExternalLinkContextMenu } from "../hooks/useExternalLinkContextMenu";
 import { PrLinkPreview } from "./prHub/PrLinkPreview";
 import { ChatAssetImage } from "./ChatAssetImage";
@@ -41,7 +42,10 @@ import { flushSync } from "react-dom";
 import type { Components, ExtraProps } from "react-markdown";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { useDiffWordWrap } from "../appSettings";
+import { useDiffWordWrap, useAppSettingsSelector } from "../appSettings";
+import { remarkMath } from "../lib/remarkMath";
+import { MarkdownMath } from "./chat/MarkdownMath";
+import { readSelectedMarkdownText, readSelectedMarkdownHtml } from "../lib/assistantQuoteSelection";
 import { openMarkdownFileLink } from "../lib/openMarkdownFileLink";
 import { showLocalPathContextMenu } from "../lib/localPathContextMenu";
 import { resolveDiffThemeName, type DiffThemeName } from "../lib/diffRendering";
@@ -58,16 +62,22 @@ import {
   type StreamingMarkdownState,
 } from "../lib/streamingMarkdown";
 import { useFileNavigation } from "../fileNavigationContext";
+import { nativeFileDrag } from "../lib/nativeFileDrag";
+import { readNativeApi } from "../nativeApi";
+import { findWorkspaceBasenameFile } from "../lib/workspaceBasename";
 import { useTheme } from "../hooks/useTheme";
 import {
   collectMarkdownLinkHrefs,
   chatMarkdownUrlTransform,
   isMarkdownFileLinkLabel,
   resolveMarkdownFileLinkMeta,
+  resolveMarkdownFileEditorTarget,
   type MarkdownFileLinkMeta,
 } from "../markdown-links";
 import { VscodeEntryIcon } from "./chat/VscodeEntryIcon";
 import { ThreadReferenceChip } from "./chat/ThreadReferenceChip";
+import { ModelMentionChip } from "./chat/ModelMentionChip";
+import { remarkModelMentions } from "../lib/remarkModelMentions";
 import { threadIdOfThreadReferenceUrl } from "@t3tools/shared/threadReferences";
 import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "./ui/tooltip";
 import { SurfaceErrorBoundary } from "./ui/SurfaceErrorBoundary";
@@ -146,8 +156,10 @@ function extractCodeBlock(
 
   const onlyChild = childNodes[0];
   if (
-    !isValidElement<{ className?: string; children?: ReactNode }>(onlyChild) ||
-    onlyChild.type !== "code"
+    !isValidElement<{ className?: string; children?: ReactNode; node?: { tagName?: string } }>(
+      onlyChild,
+    ) ||
+    (onlyChild.type !== "code" && onlyChild.props.node?.tagName !== "code")
   ) {
     return null;
   }
@@ -248,6 +260,16 @@ function MarkdownFileChip({
           render={
             <a
               {...anchorProps}
+              {...nativeFileDrag(meta.filePath, async () => {
+                const api = readNativeApi();
+                const { line: _line, column: _column, ...file } = meta;
+                return resolveMarkdownFileEditorTarget(
+                  { ...file, targetPath: file.filePath },
+                  cwd,
+                  (name) =>
+                    api && cwd ? findWorkspaceBasenameFile(api, cwd, name) : Promise.resolve(null),
+                );
+              })}
               // Keep the original href (typically a `file://` URI) so
               // cmd/ctrl-click or middle-click falls back to the
               // browser's default file-URL handling rather than
@@ -730,6 +752,23 @@ const MarkdownContainer = memo(function MarkdownContainer(props: {
     <div
       className="chat-markdown w-full min-w-0 leading-relaxed text-foreground"
       data-streaming={props.streaming ? "true" : undefined}
+      onCopy={(event) => {
+        const selection = window.getSelection();
+        if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return;
+        const range = selection.getRangeAt(0);
+        const root =
+          event.currentTarget.closest('[data-message-role="assistant"]') ?? event.currentTarget;
+        if (!root.contains(range.commonAncestorContainer)) return;
+        if (
+          !Array.from(root.querySelectorAll("[data-markdown-copy]")).some((node) =>
+            range.intersectsNode(node),
+          )
+        )
+          return;
+        event.clipboardData.setData("text/plain", readSelectedMarkdownText(root, range));
+        event.clipboardData.setData("text/html", readSelectedMarkdownHtml(range));
+        event.preventDefault();
+      }}
     >
       {props.children}
     </div>
@@ -777,6 +816,7 @@ const RenderedMarkdownFragment = memo(function RenderedMarkdownFragment(props: {
   // would remount every element of the active block, including rendered diagrams.
   const textRef = useRef(text);
   textRef.current = text;
+  const mathEnabled = useAppSettingsSelector((settings) => settings.mathRenderingEnabled);
   const wordWrap = useDiffWordWrap();
   const { resolvedTheme } = useTheme();
   const diffThemeName = resolveDiffThemeName(resolvedTheme);
@@ -798,6 +838,21 @@ const RenderedMarkdownFragment = memo(function RenderedMarkdownFragment(props: {
         ) : null;
       },
       a({ node: _node, href, children, ...props }) {
+        if (href?.startsWith("f5://model/")) {
+          const parts = href.slice("f5://model/".length).split("/");
+          if (parts.length === 2) {
+            try {
+              return (
+                <ModelMentionChip
+                  instanceId={decodeURIComponent(parts[0]!)}
+                  model={decodeURIComponent(parts[1]!)}
+                />
+              );
+            } catch {
+              /* Preserve malformed text. */
+            }
+          }
+        }
         // A thread reference only navigates; it never grants the agent access to the thread.
         const referencedThreadId = href ? threadIdOfThreadReferenceUrl(href) : null;
         if (referencedThreadId)
@@ -836,7 +891,11 @@ const RenderedMarkdownFragment = memo(function RenderedMarkdownFragment(props: {
               target="_blank"
               rel="noreferrer"
               onClick={(event) => {
-                if (!href || event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0)
+                if (!href || event.button !== 0) return;
+                if (
+                  (event.metaKey || event.ctrlKey || event.shiftKey) &&
+                  !backendAttachmentUrl(href)
+                )
                   return;
                 event.preventDefault();
                 // Option/Alt-click leaves the app like the other modifiers. Chromium would
@@ -845,6 +904,11 @@ const RenderedMarkdownFragment = memo(function RenderedMarkdownFragment(props: {
                 void openLink(href, event.altKey ? { external: true } : undefined).catch(
                   () => undefined,
                 );
+              }}
+              onAuxClick={(event) => {
+                if (!href || event.button !== 1 || !backendAttachmentUrl(href)) return;
+                event.preventDefault();
+                void openLink(href).catch(() => undefined);
               }}
               onContextMenu={(event) => openLinkContextMenu(event, href)}
             >
@@ -882,6 +946,17 @@ const RenderedMarkdownFragment = memo(function RenderedMarkdownFragment(props: {
           labeledChip
         );
       },
+      code({ node: _node, className, children, ...props }) {
+        if (mathEnabled && className?.includes("math-inline"))
+          return <MarkdownMath tex={nodeToPlainText(children)} display={false} />;
+        if (mathEnabled && className?.includes("math-display"))
+          return <MarkdownMath tex={nodeToPlainText(children)} display />;
+        return (
+          <code className={className} {...props}>
+            {children}
+          </code>
+        );
+      },
       pre({ node, children, ...props }) {
         const codeBlock = extractCodeBlock(children);
         if (!codeBlock) {
@@ -889,6 +964,20 @@ const RenderedMarkdownFragment = memo(function RenderedMarkdownFragment(props: {
         }
 
         const language = extractFenceLanguage(codeBlock.className);
+        if (
+          mathEnabled &&
+          language === "math" &&
+          (mode === "settled" ||
+            codeBlock.className?.includes("math-display") ||
+            hasClosedCodeFence(
+              textRef.current,
+              node?.position?.start.offset,
+              node?.position?.end.offset,
+              codeBlock.code,
+            ))
+        ) {
+          return <MarkdownMath tex={codeBlock.code} display />;
+        }
         const isClosedFence = () =>
           hasClosedCodeFence(
             textRef.current,
@@ -992,6 +1081,7 @@ const RenderedMarkdownFragment = memo(function RenderedMarkdownFragment(props: {
       mode,
       resolvedTheme,
       wordWrap,
+      mathEnabled,
       openLink,
       openLinkContextMenu,
     ],
@@ -1001,7 +1091,9 @@ const RenderedMarkdownFragment = memo(function RenderedMarkdownFragment(props: {
     <CodeBlockFoldContext value={foldCodeBlocks}>
       <ReactMarkdown
         remarkPlugins={[
+          ...(mathEnabled ? [remarkMath] : []),
           remarkGfm,
+          remarkModelMentions,
           remarkGfmAlerts,
           remarkKeepWindowsPaths,
           [remarkIssueReferences, repositoryLinks],

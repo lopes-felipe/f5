@@ -51,6 +51,14 @@ function parseLease(value: unknown): Lease {
       : {}),
   };
 }
+export async function readLauncherLease(root: string): Promise<Lease | undefined> {
+  try {
+    return parseLease(await readJson(path.join(root, "launcher.json")));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
 export async function acquireLauncherLease(
   root: string,
   probeBirth: (pid: number) => Promise<string> = processBirth,

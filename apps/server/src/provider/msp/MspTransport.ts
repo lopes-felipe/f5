@@ -1,4 +1,10 @@
 import { ServerShutdown } from "../../shutdown.ts";
+import {
+  agentInvocation,
+  type AgentLaunchPolicy,
+  trackAgentProcess,
+} from "../AgentProcessPolicy.ts";
+import type { ProcessOwner } from "../../resources/processOwners.ts";
 /**
  * MspTransport — the SDK's `DuplexTransport` over an Effect-spawned
  * `muse serve` child process.
@@ -38,6 +44,8 @@ export interface MspTransportHandle {
 }
 
 export interface MspTransportOptions {
+  readonly owner?: ProcessOwner;
+  readonly processPriority?: () => AgentLaunchPolicy;
   readonly binaryPath: string;
   readonly args: ReadonlyArray<string>;
   readonly cwd: string;
@@ -137,19 +145,28 @@ export const makeMspTransport = Effect.fn("makeMspTransport")(function* (
       ? budget
       : Math.min(budget, Math.max(0, shutdown.deadline - Date.now()));
   const scope = yield* Scope.Scope;
-  const invocation = yield* resolveMuseInvocation(
+  const resolved = yield* resolveMuseInvocation(
     options.binaryPath,
     [...options.args],
     options.environment,
     options.cwd,
   );
-  const handle = yield* spawner.spawn(
-    ChildProcess.make(invocation.file, [...invocation.args], {
-      cwd: options.cwd,
-      env: options.environment,
-      extendEnv: false,
-    }),
-  );
+  const policy = options.processPriority?.() ?? { priority: "normal" as const, nicePath: null };
+  const invocation = options.owner ? agentInvocation(resolved, policy) : resolved;
+  const spawnedAt = Date.now();
+  const handle = yield* spawner
+    .spawn(
+      ChildProcess.make(invocation.file, [...invocation.args], {
+        cwd: options.cwd,
+        env: options.environment,
+        extendEnv: false,
+      }),
+    )
+    .pipe(
+      Effect.tap((handle) =>
+        options.owner ? trackAgentProcess(handle, options.owner, policy, spawnedAt) : Effect.void,
+      ),
+    );
 
   const incoming = new ChunkChannel();
   let processExited = false;

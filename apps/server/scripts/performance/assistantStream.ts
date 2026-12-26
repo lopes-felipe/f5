@@ -92,6 +92,7 @@ function makeProviderService() {
     respondToRequest: () => unsupported(),
     respondToUserInput: () => unsupported(),
     respondToElicitation: () => unsupported(),
+    stopSessionIf: () => Effect.succeed(false),
     stopSession: () => unsupported(),
     listStartingWorkspaces: () => Effect.succeed([]),
     listSessions: () => Effect.succeed([...sessions]),

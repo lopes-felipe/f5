@@ -1,4 +1,6 @@
 "use client";
+import { projectChoices } from "../lib/projectChoices";
+import { updateProjectVisibility } from "./ProjectPinButton";
 
 import { resolvePastedPath } from "@t3tools/shared/path";
 
@@ -11,25 +13,32 @@ import {
 import { useComposerDraftStore } from "../composerDraftStore";
 import { openProjectCreateNewDialog } from "./ProjectCreateNewController";
 import { useTheme } from "../hooks/useTheme";
-import { getAvailableThemePalettes } from "../themePalette";
+import { getThemePalettes } from "../themePalette";
+import { serverConfigQueryOptions } from "../lib/serverReactQuery";
 
 import {
   type FilesystemBrowseResult,
   type ProjectContentMatch,
   type ProjectId,
   type ProjectEntry,
+  WS_METHODS,
+  type RemoteEnvironmentView,
 } from "@t3tools/contracts";
 import { useDebouncedValue } from "@tanstack/react-pacer";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { resolveDefaultProviderModelSelection } from "../providerInstances";
 import { MODEL_FAVORITE_SAVE_EVENT } from "../favoritePresets";
-import { useLocation, useNavigate } from "@tanstack/react-router";
+import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
+import { preloadAppRoute } from "../hooks/usePreloadRouteOnIntent";
 import {
   ArrowDownIcon,
   ArrowLeftIcon,
   ArrowUpIcon,
   ActivityIcon,
+  ArchiveIcon,
+  Columns2Icon,
   CornerLeftUpIcon,
+  DownloadIcon,
   FileIcon,
   FolderIcon,
   FolderPlusIcon,
@@ -42,10 +51,12 @@ import {
   RocketIcon,
   RotateCcwIcon,
   SearchIcon,
+  ServerIcon,
   SettingsIcon,
   SquarePenIcon,
   StarIcon,
   Trash2Icon,
+  UploadIcon,
 } from "lucide-react";
 import {
   lazy,
@@ -95,8 +106,8 @@ import {
 } from "../lib/projectReactQuery";
 import { resolveShortcutCommand, useServerKeybindings } from "../keybindings";
 import { openFileRightPanelSurface, setSearchParamsForSurface } from "../rightPanelNavigation";
+import { canOpenThreadBeside, openThreadBeside } from "../lib/splitThreads";
 import { buildGlobalSearchQueryInput, parseGlobalSearchQuery } from "../lib/globalSearchQuery";
-import { formatRelativeTimeLabel } from "../lib/relativeTime";
 import { useStore } from "../store";
 import { liveThreadActivityAt, selectThreadById, useThreadSummaries } from "../threadSelectors";
 import { selectThreadTerminalState, useTerminalStateStore } from "../terminalStateStore";
@@ -124,6 +135,8 @@ import {
   RECENT_THREAD_LIMIT,
 } from "./CommandPalette.logic";
 import { CommandPaletteResults, scrollCommandPaletteRowIntoView } from "./CommandPaletteResults";
+import { useSettingsTransferRequest } from "./settings/settingsTransferRequest";
+import { useCommandPaletteSettingsItems } from "./useCommandPaletteSettingsItems";
 import { resolveSettingsNavigationSearch } from "./settings/settingsRouting";
 import { resolvePrimaryNewThreadProjectId } from "./Sidebar.logic";
 import {
@@ -138,6 +151,12 @@ import { Button } from "./ui/button";
 import { Kbd, KbdGroup } from "./ui/kbd";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./ui/select";
 import { toastManager } from "./ui/toast";
+import { remoteEnvironmentRequest, useRemoteEnvironments } from "../remoteEnvironments";
+import {
+  remoteEnvironmentPaletteActions,
+  runRemoteEnvironmentPaletteAction,
+} from "../remoteEnvironmentStatus";
+import { openAddRemoteDialog } from "./RemoteEnvironmentDialogHost";
 import { useNextTurnQueueStore } from "../nextTurnQueueStore";
 import { HighlightedText } from "./HighlightedText";
 import { ProjectIcon } from "./ProjectIcon";
@@ -309,10 +328,12 @@ function OpenCommandPaletteDialog(props: {
 }) {
   const location = useLocation();
   const navigate = useNavigate();
+  const router = useRouter();
   const setOpen = useCommandPaletteStore((store) => store.setOpen);
   const openIntent = useCommandPaletteStore((store) => store.openIntent);
   const clearOpenIntent = useCommandPaletteStore((store) => store.clearOpenIntent);
   const openWorkflowCreateDialog = useWorkflowCreateDialogStore((store) => store.open);
+  const remoteEnvironments = useRemoteEnvironments();
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query);
   const isContentPrefix = props.surfaceMode === "command" && deferredQuery.startsWith("?");
@@ -328,10 +349,17 @@ function OpenCommandPaletteDialog(props: {
   const [highlightedItemValue, setHighlightedItemValue] = useState<string | null>(null);
   const resultListRef = useRef<LegendListRef | null>(null);
   const settings = useAppSettingsSelector(selectCommandPaletteSettings);
+  const { data: environmentThemes } = useQuery({
+    ...serverConfigQueryOptions(),
+    select: (config) => config.settings?.environmentThemes,
+  });
   const { theme, setTheme } = useTheme();
   const { activeDraftThread, activeThread, handleNewThread, routeThreadId } = useHandleNewThread();
   const projects = useStore((store) => store.projects);
-  const listedProjects = useMemo(() => withoutScratchProjects(projects), [projects]);
+  const listedProjects = useMemo(
+    () => projectChoices(withoutScratchProjects(projects)),
+    [projects],
+  );
   const startScratchThread = useStartScratchThread();
   const threads = useThreadSummaries();
   const planningWorkflows = useStore((store) => store.planningWorkflows);
@@ -341,6 +369,19 @@ function OpenCommandPaletteDialog(props: {
   const activeSession = useStore((store) =>
     activeThread ? (selectThreadById(store, activeThread.id)?.session ?? null) : null,
   );
+  const retryCheckpointTurnId = useStore((store) => {
+    const thread = activeThread ? selectThreadById(store, activeThread.id) : null;
+    const latest = thread?.latestTurn;
+    if (!thread || !latest?.processingQuiescedAt || thread.session?.activeTurnId) return null;
+    const lastCapture = thread.activities.findLast(
+      (activity) =>
+        activity.turnId === latest.turnId &&
+        (activity.kind === "checkpoint.capture.failed" || activity.kind === "checkpoint.captured"),
+    );
+    return lastCapture?.kind === "checkpoint.capture.failed" && lastCapture.tone === "error"
+      ? latest.turnId
+      : null;
+  });
   const activeQueueSnapshot = useNextTurnQueueStore((store) =>
     activeThread ? (store.byThreadId[activeThread.id]?.snapshot ?? null) : null,
   );
@@ -461,6 +502,7 @@ function OpenCommandPaletteDialog(props: {
   const fileSearchQuery = useQuery(
     projectSearchEntriesQueryOptions({
       cwd: searchWorkspaceCwd,
+      environmentId: searchProject?.environmentId,
       query: activeFileSearchQuery,
       enabled: canSearchFiles && (searchMode === "files" || activeFileSearchQuery.length > 0),
       limit: FILE_SEARCH_LIMIT,
@@ -642,7 +684,7 @@ function OpenCommandPaletteDialog(props: {
   const projectThreadItems = useMemo(
     () =>
       buildNewThreadInProjectItems({
-        projects,
+        projects: projectChoices(projects),
         currentProjectId,
         noProjectItem: {
           kind: "action" as const,
@@ -758,6 +800,12 @@ function OpenCommandPaletteDialog(props: {
   );
 
   const openGlobalSearchResult = useOpenGlobalSearchResult();
+  const closePalette = useCallback(() => setOpen(false), [setOpen]);
+  const settingsItems = useCommandPaletteSettingsItems({
+    query: effectiveQuery,
+    enabled: searchMode === "all" && currentView === null && !isActionsOnly,
+    onClose: closePalette,
+  });
 
   const globalSearchItems = useMemo<CommandPaletteActionItem[]>(
     () =>
@@ -773,7 +821,7 @@ function OpenCommandPaletteDialog(props: {
         ]
           .filter((part): part is string => Boolean(part))
           .join(" · "),
-        timestamp: formatRelativeTimeLabel(result.createdAt),
+        timestampAt: result.createdAt,
         icon:
           result.kind === "fileChange" ? (
             <FileIcon className={ITEM_ICON_CLASS} />
@@ -900,6 +948,30 @@ function OpenCommandPaletteDialog(props: {
     });
 
   if (projects.length > 0) {
+    for (const project of listedProjects) {
+      actionItems.push(
+        {
+          kind: "action",
+          value: `project-pin:${project.id}`,
+          title: `${project.pinned ? "Unpin" : "Pin"} project ${project.name}`,
+          searchTerms: ["project", "pin", "favorite", project.name],
+          icon: <FolderIcon className={ITEM_ICON_CLASS} />,
+          run: async () => {
+            await updateProjectVisibility(project.id, { pinned: !project.pinned });
+          },
+        },
+        {
+          kind: "action",
+          value: `project-archive:${project.id}`,
+          title: `Archive project ${project.name}`,
+          searchTerms: ["project", "archive", project.name],
+          icon: <FolderIcon className={ITEM_ICON_CLASS} />,
+          run: async () => {
+            await updateProjectVisibility(project.id, { archived: true });
+          },
+        },
+      );
+    }
     const activeProjectTitle = newThreadProjectId
       ? (projectTitleById.get(newThreadProjectId) ?? null)
       : null;
@@ -972,6 +1044,39 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
+  if (activeThreadId) {
+    // Split view: the same rule as the sidebar and drag to split.
+    const besideThreads = sortedActiveThreads.filter((thread) =>
+      canOpenThreadBeside(activeThreadId, thread.id),
+    );
+    if (besideThreads.length > 0) {
+      actionItems.push({
+        kind: "submenu",
+        value: "action:open-thread-beside",
+        searchTerms: ["open beside", "split", "side by side", "thread", "compare"],
+        title: "Open thread beside...",
+        icon: <Columns2Icon className={ITEM_ICON_CLASS} />,
+        addonIcon: <Columns2Icon className={ADDON_ICON_CLASS} />,
+        // Typing a thread title must keep navigating to it, not split it in first.
+        excludeFromNestedSearch: true,
+        groups: [
+          {
+            value: "beside-threads",
+            label: "Threads",
+            items: buildThreadActionItems({
+              threads: besideThreads,
+              projectTitleById,
+              icon: <MessageSquareIcon className={ITEM_ICON_CLASS} />,
+              runThread: async (thread) => {
+                openThreadBeside(activeThreadId, thread.id);
+              },
+            }).map((item) => ({ ...item, value: `beside:${item.value}` })),
+          },
+        ],
+      });
+    }
+  }
+
   if (!newThreadProjectIsScratch)
     actionItems.push({
       kind: "action",
@@ -1001,7 +1106,11 @@ function OpenCommandPaletteDialog(props: {
           : threadWorkspaceCwd(activeThread ?? activeDraftThread, project);
         const status = cwd
           ? await ensureNativeApi()
-              .git.status({ cwd, includeRemote: false })
+              .git.status({
+                cwd,
+                environmentId: project?.environmentId ?? "local",
+                includeRemote: false,
+              })
               .catch(() => null)
           : null;
         await copyPromptLink(
@@ -1043,6 +1152,38 @@ function OpenCommandPaletteDialog(props: {
       openProjectCreateNewDialog();
     },
   });
+
+  if (remoteEnvironments.enabled)
+    for (const action of remoteEnvironmentPaletteActions(remoteEnvironments.rows))
+      actionItems.push({
+        kind: "action",
+        value: action.value,
+        title: action.title,
+        searchTerms: action.searchTerms,
+        icon:
+          action.kind === "settings" ? (
+            <SettingsIcon className={ITEM_ICON_CLASS} />
+          ) : (
+            <ServerIcon className={ITEM_ICON_CLASS} />
+          ),
+        run: () =>
+          runRemoteEnvironmentPaletteAction(action, {
+            connect: (id) =>
+              remoteEnvironmentRequest<readonly RemoteEnvironmentView[]>(
+                WS_METHODS.environmentsConnect,
+                { id },
+              ),
+            disconnect: (id) => remoteEnvironmentRequest(WS_METHODS.environmentsDisconnect, { id }),
+            openSettings: () => navigate({ to: "/settings", search: { category: "environments" } }),
+            openAddRemote: () => openAddRemoteDialog(),
+            toastError: (title, description) =>
+              toastManager.add({
+                type: "error",
+                title,
+                ...(description ? { description } : {}),
+              }),
+          }),
+      });
 
   if (activeThread && activeQueueSnapshot && activeQueueSnapshot.items.length > 0) {
     actionItems.push(
@@ -1098,6 +1239,34 @@ function OpenCommandPaletteDialog(props: {
       },
     );
   }
+
+  if (activeThread && retryCheckpointTurnId) {
+    actionItems.push({
+      kind: "action",
+      value: "action:retry-checkpoint",
+      title: "Retry checkpoint capture from current files",
+      searchTerms: ["checkpoint", "save files", "retry", "rewind"],
+      icon: <RotateCcwIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await ensureNativeApi().orchestration.retryCheckpointCapture({
+          threadId: activeThread.id,
+          turnId: retryCheckpointTurnId,
+        });
+        toastManager.add({ type: "success", title: "Checkpoint saved" });
+      },
+    });
+  }
+  actionItems.push({
+    kind: "action",
+    value: "action:queued-turns",
+    searchTerms: ["queue", "held turns", "resume"],
+    title: "View queued turns",
+    icon: <HomeIcon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      await navigate({ to: "/", hash: "queued-turns" });
+      document.getElementById("queued-turns")?.focus();
+    },
+  });
 
   if (location.pathname !== "/") {
     actionItems.push({
@@ -1207,6 +1376,65 @@ function OpenCommandPaletteDialog(props: {
     },
     {
       kind: "action",
+      value: "action:system",
+      title: "Open system status",
+      searchTerms: [
+        "system",
+        "status",
+        "performance",
+        "storage",
+        "disk",
+        "health",
+        "memory",
+        "cpu",
+      ],
+      icon: <ActivityIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({ to: "/system" });
+      },
+    },
+    {
+      kind: "action",
+      value: "action:export-settings",
+      title: "Export settings",
+      searchTerms: ["export", "settings", "backup", "transfer", "json"],
+      icon: <DownloadIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        const request = useSettingsTransferRequest.getState();
+        request.requestExport();
+        try {
+          await navigate({
+            to: "/settings",
+            search: { category: "data", item: "storage.transfer" },
+          });
+        } catch (error) {
+          request.clear();
+          throw error;
+        }
+      },
+    },
+    {
+      kind: "action",
+      value: "action:import-settings",
+      title: "Import settings",
+      searchTerms: ["import", "settings", "restore", "transfer", "copy", "profile"],
+      icon: <UploadIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({ to: "/settings", search: { category: "data", item: "storage.transfer" } });
+      },
+    },
+    {
+      kind: "action",
+      value: "action:archive",
+      title: "Open archive",
+      searchTerms: ["archive", "archived", "restore", "threads"],
+      icon: <ArchiveIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({ to: "/archive" });
+      },
+    },
+    {
+      kind: "action",
       value: "action:keybindings",
       title: "Edit keybindings",
       searchTerms: ["keyboard", "shortcuts", "keybindings"],
@@ -1244,7 +1472,7 @@ function OpenCommandPaletteDialog(props: {
       {
         value: "themes",
         label: "Themes",
-        items: getAvailableThemePalettes(settings.customThemes).map((palette) => ({
+        items: getThemePalettes(settings.customThemes, environmentThemes).map((palette) => ({
           kind: "action" as const,
           value: `theme:${palette.id}`,
           title: palette.name,
@@ -1436,6 +1664,12 @@ function OpenCommandPaletteDialog(props: {
       },
     ];
   }
+  if (searchMode === "all" && settingsItems.length > 0) {
+    displayedGroups = [
+      ...displayedGroups,
+      { value: "settings", label: "Settings", items: settingsItems },
+    ];
+  }
   if (searchMode === "all" && globalSearchInput && globalSearchItems.length > 0) {
     displayedGroups = [
       ...displayedGroups,
@@ -1493,6 +1727,28 @@ function OpenCommandPaletteDialog(props: {
       event.preventDefault();
       popView();
       return;
+    }
+
+    // Cmd/Ctrl+Enter on a row with a trailing action (a settings toggle's "Open in
+    // Settings") runs that action, so keyboard users can reach it without toggling.
+    if (
+      event.key === "Enter" &&
+      (event.metaKey || event.ctrlKey) &&
+      !event.shiftKey &&
+      !event.altKey &&
+      !event.nativeEvent.isComposing
+    ) {
+      const highlightedItem = findHighlightedCommandPaletteItem(
+        displayedGroups,
+        highlightedItemValue,
+      );
+      if (highlightedItem?.kind === "action" && highlightedItem.trailingAction) {
+        (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
+        event.preventDefault();
+        event.stopPropagation();
+        highlightedItem.trailingAction.run();
+        return;
+      }
     }
 
     // Base UI clicks the highlighted row on Enter, which does nothing once the
@@ -1574,6 +1830,10 @@ function OpenCommandPaletteDialog(props: {
         virtualized
         onItemHighlighted={(value, eventDetails) => {
           setHighlightedItemValue(typeof value === "string" ? value : null);
+          // Settings is a heavy route: start loading it while "Open settings" is highlighted.
+          if (value === "action:settings") {
+            preloadAppRoute(router, "/settings");
+          }
           const rowIndex = resultRows.rowIndexByItemIndex[eventDetails.index];
           if (eventDetails.reason === "keyboard" && rowIndex !== undefined) {
             scrollCommandPaletteRowIntoView(resultListRef.current, rowIndex);

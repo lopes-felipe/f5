@@ -7,25 +7,25 @@ import { render } from "vitest-browser-react";
 import { DiagnosticsSettings } from "./DiagnosticsSettings";
 
 const state = vi.hoisted(() => ({ update: vi.fn() }));
-vi.mock("./SettingsRouteContext", () => ({
-  useSettingsRouteContext: () => ({
-    settings: {
+vi.mock("../../hooks/useSettings", () => ({
+  useUpdateSettings: () => ({ updateSettings: state.update }),
+  useSettings: <T,>(select: (settings: unknown) => T) =>
+    select({
       ...DEFAULT_SERVER_SETTINGS,
       observability: {
         otlpTracesUrl: "",
         otlpMetricsUrl: "",
         otlpHeaders: [{ name: "existing", value: "", valueRedacted: true }],
       },
-    },
-    updateSettings: state.update,
-  }),
+    }),
 }));
-vi.mock("../../lib/serverReactQuery", () => ({
+vi.mock("../../lib/serverReactQuery", async (original) => ({
+  ...(await original<typeof import("../../lib/serverReactQuery")>()),
   serverConfigQueryOptions: () => ({
     queryKey: ["diagnostics-fixture"],
     queryFn: async () => ({
       diagnostics: {
-        traces: { endpoint: "https://collector.test/v1/traces", source: "environment" },
+        traces: { endpoint: "https://collector.test/v1/traces", source: "settings" },
         metrics: { endpoint: null, source: "unset" },
       },
     }),
@@ -40,7 +40,7 @@ it("shows the effective source and saves credentials through settings without re
     </QueryClientProvider>,
   );
   await expect
-    .element(page.getByText("Source: environment · https://collector.test/v1/traces"))
+    .element(page.getByText("Source: settings · https://collector.test/v1/traces"))
     .toBeInTheDocument();
   await page.getByLabelText("Collector header name").fill("Authorization");
   await page.getByLabelText("Collector header value").fill("Bearer new-private-value");

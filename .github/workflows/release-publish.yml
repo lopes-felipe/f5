@@ -53,6 +53,13 @@ jobs:
           private-key: ${{ secrets.F5_RELEASE_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-actions: write
+          # Stable only; betas keep the narrower token (an empty input requests nothing).
+          # A stable source stays pinned to its merge commit while main moves on. Creating
+          # the v0.1.15 draft there, after main changed workflow files, returned 403 with
+          # Contents/Actions write; every successful draft was created at main's tip. Whether
+          # Workflows write is what the endpoint wants is unconfirmed: createDraft logs
+          # X-Accepted-GitHub-Permissions on failure. See docs/release.md.
+          permission-workflows: ${{ steps.lease.outputs.candidate_kind == 'stable' && 'write' || '' }}
       - id: reconcile
         if: steps.lease.outputs.candidate_run != ''
         run: node scripts/reconcile-releases.ts --lease release-publication-lease.json
@@ -72,3 +79,12 @@ jobs:
           name: shadow-verified-${{ steps.reconcile.outputs.cache_key }}
           path: release-summary.json
           retention-days: 30
+      # Waiting, starved and held publication all leave this run green; fail it once
+      # main has gone too long without a release so release-status.yml raises an issue.
+      - name: Check publication freshness
+        if: vars.F5_RELEASE_AUTOMATION_MODE == 'beta' || vars.F5_RELEASE_AUTOMATION_MODE == 'all'
+        run: node scripts/check-release-freshness.ts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_AUTOMATION_MODE: ${{ vars.F5_RELEASE_AUTOMATION_MODE || 'shadow' }}
+          RELEASE_STALL_MINUTES: ${{ vars.F5_RELEASE_STALL_MINUTES || '180' }}

@@ -3,6 +3,12 @@ import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 import * as NodePath from "node:path";
 import { assertJsonSourceWithinLimits, stringifyWithinBytes } from "@t3tools/shared/boundedJson";
 import { resolveInvocationEffect } from "../../spawn/resolveCommand.ts";
+import {
+  agentInvocation,
+  type AgentLaunchPolicy,
+  trackAgentProcess,
+} from "../AgentProcessPolicy.ts";
+import type { ProcessOwner } from "../../resources/processOwners.ts";
 import { PiLineFramer } from "./PiLineFramer.ts";
 
 export class PiRpcError extends Schema.TaggedErrorClass<PiRpcError>()("PiRpcError", {
@@ -40,6 +46,8 @@ export const PI_RPC_LIMITS = {
 } as const;
 type Limits = { readonly [K in keyof typeof PI_RPC_LIMITS]: number };
 export interface PiRpcOptions {
+  readonly owner?: ProcessOwner;
+  readonly processPriority?: () => AgentLaunchPolicy;
   readonly command: string;
   readonly args: readonly string[];
   readonly cwd?: string;
@@ -79,9 +87,12 @@ export const makePiRpcConnection = (options: PiRpcOptions) =>
     const grace = options.terminationGraceMs ?? 1000;
     if (!Number.isSafeInteger(grace) || grace < 1 || grace > 1000)
       return yield* error("configure", "The Pi termination deadline is invalid.");
-    const invocation = yield* resolveInvocationEffect(options.command, options.args, options.env, {
+    const resolved = yield* resolveInvocationEffect(options.command, options.args, options.env, {
       cwd: options.cwd,
     }).pipe(Effect.mapError(() => error("spawn", "The Pi executable could not be resolved.")));
+    const policy = options.processPriority?.() ?? { priority: "normal" as const, nicePath: null };
+    const invocation = options.owner ? agentInvocation(resolved, policy) : resolved;
+    const spawnedAt = Date.now();
     const child = yield* spawner
       .spawn(
         ChildProcess.make(invocation.file, [...invocation.args], {
@@ -92,6 +103,9 @@ export const makePiRpcConnection = (options: PiRpcOptions) =>
         }),
       )
       .pipe(
+        Effect.tap((handle) =>
+          options.owner ? trackAgentProcess(handle, options.owner, policy, spawnedAt) : Effect.void,
+        ),
         Effect.mapError(() => error("spawn", "The Pi process could not be started.")),
         Effect.tap((handle) =>
           Scope.addFinalizer(

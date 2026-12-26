@@ -1,12 +1,19 @@
 import type { BrowserWindow, WebContents } from "electron";
 
-import { createDeferredNavigationStopper, gateMainFrameRequests } from "./previewNavigationGuard";
+import { createDeferredNavigationStopper, gatePreviewRequests } from "./previewNavigationGuard";
 
 /**
  * The parent tab's live navigation policy. Popups opened while the agent drives the tab
  * are bound to it for their whole lifetime; popups the user opens stay with the user.
  */
 export interface PreviewPopupPolicy {
+  readonly passkeys?:
+    | {
+        readonly preload: string;
+        readonly additionalArguments: string[];
+        readonly onCreated: (child: BrowserWindow) => void;
+      }
+    | undefined;
   /** True for a navigation the agent caused (during an action or its grace window). */
   readonly isAgentNavigation: () => boolean;
   /** Checks the parent tab's current allowed-sites list. */
@@ -65,11 +72,18 @@ export function registerPreviewWindowOpen(
           sandbox: true,
           nodeIntegration: false,
           contextIsolation: true,
+          ...(policy?.passkeys
+            ? {
+                preload: policy.passkeys.preload,
+                additionalArguments: policy.passkeys.additionalArguments,
+              }
+            : {}),
         },
       },
     };
   });
   guest.on("did-create-window", (child) => {
+    policy?.passkeys?.onCreated(child);
     const agent = nextPopupIsAgent && policy !== undefined;
     nextPopupIsAgent = false;
     if (agent) agentPopups.add(child);
@@ -93,7 +107,9 @@ export function registerPreviewWindowOpen(
     });
     if (agent) {
       const navigationStopper = createDeferredNavigationStopper(child.webContents);
-      gateMainFrameRequests(child.webContents, isRefused);
+      gatePreviewRequests(child.webContents, (url) =>
+        isRefused(url.replace(/^ws(s?):/u, "http$1:")),
+      );
       child.webContents.on("will-redirect", (details) => {
         if (details.isMainFrame && refuse(details.url)) details.preventDefault();
       });

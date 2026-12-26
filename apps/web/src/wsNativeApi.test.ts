@@ -173,17 +173,9 @@ describe("wsNativeApi", () => {
     requestMock.mockResolvedValue(state);
     await expect(api.mcp.startLogin(input)).resolves.toMatchObject(state);
     await expect(api.mcp.getLoginStatus(input)).resolves.toMatchObject(state);
-    await expect(api.mcp.startOAuthLogin(input)).resolves.toMatchObject({
-      authorizationUrl: state.authorizationUrl,
-    });
-    await expect(api.mcp.getOAuthStatus(input)).resolves.toMatchObject({
-      authorizationUrl: state.authorizationUrl,
-    });
     requestMock.mockResolvedValue({ ...state, authorizationUrl: "javascript:alert(1)" });
     await expect(api.mcp.startLogin(input)).rejects.toThrow();
     await expect(api.mcp.getLoginStatus(input)).rejects.toThrow();
-    await expect(api.mcp.startOAuthLogin(input)).rejects.toThrow();
-    await expect(api.mcp.getOAuthStatus(input)).rejects.toThrow();
   });
 
   it("allows worktree preparation to outlive the ordinary RPC timeout", async () => {
@@ -499,6 +491,7 @@ describe("wsNativeApi", () => {
     const api = createWsNativeApi();
     await api.projects.writeFile({
       cwd: "/tmp/project",
+      environmentId: "local",
       relativePath: "plan.md",
       condition: { type: "create" },
       contents: "# Plan\n",
@@ -506,6 +499,7 @@ describe("wsNativeApi", () => {
 
     expect(requestMock).toHaveBeenCalledWith(WS_METHODS.projectsWriteFile, {
       cwd: "/tmp/project",
+      environmentId: "local",
       relativePath: "plan.md",
       condition: { type: "create" },
       contents: "# Plan\n",
@@ -519,10 +513,12 @@ describe("wsNativeApi", () => {
     const api = createWsNativeApi();
     await api.projects.listEntries({
       cwd: "/tmp/project",
+      environmentId: "local",
     });
 
     expect(requestMock).toHaveBeenCalledWith(WS_METHODS.projectsListEntries, {
       cwd: "/tmp/project",
+      environmentId: "local",
     });
   });
 
@@ -589,11 +585,13 @@ describe("wsNativeApi", () => {
     const api = createWsNativeApi();
     await api.projects.readFile({
       cwd: "/tmp/project",
+      environmentId: "local",
       relativePath: "plan.md",
     });
 
     expect(requestMock).toHaveBeenCalledWith(WS_METHODS.projectsReadFile, {
       cwd: "/tmp/project",
+      environmentId: "local",
       relativePath: "plan.md",
     });
   });
@@ -859,6 +857,43 @@ describe("wsNativeApi", () => {
     // The card reads `slowRoutes.length`; without the list the request fails, not the render.
     requestMock.mockResolvedValueOnce({ ...health, slowRoutes: undefined });
     await expect(createWsNativeApi().server.getHealth()).rejects.toThrow();
+  });
+
+  it("decodes server.getDoctorReport and rejects malformed shapes", async () => {
+    const report = {
+      generatedAt: "2026-11-24T22:00:00.000Z",
+      overallStatus: "ok",
+      runtime: {
+        appVersion: "0.1.11",
+        platform: "darwin",
+        arch: "arm64",
+        runtimeKind: "node",
+        runtimeVersion: "v22.16.0",
+        profileSlug: "default",
+        profileName: "Default",
+        isDefaultProfile: true,
+        mode: "web",
+      },
+      counts: { ok: 1, warn: 0, error: 0 },
+      providers: [],
+      checks: [
+        {
+          id: "env.git",
+          category: "environment",
+          title: "Git CLI",
+          status: "ok",
+          summary: "Found at /usr/bin/git.",
+        },
+      ],
+    };
+    const { createWsNativeApi } = await import("./wsNativeApi");
+
+    requestMock.mockResolvedValueOnce(report);
+    await expect(createWsNativeApi().server.getDoctorReport()).resolves.toEqual(report);
+    expect(requestMock).toHaveBeenCalledWith(WS_METHODS.serverGetDoctorReport);
+
+    requestMock.mockResolvedValueOnce({ ...report, checks: undefined });
+    await expect(createWsNativeApi().server.getDoctorReport()).rejects.toThrow();
   });
 
   it("drops unknown commands from keybinding mutation results", async () => {

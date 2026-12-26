@@ -1,6 +1,7 @@
 import "../index.css";
 
 import {
+  LOCAL_ENVIRONMENT_ID,
   ProjectId,
   ThreadId,
   type NativeApi,
@@ -127,6 +128,7 @@ async function searchFor(query: string) {
     () => {
       expect(searchEntries).toHaveBeenCalledWith({
         cwd: "/repo/project",
+        environmentId: LOCAL_ENVIRONMENT_ID,
         query,
         limit: 100,
       });
@@ -166,6 +168,7 @@ describe("FileBrowserPanel", () => {
 
       expect(listDirectory).toHaveBeenCalledWith({
         cwd: "/repo/project",
+        environmentId: LOCAL_ENVIRONMENT_ID,
         relativePath: "",
         includeIgnored: false,
         limit: 5_000,
@@ -268,6 +271,7 @@ describe("FileBrowserPanel", () => {
 
       expect(listDirectory).toHaveBeenCalledWith({
         cwd: "/repo/project",
+        environmentId: LOCAL_ENVIRONMENT_ID,
         relativePath: "",
         includeIgnored: false,
         limit: 100_000,

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isDoNotTrackSet } from "@t3tools/shared/doNotTrack";
 import {
   PROVIDER_UPDATE_TIMEOUT_MS,
   PROVIDER_UPDATE_TIMEOUT_MESSAGE,
@@ -123,13 +124,14 @@ export function nextProviderUpdateCheckDelay(
 function installerEnvironment(
   executable: string,
   environment: NodeJS.ProcessEnv,
-  channel: "npm" | "homebrew" | "self-update",
+  channel: "npm" | "homebrew" | "mise" | "self-update",
   platform: NodeJS.Platform,
 ): NodeJS.ProcessEnv {
   const path = platform === "win32" ? Path.win32 : Path.posix;
   const env = filterProviderUpdateEnvironment(environment, channel);
   const pathKey = Object.keys(env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
-  env[pathKey] = path.dirname(executable) + path.delimiter + (env[pathKey] ?? "");
+  if (channel !== "mise")
+    env[pathKey] = path.dirname(executable) + path.delimiter + (env[pathKey] ?? "");
   for (const key of Object.keys(env))
     if (key.toUpperCase() === "F5_PROFILE_ISOLATED") delete env[key];
   return env;
@@ -160,6 +162,8 @@ export const makeProviderUpdateAdvisor = (
     const instanceRegistry = yield* ProviderInstanceRegistry;
     const providerService = yield* ProviderService;
     const serverConfig = yield* ServerConfig;
+    const automaticNetworkAllowed = () =>
+      !serverConfig.quietNetwork && !isDoNotTrackSet(process.env);
     const settings = yield* ServerSettingsService;
     const httpClient = yield* HttpClient.HttpClient;
     const scope = yield* Effect.scope;
@@ -195,8 +199,8 @@ export const makeProviderUpdateAdvisor = (
         const next = new Map<ProviderInstanceId, ProviderInstallTarget | null>();
         const passRegistries = new Map<string, boolean | null>();
         for (const instance of instances) {
-          const detected = yield* Effect.try({
-            try: () => instance.resolveInstallTarget?.() ?? null,
+          const detected = yield* Effect.tryPromise({
+            try: async () => instance.resolveInstallTarget?.() ?? null,
             catch: () => null,
           }).pipe(Effect.orElseSucceed(() => null));
           let target = detected;
@@ -426,6 +430,7 @@ export const makeProviderUpdateAdvisor = (
     ) =>
       Effect.gen(function* () {
         if (!target.sourceKey || !target.latestSource) return;
+        if (!explicit && !automaticNetworkAllowed()) return;
         const now = Date.now();
         const previous = (yield* Ref.get(cacheRef)).get(target.sourceKey);
         // A queued caller shares any attempt completed since it requested this pass, including failures.
@@ -440,10 +445,14 @@ export const makeProviderUpdateAdvisor = (
               return;
           } else if (previous.nextEligibleAt > now) return;
         }
+        const mise = target.latestSource.kind === "mise";
         const result = yield* lookupLatestVersion(target.latestSource, {
           runProcess: runner,
-          environment: filterProviderUpdateEnvironment(target.updateEnvironment, "homebrew"),
-          cwd: workDir,
+          environment: filterProviderUpdateEnvironment(
+            target.updateEnvironment,
+            mise ? "mise" : "homebrew",
+          ),
+          cwd: mise ? tmpdir() : workDir,
         }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient));
         const checkedAt = Date.now();
         let entry: SourceCacheEntry;
@@ -632,7 +641,7 @@ export const makeProviderUpdateAdvisor = (
           const settled = Promise.resolve().then(() =>
             runner(command.executable, command.args, {
               env: installerEnvironment(command.executable, environment, command.channel, platform),
-              cwd: workDir,
+              cwd: command.channel === "mise" ? tmpdir() : workDir,
               stdin: "",
               timeoutMs: PROVIDER_UPDATE_TIMEOUT_MS,
               allowNonZeroExit: true,
@@ -810,8 +819,8 @@ export const makeProviderUpdateAdvisor = (
           const active = yield* Ref.get(inFlightRef);
           if (active) {
             const activeInstance = instance;
-            const target = yield* Effect.try({
-              try: () => activeInstance.resolveInstallTarget?.() ?? null,
+            const target = yield* Effect.tryPromise({
+              try: async () => activeInstance.resolveInstallTarget?.() ?? null,
               catch: () => null,
             }).pipe(Effect.orElseSucceed(() => null));
             if (active.affectedIds.includes(instanceId) || target?.installKey === active.installKey)
@@ -961,13 +970,16 @@ export const makeProviderUpdateAdvisor = (
       yield* Effect.raceFirst(Effect.sleep(Duration.seconds(5)), PubSub.take(wakeSubscription));
       while (true) {
         yield* PubSub.takeUpTo(wakeSubscription, Number.POSITIVE_INFINITY);
-        if (automaticChecks) yield* refreshAdvisories();
+        // Under DO_NOT_TRACK the background schedule is off, like the Settings switch. A manual
+        // check's expired entry would otherwise set a one-second delay that is never refreshed.
+        const automatic = automaticChecks && automaticNetworkAllowed();
+        if (automatic) yield* refreshAdvisories();
         const cache = yield* Ref.get(cacheRef);
         const targets = yield* Ref.get(targetsRef);
         const keys = new Set(
           [...targets.values()].flatMap((target) => (target?.sourceKey ? [target.sourceKey] : [])),
         );
-        const delay = automaticChecks
+        const delay = automatic
           ? nextProviderUpdateCheckDelay(
               [...cache].filter(([key]) => keys.has(key)).map(([, entry]) => entry),
             )

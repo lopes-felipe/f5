@@ -27,7 +27,9 @@ import {
 import { useMemo, useState } from "react";
 
 import { upstreamPortsQueryKeys } from "../../lib/upstreamPortsReactQuery";
+import { useNowMinute } from "../../lib/nowTicker";
 import { formatAbsoluteTimeLabel, formatRelativeTimeLabel } from "../../lib/relativeTime";
+import { RelativeTimeLabel } from "../RelativeTimeLabel";
 import { cn } from "../../lib/utils";
 import { ensureNativeApi } from "../../nativeApi";
 import { Alert, AlertDescription } from "../ui/alert";
@@ -273,7 +275,7 @@ export function UpstreamQueuePanel(props: {
                 className="pb-2 text-xs text-muted-foreground"
                 title={formatAbsoluteTimeLabel(first.baseEvidenceAt)}
               >
-                Merges checked {formatRelativeTimeLabel(first.baseEvidenceAt)}
+                Merges checked <RelativeTimeLabel iso={first.baseEvidenceAt} />
               </span>
             ) : undefined
           }
@@ -372,7 +374,8 @@ function QueueJob(props: {
       ? `Queued #${props.queuedIndex}`
       : QUEUE_BUCKET_LABELS[entry.bucket];
   const time = entry.finishedAt ?? entry.createdAt;
-  const timeLabel = `${entry.finishedAt ? "Finished" : "Queued"} ${formatRelativeTimeLabel(time)}`;
+  const now = useNowMinute();
+  const timeLabel = `${entry.finishedAt ? "Finished" : "Queued"} ${formatRelativeTimeLabel(time, now)}`;
   const topics = expanded ? entry.topics : entry.topics.slice(0, TOPICS_COLLAPSED);
   const retryable = entry.topics
     .filter((topic) => topic.bucket === "needs-attention" && topic.state === "ready")

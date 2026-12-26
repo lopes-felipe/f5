@@ -1,4 +1,10 @@
-import { type ProjectId } from "@t3tools/contracts";
+import {
+  ORCHESTRATION_WS_METHODS,
+  WS_METHODS,
+  type ProjectId,
+  type ServerConfig,
+  type OrchestrationCommand,
+} from "@t3tools/contracts";
 import { ensureNativeApi } from "../nativeApi";
 import { useStore } from "../store";
 import { resolveDefaultProviderModelSelection } from "../providerInstances";
@@ -43,9 +49,19 @@ export function waitForRegisteredProject(
 }
 
 /** Register only the project. The caller decides which thread or PR action follows. */
-export function registerProjectFromPath(cwd: string, title?: string): Promise<Project> {
-  const key = pathKey(cwd);
-  const existing = useStore.getState().projects.find((project) => pathKey(project.cwd) === key);
+export function registerProjectFromPath(
+  cwd: string,
+  title?: string,
+  environmentId = "local",
+): Promise<Project> {
+  const key = environmentId + "\0" + pathKey(cwd);
+  const existing = useStore
+    .getState()
+    .projects.find(
+      (project) =>
+        (project.environmentId ?? "local") === environmentId &&
+        pathKey(project.cwd) === pathKey(cwd),
+    );
   if (existing) return Promise.resolve(existing);
   const pending = registrations.get(key);
   if (pending) return pending;
@@ -54,12 +70,20 @@ export function registerProjectFromPath(cwd: string, title?: string): Promise<Pr
     pendingProjectIds.add(projectId);
     try {
       const api = ensureNativeApi();
-      const config = await api.server.getConfig().catch(() => undefined);
+      const transport =
+        environmentId === "local"
+          ? undefined
+          : (await import("../wsNativeApi")).phoneAccessTransport();
+      const config = await (
+        transport
+          ? transport.request<ServerConfig>(WS_METHODS.serverGetConfig, { environmentId })
+          : api.server.getConfig()
+      ).catch(() => undefined);
       const defaultModelSelection = resolveDefaultProviderModelSelection(
         config?.providers ?? [],
         null,
       );
-      await api.orchestration.dispatchCommand({
+      const command: OrchestrationCommand = {
         type: "project.create",
         commandId: newCommandId(),
         projectId,
@@ -67,7 +91,15 @@ export function registerProjectFromPath(cwd: string, title?: string): Promise<Pr
         workspaceRoot: cwd,
         ...(defaultModelSelection ? { defaultModelSelection } : {}),
         createdAt: new Date().toISOString(),
-      });
+      };
+      if (transport) {
+        await transport.request(ORCHESTRATION_WS_METHODS.dispatchCommand, {
+          environmentId,
+          command,
+        });
+      } else {
+        await api.orchestration.dispatchCommand(command);
+      }
       return await waitForRegisteredProject(projectId, true);
     } finally {
       pendingProjectIds.delete(projectId);

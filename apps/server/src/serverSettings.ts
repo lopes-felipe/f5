@@ -1,5 +1,11 @@
 import { AGENT_BRIDGE_ACTIVATION_VERSION } from "@t3tools/contracts";
 import { validateManagedHome } from "./profiles/providerIsolation";
+import { beginAccountChange } from "./profiles/ProviderAccountGuard.ts";
+import {
+  antigravityAuthConfigFromRaw,
+  publishAntigravityAuthIdentity,
+  retireAntigravityAuthIdentity,
+} from "./provider/antigravityAuthSupport.ts";
 import { validateWorktreeLocation, unusedWorktreeLocation } from "./worktreeLocationValidation.ts";
 import { assertAccountEnvironmentOverrides } from "./providerProcessEnv";
 import { normalizeRepositorySearchRoots } from "./storage/storageDiscovery.ts";
@@ -18,15 +24,18 @@ import { normalizeRepositorySearchRoots } from "./storage/storageDiscovery.ts";
 import {
   DEFAULT_SERVER_SETTINGS,
   ProjectSettingsOverrides,
+  type EnvironmentThemeDefinition,
   type MigrateClientSettingInput,
   type MigrateClientSettingResult,
   type ProviderInstanceConfig,
   type ProviderInstanceEnvironmentVariable,
-  ProviderInstanceId,
   ServerSettings,
   ServerSettingsError,
   type ServerSettingsPatch,
+  type UsageHistoryRetention,
 } from "@t3tools/contracts";
+import { themeCssLoadsRemoteFiles } from "@t3tools/shared/themeCss";
+import { BUILTIN_THEME_IDS, THEME_TOKEN_NAMES } from "@t3tools/shared/themeTokens";
 import {
   Cache,
   Deferred,
@@ -50,16 +59,27 @@ import * as Semaphore from "effect/Semaphore";
 import { writeFileStringAtomically } from "./atomicWrite.ts";
 import { ServerConfig } from "./config.ts";
 import { summarizeSettingsIssue } from "./serverSettingsDiagnostics.ts";
-import { prepareSettingsSecrets, materializeSettingsSecrets } from "./serverSettingsSecrets.ts";
+import {
+  applySettingsPatchWithSecretDestinations,
+  prepareSettingsSecrets,
+  materializeSettingsSecrets,
+} from "./serverSettingsSecrets.ts";
 import { watchSettingsFile } from "./watchSettingsFile.ts";
 import { type DeepPartial, deepMerge } from "@t3tools/shared/Struct";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import {
-  applyServerSettingsPatch,
+  providerInstanceSecretField,
   resolveTextGenerationProvider,
 } from "@t3tools/shared/serverSettings";
 import { ServerSecretStoreLive } from "./auth/Layers/ServerSecretStore.ts";
 import { ServerSecretStore } from "./auth/Services/ServerSecretStore.ts";
+import { cursorSdkHarnessHostAvailability } from "./provider/cursor/cursorHarnessDescriptor.ts";
+import {
+  CURSOR_HARNESS_PINNED_MIGRATION,
+  keepCursorHarnessPin,
+  pinCursorHarnessInDocument,
+  pinCursorHarnessInPatch,
+} from "./provider/cursor/cursorHarnessSettings.ts";
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -79,6 +99,45 @@ function migrateComputerDefaults(document: Record<string, unknown>): Record<stri
     enableAgentComputerUse: false,
     computerUseExecutionMode: "foreground",
     ...document,
+  };
+}
+export const ANTIGRAVITY_CLI_LIMITS_MIGRATION = "antigravityCliLimitsDefaultOnV1";
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+const withoutLimitReadsOff = (config: Record<string, unknown>) => {
+  const { readLimitsWithCli: _off, ...rest } = config;
+  return rest;
+};
+/**
+ * Antigravity limit reads became on by default. Editing the default instance copied the old
+ * decoded default (`readLimitsWithCli: false`) into its config, so a stored false there can't be
+ * told apart from a choice: unmarked documents drop it once, and later choices stick. Named
+ * instances only store fields the user set, and sparse saves always stripped the old default from
+ * the legacy `providers.antigravity` block, so a false in either is deliberate and kept.
+ */
+export function migrateAntigravityCliLimits(
+  document: Record<string, unknown>,
+): Record<string, unknown> {
+  const migrations = document.clientSettingMigrations;
+  if (migrations !== undefined && !isPlainRecord(migrations)) return document;
+  if (isPlainRecord(migrations) && migrations[ANTIGRAVITY_CLI_LIMITS_MIGRATION]) return document;
+  const instances = isPlainRecord(document.providerInstances)
+    ? document.providerInstances
+    : undefined;
+  const instance = instances?.antigravity;
+  if (
+    !isPlainRecord(instance) ||
+    instance.driver !== "antigravity" ||
+    !isPlainRecord(instance.config) ||
+    instance.config.readLimitsWithCli !== false
+  )
+    return document;
+  return {
+    ...document,
+    providerInstances: {
+      ...instances,
+      antigravity: { ...instance, config: withoutLimitReadsOff(instance.config) },
+    },
   };
 }
 function providerEnvironmentSecretName(input: {
@@ -103,20 +162,63 @@ function redactProviderEnvironmentVariable(
 }
 
 function redactProviderInstanceConfig(instance: ProviderInstanceConfig): ProviderInstanceConfig {
+  const secret = providerInstanceSecretField(instance.driver);
   if (
-    instance.driver !== "opencode" ||
+    !secret ||
     instance.config === null ||
     typeof instance.config !== "object" ||
-    !("serverPassword" in instance.config)
+    !(secret.field in instance.config)
   ) {
     return instance;
   }
+  const config = instance.config as Record<string, unknown>;
   return {
     ...instance,
     config: {
-      ...instance.config,
-      serverPassword: "",
+      ...config,
+      [secret.field]: "",
+      // OpenCode's client contract predates the presence flag; keep its shape unchanged.
+      ...(secret.field === "serverPassword"
+        ? {}
+        : {
+            [secret.redactedField]: Boolean(config[secret.field] || config[secret.redactedField]),
+          }),
     },
+  };
+}
+
+/** Antigravity instances whose sign-in method or key differs between two settings versions. */
+export function antigravityAccountTransitions(
+  current: ServerSettings,
+  next: ServerSettings,
+): ReadonlyArray<string> {
+  const auth = (instance: ProviderInstanceConfig | undefined) => {
+    if (instance?.driver !== "antigravity") return undefined;
+    const config = (instance.config ?? {}) as Record<string, unknown>;
+    return JSON.stringify([config.authMethod ?? "oauth-personal", config.apiKey ?? ""]);
+  };
+  return Object.keys(current.providerInstances).filter((id) => {
+    const before = auth(current.providerInstances[id as keyof ServerSettings["providerInstances"]]);
+    const after = auth(next.providerInstances[id as keyof ServerSettings["providerInstances"]]);
+    return before !== undefined && after !== undefined && before !== after;
+  });
+}
+
+/** Antigravity instances a save removes (or turns into another driver) and creates. */
+export function antigravityInstanceLifecycle(
+  current: ServerSettings,
+  next: ServerSettings,
+): { readonly removed: ReadonlyArray<string>; readonly created: ReadonlyArray<string> } {
+  const isAntigravity = (settings: ServerSettings, id: string) =>
+    settings.providerInstances[id as keyof ServerSettings["providerInstances"]]?.driver ===
+    "antigravity";
+  const ids = new Set([
+    ...Object.keys(current.providerInstances),
+    ...Object.keys(next.providerInstances),
+  ]);
+  return {
+    removed: [...ids].filter((id) => isAntigravity(current, id) && !isAntigravity(next, id)),
+    created: [...ids].filter((id) => !isAntigravity(current, id) && isAntigravity(next, id)),
   };
 }
 
@@ -134,6 +236,16 @@ export function redactServerSettingsForClient(settings: ServerSettings): ServerS
   );
   return {
     ...settings,
+    textGenerators: Object.fromEntries(
+      Object.entries(settings.textGenerators).map(([id, generator]) => [
+        id,
+        {
+          ...generator,
+          apiKey: "",
+          apiKeyRedacted: Boolean(generator.apiKey || generator.apiKeyRedacted),
+        },
+      ]),
+    ),
     observability: {
       ...settings.observability,
       ...(settings.observability.otlpHeaders
@@ -166,11 +278,26 @@ export interface ServerSettingsShape {
 
   /** Read the current settings. */
   readonly getSettings: Effect.Effect<ServerSettings, ServerSettingsError>;
+  /** A malformed file falls back for ordinary reads, but must not trigger history pruning. */
+  readonly getUsageHistoryRetention?: Effect.Effect<
+    UsageHistoryRetention | null,
+    ServerSettingsError
+  >;
 
   /** Patch settings and persist. Returns the new full settings object. */
   readonly updateSettings: (
     patch: ServerSettingsPatch,
   ) => Effect.Effect<ServerSettings, ServerSettingsError>;
+  /**
+   * Internal: patch settings, optionally building the patch from the current (materialized)
+   * settings inside the write lock, so a read-modify-write cannot lose a concurrent save. A
+   * builder returning `undefined` writes nothing. `heldAccountChanges` names instances whose
+   * account guard the caller already holds.
+   */
+  readonly updateSettingsWith?: (
+    patch: ServerSettingsPatch | ((current: ServerSettings) => ServerSettingsPatch | undefined),
+    options?: { readonly heldAccountChanges?: ReadonlyArray<string> },
+  ) => Effect.Effect<ServerSettings | undefined, ServerSettingsError>;
   /** Internal: remember a location only after Git has created a checkout there. */
   readonly recordWorktreeLocation?: (directory: string) => Effect.Effect<void, ServerSettingsError>;
 
@@ -199,10 +326,27 @@ const withBridgeActivation = (
   },
 });
 
-const normalizeStorageDiscoveryPatch = (patch: ServerSettingsPatch) =>
+export function isValidPublishedTheme(theme: EnvironmentThemeDefinition): boolean {
+  return (
+    !!theme.name.trim() &&
+    !(BUILTIN_THEME_IDS as readonly string[]).includes(theme.id) &&
+    (!theme.css || !themeCssLoadsRemoteFiles(theme.css)) &&
+    Object.values(theme.overrides ?? {}).every((variant) =>
+      Object.entries(variant ?? {}).every(
+        ([token, color]) =>
+          (THEME_TOKEN_NAMES as readonly string[]).includes(token) &&
+          /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(color),
+      ),
+    )
+  );
+}
+
+const normalizeServerSettingsPatch = (patch: ServerSettingsPatch) =>
   Effect.try({
-    try: () =>
-      patch.storageDiscovery
+    try: () => {
+      if (patch.environmentThemes?.some((theme) => !isValidPublishedTheme(theme)))
+        throw new Error("Published themes require valid colors and CSS without file loads.");
+      return patch.storageDiscovery
         ? {
             ...patch,
             storageDiscovery: {
@@ -212,10 +356,11 @@ const normalizeStorageDiscoveryPatch = (patch: ServerSettingsPatch) =>
               ),
             },
           }
-        : patch,
+        : patch;
+    },
     catch: (cause) =>
       new ServerSettingsError({
-        settingsPath: "<storageDiscovery>",
+        settingsPath: "<settings>",
         detail: cause instanceof Error ? cause.message : String(cause),
         cause,
       }),
@@ -263,13 +408,13 @@ export class ServerSettingsService extends ServiceMap.Service<
               },
             ),
           updateSettings: (patch) =>
-            normalizeStorageDiscoveryPatch(patch).pipe(
+            normalizeServerSettingsPatch(patch).pipe(
               Effect.flatMap((patch) =>
                 Ref.get(currentSettingsRef).pipe(
                   Effect.flatMap((currentSettings) =>
                     Schema.decodeEffect(ServerSettings)(
                       withBridgeActivation(
-                        applyServerSettingsPatch(currentSettings, patch),
+                        applySettingsPatchWithSecretDestinations(currentSettings, patch).settings,
                         currentSettings,
                         patch,
                       ),
@@ -402,7 +547,11 @@ const makeServerSettings = Effect.gen(function* () {
       parsed.value &&
       typeof parsed.value === "object" &&
       !Array.isArray(parsed.value)
-        ? migrateComputerDefaults(parsed.value as Record<string, unknown>)
+        ? migrateAntigravityCliLimits(
+            pinCursorHarnessInDocument(
+              migrateComputerDefaults(parsed.value as Record<string, unknown>),
+            ),
+          )
         : undefined;
     const decoded = document
       ? Schema.decodeUnknownExit(ServerSettings)(document)
@@ -634,8 +783,8 @@ const makeServerSettings = Effect.gen(function* () {
         });
       }
       const unknownFields = yield* Ref.get(unknownFieldsRef);
-      const sparseSettings =
-        stripDefaultServerSettings(
+      const sparseSettings = keepCursorHarnessPin(
+        (stripDefaultServerSettings(
           {
             ...settings,
             clientSettingMigrations: {
@@ -643,14 +792,23 @@ const makeServerSettings = Effect.gen(function* () {
               [COMPUTER_DEFAULTS_MIGRATION]:
                 settings.clientSettingMigrations[COMPUTER_DEFAULTS_MIGRATION] ??
                 new Date().toISOString(),
+              [CURSOR_HARNESS_PINNED_MIGRATION]:
+                settings.clientSettingMigrations[CURSOR_HARNESS_PINNED_MIGRATION] ??
+                new Date().toISOString(),
+              [ANTIGRAVITY_CLI_LIMITS_MIGRATION]:
+                settings.clientSettingMigrations[ANTIGRAVITY_CLI_LIMITS_MIGRATION] ??
+                new Date().toISOString(),
             },
           },
           DEFAULT_SERVER_SETTINGS,
-        ) ?? {};
+        ) ?? {}) as Record<string, unknown>,
+        settings.providers.cursor.harness,
+      );
 
       return yield* writeFileStringAtomically({
         filePath: settingsPath,
         followSymlinks: true,
+        maxMode: 0o600,
         contents: `${JSON.stringify({ ...unknownFields, ...sparseSettings }, null, 2)}\n`,
       }).pipe(
         Effect.provideService(FileSystem.FileSystem, fs),
@@ -810,6 +968,14 @@ const makeServerSettings = Effect.gen(function* () {
         Effect.map(resolveTextGenerationProvider),
       ),
     ),
+    getUsageHistoryRetention: writeSemaphore.withPermits(1)(
+      Effect.gen(function* () {
+        const settings = yield* getSettingsFromCache;
+        return (yield* Ref.get(decodeFailureRef)) === null
+          ? settings.usageHistoryRetentionDays
+          : null;
+      }),
+    ),
     migrateClientSetting: ({ key, value }) =>
       writeSemaphore.withPermits(1)(
         Effect.gen(function* () {
@@ -849,10 +1015,24 @@ const makeServerSettings = Effect.gen(function* () {
           );
         }),
       ),
-    updateSettings: (patch) =>
+    updateSettings(patch) {
+      return this.updateSettingsWith!(patch).pipe(
+        Effect.flatMap((settings) => (settings ? Effect.succeed(settings) : this.getSettings)),
+      );
+    },
+    updateSettingsWith: (patchOrBuild, options) =>
       writeSemaphore.withPermits(1)(
         Effect.gen(function* () {
-          patch = yield* normalizeStorageDiscoveryPatch(patch);
+          // One snapshot, read inside the write lock, is both what a builder sees and what the
+          // patch is merged into: a builder's whole-map patch can't land on a newer base it
+          // never checked.
+          const current = yield* reloadSettingsForWrite;
+          const currentMaterialized = yield* materializeProviderEnvironmentSecrets(current);
+          const built =
+            typeof patchOrBuild === "function" ? patchOrBuild(currentMaterialized) : patchOrBuild;
+          if (!built) return undefined;
+          const heldAccountChanges = new Set(options?.heldAccountChanges ?? []);
+          let patch = yield* normalizeServerSettingsPatch(built);
           const migratedKeys = ["defaultThreadEnvMode", "enableAssistantStreaming"] as const;
           const markers = Object.fromEntries(
             migratedKeys
@@ -898,7 +1078,30 @@ const makeServerSettings = Effect.gen(function* () {
                 }),
             });
           }
-          const current = yield* reloadSettingsForWrite;
+          const harnessPinned = pinCursorHarnessInPatch(
+            current,
+            patch,
+            cursorSdkHarnessHostAvailability(serverConfig),
+          );
+          if (!harnessPinned.ok)
+            return yield* new ServerSettingsError({
+              settingsPath: serverConfig.settingsPath ?? "<memory>",
+              detail: harnessPinned.issue,
+            });
+          patch = harnessPinned.patch;
+          const providerIds = new Set([
+            ...Object.keys(current.providerInstances),
+            ...Object.keys(patch.providerInstances ?? {}),
+          ]);
+          if (
+            Object.keys(patch.textGenerators ?? current.textGenerators).some((id) =>
+              providerIds.has(id),
+            )
+          )
+            return yield* new ServerSettingsError({
+              settingsPath: serverConfig.settingsPath ?? "<memory>",
+              detail: "A text generator id must not match a provider instance id.",
+            });
           const previousLocations =
             patch.worktreesDirectory !== undefined &&
             current.worktreesDirectory &&
@@ -944,14 +1147,12 @@ const makeServerSettings = Effect.gen(function* () {
               Option.isSome(retained) ? retained.value : previousLocations,
             ),
           );
-          // Apply explicit replacements/removals before resolving references. This lets a
-          // user repair a missing secret, while unchanged references still fail closed.
-          const patched = yield* materializeProviderEnvironmentSecrets(
-            applyServerSettingsPatch(
-              { ...current, previousWorktreesDirectories: retainedLocations },
-              patch,
-            ),
+          const destinationSafe = applySettingsPatchWithSecretDestinations(
+            { ...current, previousWorktreesDirectories: retainedLocations },
+            patch,
+            currentMaterialized,
           );
+          const patched = yield* materializeProviderEnvironmentSecrets(destinationSafe.settings);
           const prepared = yield* prepareProviderEnvironmentSecrets(current, patched);
           const next = yield* Schema.decodeEffect(ServerSettings)({
             ...withBridgeActivation(prepared.settings, current, patch),
@@ -975,7 +1176,77 @@ const makeServerSettings = Effect.gen(function* () {
                 }),
             ),
           );
-          return yield* publishSettings(next, prepared.changes);
+          // A sign-in method or key change is an account transition. It does not wait: while
+          // the instance is running work (a turn, a title or commit message) or another account
+          // job, the whole save is refused with a message to save again. Both sides are compared
+          // materialized: the cache holds references, `patched` holds values.
+          const accountChanges = antigravityAccountTransitions(currentMaterialized, patched);
+          // Removing or creating an instance moves its fence too, so a recreated ID is judged
+          // by its own settings, not an identity published for the instance it replaced.
+          const lifecycleChanges = antigravityInstanceLifecycle(currentMaterialized, patched);
+          const fences: Array<() => void> = [];
+          return yield* Effect.acquireUseRelease(
+            Effect.try({
+              try: () => {
+                const releases: Array<() => void> = [];
+                try {
+                  // An account job that already holds this instance's guard (sign-out
+                  // clearing its own key) passes it in instead of acquiring it again.
+                  for (const id of accountChanges)
+                    if (!heldAccountChanges.has(id))
+                      releases.push(beginAccountChange(serverConfig.stateDir, id));
+                } catch (cause) {
+                  for (const release of releases) release();
+                  throw cause;
+                }
+                // The instances built from the old settings refuse new work from here on,
+                // until the registry replaces them.
+                for (const id of accountChanges)
+                  fences.push(
+                    publishAntigravityAuthIdentity(
+                      serverConfig.stateDir,
+                      id,
+                      antigravityAuthConfigFromRaw(
+                        patched.providerInstances[id as keyof ServerSettings["providerInstances"]]
+                          ?.config,
+                      ),
+                    ),
+                  );
+                for (const id of lifecycleChanges.removed)
+                  fences.push(retireAntigravityAuthIdentity(serverConfig.stateDir, id));
+                for (const id of lifecycleChanges.created)
+                  fences.push(
+                    publishAntigravityAuthIdentity(
+                      serverConfig.stateDir,
+                      id,
+                      antigravityAuthConfigFromRaw(
+                        patched.providerInstances[id as keyof ServerSettings["providerInstances"]]
+                          ?.config,
+                      ),
+                    ),
+                  );
+                return releases;
+              },
+              catch: (cause) =>
+                new ServerSettingsError({
+                  settingsPath: serverConfig.settingsPath ?? "<memory>",
+                  detail: `Antigravity sign-in settings can't change while this instance is running work or another account job. Nothing was saved; save again when it finishes. (${cause instanceof Error ? cause.message : String(cause)})`,
+                  cause,
+                }),
+            }),
+            () =>
+              publishSettings(next, [...destinationSafe.removals, ...prepared.changes]).pipe(
+                Effect.onError(() =>
+                  Effect.sync(() => {
+                    for (const restore of fences.toReversed()) restore();
+                  }),
+                ),
+              ),
+            (releases) =>
+              Effect.sync(() => {
+                for (const release of releases) release();
+              }),
+          );
         }),
       ),
     get streamChanges() {

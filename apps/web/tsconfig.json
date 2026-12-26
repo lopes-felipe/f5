@@ -23,6 +23,7 @@
   },
   "include": [
     "src",
+    "scripts/browserPerformanceCollector.ts",
     "vite",
     "vite.config.ts",
     "../../scripts/lib/ci-test-reports.ts",

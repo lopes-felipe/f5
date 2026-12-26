@@ -11,6 +11,8 @@ export interface RemoteRelease {
   draft: boolean;
   prerelease: boolean;
   tag_name: string;
+  /** The commit a draft names until its tag exists; GitHub echoes the SHA it was given. */
+  target_commitish?: string;
   assets: UploadedAsset[];
 }
 const exec = promisify(execFile);
@@ -33,34 +35,70 @@ export function validateRemoteRelease(release: RemoteRelease, tag: string, beta:
   )
     throw new Error("Release API returned a different identity");
 }
+/** The JSON body of a `gh api --include` response, after the status line and headers. */
+function responseBody(output: string): string {
+  const match = /\r?\n\r?\n/.exec(output);
+  return match ? output.slice(match.index + match[0].length) : output;
+}
+/**
+ * Logs what GitHub says a refused request needed. A 403 "Resource not accessible by
+ * integration" names no permission; X-Accepted-GitHub-Permissions does.
+ */
+function logRefusal(error: unknown): void {
+  const output = String((error as { stdout?: unknown }).stdout ?? "");
+  const status = /^HTTP\/\S+ (\d{3}[^\r\n]*)/.exec(output)?.[1];
+  if (!status) return;
+  const header = (name: string) =>
+    new RegExp("^" + name + ":[ \\t]*([^\\r\\n]*)", "im").exec(output)?.[1] ?? "absent";
+  console.error(
+    "Draft creation response: " +
+      status +
+      "; X-Accepted-GitHub-Permissions: " +
+      header("X-Accepted-GitHub-Permissions") +
+      "; X-GitHub-Request-Id: " +
+      header("X-GitHub-Request-Id"),
+  );
+}
+/**
+ * Creates the draft without a tag. Its source is carried by `target_commitish` until the
+ * publisher creates the tag immediately before promotion, so a draft abandoned by a later
+ * gate never appears in the public release feed (which lists bare tags).
+ */
 export async function createDraft(
   tag: string,
   beta: boolean,
   notes: string,
+  sourceSha: string,
 ): Promise<RemoteRelease> {
   let release: RemoteRelease;
   try {
     release = JSON.parse(
-      gh([
-        "api",
-        "--method",
-        "POST",
-        "repos/" + repository + "/releases",
-        "-f",
-        "tag_name=" + tag,
-        "-f",
-        "name=F5 " + tag,
-        "-f",
-        "body=" + readFileSync(notes, "utf8"),
-        "-F",
-        "draft=true",
-        "-F",
-        "prerelease=" + beta,
-        "-f",
-        "make_latest=false",
-      ]),
+      responseBody(
+        gh([
+          "api",
+          "--include",
+          "--method",
+          "POST",
+          "repos/" + repository + "/releases",
+          "-f",
+          "tag_name=" + tag,
+          "-f",
+          "target_commitish=" + sourceSha,
+          "-f",
+          "name=F5 " + tag,
+          "-f",
+          "body=" + readFileSync(notes, "utf8"),
+          "-F",
+          "draft=true",
+          "-F",
+          "prerelease=" + beta,
+          "-f",
+          "make_latest=false",
+        ]),
+      ),
     ) as RemoteRelease;
   } catch (error) {
+    logRefusal(error);
     // An ambiguous POST must never be repeated. Discover its result once.
     if (
       !/HTTP (?:429|50[0234])|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|timeout|socket|unexpected EOF/i.test(
@@ -75,6 +113,8 @@ export async function createDraft(
     release = found;
   }
   validateRemoteRelease(release, tag, beta);
+  if (release.target_commitish !== sourceSha)
+    throw new Error("Release API returned a different identity");
   if (!release.draft) throw new Error("New draft became public before verification");
   releaseFields({ releaseId: release.id });
   return release;

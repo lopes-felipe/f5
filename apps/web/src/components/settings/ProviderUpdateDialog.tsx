@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
 import type { ServerProvider, ServerProviderVersionAdvisory } from "@t3tools/contracts";
+import { useNowMinute } from "../../lib/nowTicker";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import {
@@ -18,6 +19,12 @@ import {
   formatProviderUpdateCheckAge,
   formatProviderUpdateCommand,
 } from "./providerStatus";
+
+/** "Last checked 5m ago", counting with the minute clock while the dialog shows it. */
+function ProviderUpdateCheckAge(props: { readonly checkedAt: string | null }) {
+  const now = useNowMinute();
+  return <>{formatProviderUpdateCheckAge(props.checkedAt, now)}</>;
+}
 
 export function ProviderUpdateDialog({
   advisory,
@@ -98,7 +105,7 @@ export function ProviderUpdateDialog({
             </code>
           ) : null}
           <p className="text-muted-foreground" title={advisory.checkedAt ?? undefined}>
-            {formatProviderUpdateCheckAge(advisory.checkedAt)}
+            <ProviderUpdateCheckAge checkedAt={advisory.checkedAt} />
           </p>
           {sharedNames.length ? <p>Also used by: {sharedNames.join(", ")}</p> : null}
           {advisory.message ? <p>{advisory.message}</p> : null}

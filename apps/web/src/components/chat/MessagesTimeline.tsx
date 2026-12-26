@@ -1,31 +1,25 @@
-import { McpAppFrame } from "./McpAppFrame";
 import { settleListScroll } from "./settleListScroll";
 import { AttachmentImage } from "../AttachmentImage";
 import { ThreadFindContext } from "./threadFindContext";
-import { highlightThreadFind } from "./threadFindHighlights";
-import { HtmlRenderFrame } from "./HtmlRenderFrame";
+import { watchThreadFindHighlights } from "./threadFindHighlights";
+import {
+  HtmlRenderVersionsContext,
+  newestHtmlRenderVersions,
+  type HtmlRenderVersions,
+} from "./htmlRenderVersions";
 import { recordTimelineRowRender } from "../../lib/performanceCounters";
 import { messageTextRevision, messageReasoningContent } from "../../lib/streamingTextRevision";
-import { computerToolHeading, previewToolHeading } from "@t3tools/shared/computerAction";
 import {
   automationRunEnd,
   classifyAutomationEntry,
-  isAutomationEntryFailed,
   summarizeAutomationRun,
-  type AutomationSurface,
 } from "./AutomationSessionCard.logic";
-import { AutomationSessionCard } from "./AutomationSessionCard";
-import { McpToolCallDetails } from "./McpToolCallDetails";
-import type { PromptLinkRepository } from "@t3tools/shared/promptLinks";
 import { NativeFilePreview } from "./NativeFilePreview";
 import { AttachmentFileChip } from "./AttachmentFileChip";
-import { ChatAssetImage } from "../ChatAssetImage";
+import { videoPreviewMimeType } from "@t3tools/shared/filePreview";
 import { readTimelineScrollAnchor, timelineScrollAnchors } from "./timelineScrollAnchors";
 import {
   type MessageId,
-  type OrchestrationFileChangeId,
-  type OrchestrationFileChangeSummary,
-  type ProviderSessionCapabilities,
   type ThreadId,
   type TurnId,
   type UserMessageSkillCall,
@@ -37,76 +31,43 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useInsertionEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ComponentProps,
-  type Dispatch,
   type MutableRefObject,
   type ReactNode,
-  type SetStateAction,
 } from "react";
-import type { InlineExactFileChangeDiffProps } from "./InlineExactFileChangeDiff";
-import type { InlineFileChangeDiffProps } from "./InlineFileChangeDiff";
 import { LegendList, type LegendListRef, type OnViewableItemsChanged } from "@legendapp/list/react";
 import {
-  deriveTimelineEntries,
   timelineEntriesStructure,
-  formatDuration,
   formatElapsed,
   type LiveWorkActivity,
 } from "../../session-logic";
-import { attachmentPreviewUrlForId } from "../../orchestrationState";
 import { type TurnDiffSummary } from "../../types";
 import { changedLineCount, summarizeTurnDiffStats } from "../../lib/turnDiffTree";
 import ChatMarkdown from "../ChatMarkdown";
 import {
-  BanIcon,
-  BotIcon,
   BrainIcon,
-  CheckIcon,
   ChevronDownIcon,
-  ChevronRightIcon,
-  CircleAlertIcon,
-  CircleStopIcon,
-  ClockIcon,
-  EyeIcon,
-  FigmaIcon,
-  GlobeIcon,
-  HammerIcon,
-  ImageIcon,
-  ListTodoIcon,
+  InfoIcon,
   LoaderCircleIcon,
-  type LucideIcon,
   MessageSquarePlusIcon,
-  SearchIcon,
-  SlackIcon,
-  SquarePenIcon,
-  TerminalIcon,
-  XIcon,
-  ZapIcon,
 } from "lucide-react";
-import { ClaudeAI, GitHubIcon, LinearIcon, McpIcon, NotionIcon, type Icon } from "../Icons";
-import {
-  mcpAggregateStatus,
-  mcpServerIconKind,
-  mcpServerTint,
-  summarizeMcpResult,
-  type McpCallDisplayStatus,
-} from "../../lib/mcpServerDisplay";
 import { SectionLabel } from "../ui/section-label";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { FileChip } from "./FileChip";
 import { ComposerDockSpacer } from "./composer/ComposerDock";
 import { CHAT_CONTENT_GUTTERS_CLASS_NAME } from "./chatLayout";
-import { openFileInEditor } from "../../lib/openFileInEditor";
-import { useFileNavigation } from "../../fileNavigationContext";
 import { Button } from "../ui/button";
 import { TooltipScrollDismissArea } from "../ui/tooltip";
-import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { buildExpandedImagePreview, type ExpandedImagePreview } from "./ExpandedImagePreview";
 import type { ImageAttachmentActionItem } from "./imageAttachmentActions";
+import { findSnapshotContext } from "../../lib/snapshotClipboard";
+import { CopySnapshotButton } from "./CopySnapshotButton";
+import { nativeFileDrag } from "../../lib/nativeFileDrag";
 import { ProposedPlanCard } from "./ProposedPlanCard";
 import { CommandTranscriptCard } from "./CommandTranscriptCard";
 import { ChangedFilesTree } from "./ChangedFilesTree";
@@ -117,42 +78,59 @@ import { UserMessageRevertPopover } from "./UserMessageRevertPopover";
 import { computeRevertImpact } from "./revertImpact";
 import { AssistantMessageActions } from "./AssistantMessageActions";
 import { AssistantResponseCard } from "./AssistantResponseCard";
+import type { TimelineApprovalActions } from "./TimelinePendingApprovalRow";
+import {
+  type TimelineEntry,
+  type TimelineWorkEntry,
+  changedFilesForPreview,
+  toolWorkEntryHeading,
+} from "./timeline/timelineWorkEntryHelpers";
 import { assistantResponseContextMatches } from "@t3tools/shared/assistantResponseContext";
 import { PromptCacheMissPill } from "./PromptCacheMissPill";
 import type { TurnCacheSummary } from "./cacheIndicator.logic";
 import {
   buildTimelineEntryRowIndexMap,
   computeMessageDurationStart,
-  deriveCodexCollaborationResponseRows,
+  isInlineFileChangeDiffExpanded,
   deriveTimelineTurnRailItems,
   deriveTimelineAssistantRailItems,
-  describeDynamicToolEntry,
-  type DynamicToolIconKind,
   findNearestMinimapMarkerIndex,
   formatWorkingLabel,
-  isFileChangeWorkEntry,
-  isFileReadWorkEntry,
-  isSearchWorkEntry,
-  mcpServerMonogram,
-  normalizeCompactToolLabel,
-  parseJsonObject,
-  summarizeToolInputPairs,
-  normalizedSearchSummary,
-  normalizedWorkEntryHeading,
+  allowsTurnFileFallback,
+  countFileChangeEntriesByTurn,
   resolveActiveTurnRailIndex,
-  resolveCodexCollaborationHeading,
-  resolveCodexCollaborationStatusLabel,
+  pairTurnRailAnswers,
+  resolveGutterFeature,
   resolveTimelineTurnRailHasPersistentGutter,
   resolveTimelineTurnRailHitStripWidth,
   sampleTimelineMinimapRowIndices,
+  TURN_OUTLINE_MIN_GUTTER,
   summarizeWorkGroup,
+  summarizeWorkGroupIssues,
+  applyWorkLogFilterToEntry,
+  isFileChangeWorkEntry,
+  workEntryHasIssue,
+  workEntryHasHook,
+  resolveIssueJumpTarget,
+  workGroupDurationMs,
   TIMELINE_TURN_RAIL_MIN_ITEMS,
   advanceRowArrivals,
+  FINISHED_WITHOUT_REPLY_LABEL,
+  isThoughtOnlyAssistantMessage,
   type RowArrivalState,
   type TimelineTurnRailItem,
   timelineIsAtEnd,
   TIMELINE_AT_END_PX,
+  followGlideStep,
+  FOLLOW_FAR_VIEWPORTS,
+  advanceFreshTailRows,
+  collectLiveTurnRowIds,
+  hasFreshTailRow,
+  isFreshTailRow,
+  isFollowRequestSuperseded,
+  type FreshTailRowState,
 } from "./MessagesTimeline.logic";
+import { TimelineTurnOutline } from "./TimelineTurnOutline";
 import { TimelineTurnRail } from "./TimelineTurnRail";
 import { createPortal } from "react-dom";
 import {
@@ -176,12 +154,12 @@ import {
 import { answerDeliveryDisplayText } from "~/lib/answerDelivery";
 import { relativePathForDisplay } from "~/lib/attachedFiles";
 import { cn } from "~/lib/utils";
-import { type AppSettings, type TimestampFormat, useAppSettingsSelector } from "../../appSettings";
 import {
-  extractTerminalLinks,
-  resolvePathLinkTarget,
-  splitPathAndPosition,
-} from "../../terminal-links";
+  type AppSettings,
+  type TimestampFormat,
+  type WorkLogFilter,
+  useAppSettingsSelector,
+} from "../../appSettings";
 import { formatTimestamp } from "../../timestampFormat";
 import {
   buildInlineTerminalContextText,
@@ -189,32 +167,55 @@ import {
   textContainsInlineTerminalContextLabels,
 } from "./userMessageTerminalContexts";
 import { CollapsibleUserMessageBody } from "./CollapsibleUserMessageBody";
-import { iconForItemType } from "./workEntryIcons";
 import {
   clipUserMessageSegments,
   hasUserMessageMarkup,
   parseUserMessageMarkup,
+  trimResponseCardSeparators,
+  userMessageSegmentDisplayText,
 } from "../../lib/userMessageMarkup";
 import { ReasoningSection } from "./ReasoningSection";
 import { MessageTokenUsage } from "./MessageTokenUsage";
 import { COMPOSER_INLINE_CHIP_CLASS_NAME } from "../composerInlineChip";
-import { DiffSurfaceBoundary } from "../DiffSurfaceBoundary";
 import { SurfaceErrorBoundary, type SurfaceErrorFallbackProps } from "../ui/SurfaceErrorBoundary";
 import { copyErrorReport } from "../../lib/errorReport";
 import { useTestRenderCountProps } from "../../lib/testRenderCount";
 import { VscodeEntryIcon } from "./VscodeEntryIcon";
-import {
-  classifyCompactCommand,
-  isGenericCommandTitle,
-  resolveCommandExecutionSummaryText,
-} from "@t3tools/shared/commandSummary";
+import { resolveCommandExecutionSummaryText } from "@t3tools/shared/commandSummary";
 import { WORK_LOG_PAGE_SIZE } from "./workLogConstants";
 import {
   CHANGED_FILES_COMPACT_PREVIEW_COUNT,
   resolveChangedFilesPresentation,
   type ChangedFilesPresentation,
 } from "./changedFilesPresentation";
-
+import { NestedDiagnosticList } from "./workLog/DiagnosticRows";
+import {
+  TimelineRowContext,
+  useTimelineRowContext,
+  type ChatDiffContext,
+  type CommandTimelineRow,
+  type MessageTimelineRow,
+  type ProposedPlanTimelineRow,
+  type TimelineMessage,
+  type TimelineProposedPlan,
+  type TimelineRevertImpact,
+  type TimelineRow,
+  type TimelineRowActions,
+  type TimelineRowContextValue,
+  type TimelineRowExternals,
+  type TimelineRowExternalsOf,
+  type WorkingTimelineRow,
+  type WorkTimelineRow,
+} from "./timelineRowContext";
+import { WorkGroupRowContent } from "./workLog/WorkGroupRowContent";
+export { changedFilesForPreview, toolWorkEntryHeading };
+export { preloadInlineDiffComponents } from "./workLog/lazyInlineDiff";
+export type { ChatDiffContext } from "./timelineRowContext";
+/** Space beside the conversation column inside the timeline, in px. */
+export interface TimelineGutters {
+  readonly left: number;
+  readonly right: number;
+}
 export interface MessagesTimelineEmptyState {
   projectName: string | null;
   envMode: "local" | "worktree";
@@ -252,49 +253,6 @@ function MessagesTimelineEmpty(props: { emptyState: MessagesTimelineEmptyState |
 const USER_MEDIA_EDGE_CLASS_NAME =
   "relative after:pointer-events-none after:absolute after:inset-0 after:z-10 after:rounded-[inherit] after:ring-1 after:ring-inset after:ring-black/9 dark:after:ring-white/12";
 
-const WORK_META_CHIP_CLASS_NAME =
-  "inline-flex h-5 items-center rounded-md border border-border bg-muted/50 px-1.5 text-2xs text-muted-foreground";
-
-type InlineExactFileChangeDiffComponent =
-  (typeof import("./InlineExactFileChangeDiff"))["InlineExactFileChangeDiff"];
-type InlineFileChangeDiffComponent =
-  (typeof import("./InlineFileChangeDiff"))["InlineFileChangeDiff"];
-
-let loadedInlineExactFileChangeDiff: InlineExactFileChangeDiffComponent | null = null;
-let loadedInlineFileChangeDiff: InlineFileChangeDiffComponent | null = null;
-let inlineExactFileChangeDiffPromise: Promise<void> | null = null;
-let inlineFileChangeDiffPromise: Promise<void> | null = null;
-
-function loadInlineExactFileChangeDiff(): Promise<void> {
-  inlineExactFileChangeDiffPromise ??= import("./InlineExactFileChangeDiff").then((module) => {
-    loadedInlineExactFileChangeDiff = module.InlineExactFileChangeDiff;
-  });
-  return inlineExactFileChangeDiffPromise;
-}
-
-function loadInlineFileChangeDiff(): Promise<void> {
-  inlineFileChangeDiffPromise ??= import("./InlineFileChangeDiff").then((module) => {
-    loadedInlineFileChangeDiff = module.InlineFileChangeDiff;
-  });
-  return inlineFileChangeDiffPromise;
-}
-
-export async function preloadInlineDiffComponents(): Promise<void> {
-  await Promise.all([loadInlineExactFileChangeDiff(), loadInlineFileChangeDiff()]);
-}
-
-function InlineExactFileChangeDiff(props: InlineExactFileChangeDiffProps) {
-  const Component = loadedInlineExactFileChangeDiff;
-  if (!Component) throw loadInlineExactFileChangeDiff();
-  return <Component {...props} />;
-}
-
-function InlineFileChangeDiff(props: InlineFileChangeDiffProps) {
-  const Component = loadedInlineFileChangeDiff;
-  if (!Component) throw loadInlineFileChangeDiff();
-  return <Component {...props} />;
-}
-
 /**
  * Rows playing their entrance animation. A context rather than a row-externals
  * input: an arrival (and its expiry) re-renders only the mounted row wrappers,
@@ -306,12 +264,14 @@ const EMPTY_WORK_GROUP_COLLAPSE_OVERRIDES: Readonly<Record<string, boolean>> = {
 const EMPTY_CACHE_MISSES: ReadonlyMap<MessageId, TurnCacheSummary> = new Map();
 
 interface MessagesTimelineProps {
+  approvalActions?: TimelineApprovalActions | undefined;
   nativeSessionCapabilities?:
     | import("@t3tools/contracts").ProviderSessionCapabilities
     | null
     | undefined;
   threadId?: ThreadId | null;
   hasMessages: boolean;
+  loading?: boolean;
   isWorking: boolean;
   activeTurnStartedAt: string | null;
   /**
@@ -328,14 +288,16 @@ interface MessagesTimelineProps {
   /**
    * Bumped when a send starts a new turn or Jump to latest finishes: following
    * resumes and the next tail advance is followed even if the user had
-   * scrolled up. Steers, queued and rejected sends never bump it.
+   * scrolled up. Steers, queued and rejected sends never bump it. Set it with
+   * `nextFollowTailRequest`: it is the request time, and a request older than
+   * the reader's last scroll away is ignored.
    */
   followNextTailNonce?: number;
   hasOlderHistory?: boolean;
   isLoadingOlderHistory?: boolean;
   hasHistoryLoadError?: boolean;
   onLoadOlderHistory?: ((signal: AbortSignal) => Promise<void>) | undefined;
-  timelineEntries: ReturnType<typeof deriveTimelineEntries>;
+  timelineEntries: ReadonlyArray<TimelineEntry>;
   completionDividerBeforeEntryId: string | null;
   completionSummary: string | null;
   turnDiffSummaryByAssistantMessageId: Map<MessageId, TurnDiffSummary>;
@@ -349,7 +311,14 @@ interface MessagesTimelineProps {
    * `true` keeps a prior turn's group open, `false` collapses it.
    */
   workGroupCollapseOverrides?: Readonly<Record<string, boolean>>;
-  onSetWorkGroupExpanded?: ((groupId: string, expanded: boolean) => void) | undefined;
+  onSetWorkGroupExpanded?:
+    | ((groupId: string, expanded: boolean, needsEarlierWork?: boolean) => void)
+    | undefined;
+  olderActivityBoundaryId?: string | undefined;
+  loadingEarlierWork?: boolean | undefined;
+  onLoadEarlierWork?: ((groupId: string) => void) | undefined;
+  /** Reveals every row of a work group; omitted pages through with "Show N more" only. */
+  onShowAllWorkGroup?: ((groupId: string) => void) | undefined;
   /** Context for the empty-thread state; omitted renders the plain hint. */
   emptyState?: MessagesTimelineEmptyState | undefined;
   onOpenTurnDiff: (turnId: TurnId, filePath?: string) => void;
@@ -378,6 +347,8 @@ interface MessagesTimelineProps {
   pendingRevert?: PendingRevertDisplay | null | undefined;
   /** Opens the revert popover for a message, e.g. from a failure toast. */
   revertReopenRequest?: RevertReopenRequest | null | undefined;
+  /** Jumps to the next or previous work group with an issue; a new nonce asks again. */
+  issueNavigationRequest?: IssueNavigationRequest | null | undefined;
   onImageExpand: (preview: ExpandedImagePreview) => void;
   onImageActionMenu?:
     | ((item: ImageAttachmentActionItem, position: { x: number; y: number }) => void)
@@ -386,6 +357,13 @@ interface MessagesTimelineProps {
   markdownCwd: string | undefined;
   resolvedTheme: "light" | "dark";
   timestampFormat: TimestampFormat;
+  /** Lets wide panes show the turn outline in the left gutter. */
+  wideScreenGutters?: boolean | undefined;
+  /**
+   * Measured space beside the conversation column, in px. `right` already
+   * excludes the scroll minimap strip. Fires only when a value changes.
+   */
+  onGuttersChange?: ((gutters: TimelineGutters) => void) | undefined;
   workspaceRoot: string | undefined;
   expandedCommandExecutions: Record<string, boolean>;
   onToggleCommandExecution: (commandExecutionId: string) => void;
@@ -439,34 +417,39 @@ export interface PendingRevertDisplay {
   label: string;
 }
 
+export interface IssueNavigationRequest {
+  direction: 1 | -1;
+  /** Changes on every request so pressing the shortcut again moves on. */
+  nonce: number;
+}
+
+/** A work group's rows as drawn: plain groups apply the thread's filter, cards keep every row. */
+function shownWorkGroupEntries(row: WorkTimelineRow, filter: WorkLogFilter): TimelineWorkEntry[] {
+  if (row.automationSurface || row.mcpGroup) return row.groupedEntries;
+  return row.groupedEntries.flatMap((entry) => applyWorkLogFilterToEntry(entry, filter) ?? []);
+}
+
+/**
+ * A row the issue shortcuts stop at: a work group with an error or warning the filter leaves
+ * in view, or a failed command.
+ */
+function timelineRowHasIssue(row: TimelineRow, filter: WorkLogFilter): boolean {
+  if (row.kind === "work") return shownWorkGroupEntries(row, filter).some(workEntryHasIssue);
+  return row.kind === "command" && row.commandExecution.status === "failed";
+}
+
+/** Controls an issue jump focuses, best first: the group header, a row's detail, any button. */
+const ISSUE_JUMP_FOCUS_SELECTORS = [
+  '[data-slot="work-group-collapse"]',
+  '[data-slot="work-entry-detail-toggle"]',
+  "button",
+] as const;
+
 export interface RevertReopenRequest {
   messageId: MessageId;
   restoreFiles: boolean;
   /** Changes on every request so asking twice for the same message reopens it. */
   nonce: number;
-}
-
-export interface ChatDiffContext {
-  threadId: ThreadId | null;
-  isGitRepo: boolean;
-  /** The GitHub repository a copied prompt link names, when the thread's remote has one. */
-  promptLinkRepository?: PromptLinkRepository | null;
-  inferredCheckpointTurnCountByTurnId: Record<TurnId, number>;
-  expandedFileChangeDiffs: Record<string, boolean>;
-  fileChangeSummariesById: Record<string, OrchestrationFileChangeSummary>;
-  onToggleFileChangeDiff: (workEntryId: string) => void;
-  onOpenFileChangeDiff: (fileChangeId: OrchestrationFileChangeId, filePath?: string) => void;
-}
-
-function isInlineFileChangeDiffExpanded(
-  workEntryId: string,
-  expandedFileChangeDiffs: Record<string, boolean>,
-): boolean {
-  return expandedFileChangeDiffs[workEntryId] ?? true;
-}
-
-function formatInlineDiffFileCountLabel(fileCount: number): string {
-  return fileCount === 1 ? "1 file" : `${fileCount} files`;
 }
 
 const EMPTY_CHAT_DIFF_CONTEXT: ChatDiffContext = {
@@ -476,6 +459,7 @@ const EMPTY_CHAT_DIFF_CONTEXT: ChatDiffContext = {
   inferredCheckpointTurnCountByTurnId: {},
   expandedFileChangeDiffs: {},
   fileChangeSummariesById: {},
+  fileChangeCountByTurnId: {},
   onToggleFileChangeDiff: () => {},
   onOpenFileChangeDiff: () => {},
 };
@@ -489,13 +473,24 @@ function selectTimelineSettings(settings: AppSettings) {
     showFileChangeDiffsInline: settings.showFileChangeDiffsInline,
     showReasoningExpanded: settings.showReasoningExpanded,
     composerRichTextEnabled: settings.composerRichTextEnabled,
+    timelineFollowMotion: settings.timelineFollowMotion,
   };
 }
 
+/** Per-thread timeline state that resets when another thread opens. */
+interface ThreadScoped<T> {
+  readonly threadId: ThreadId | null;
+  readonly value: T;
+}
+
+const NO_EXPANDED_WORK_ENTRY_DETAILS: Readonly<Record<string, true>> = {};
+
 export const MessagesTimeline = memo(function MessagesTimeline({
+  approvalActions,
   nativeSessionCapabilities,
   threadId = null,
   hasMessages,
+  loading = false,
   isWorking,
   activeTurnStartedAt,
   activeTurnId,
@@ -518,6 +513,10 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   onToggleWorkGroup,
   workGroupCollapseOverrides = EMPTY_WORK_GROUP_COLLAPSE_OVERRIDES,
   onSetWorkGroupExpanded,
+  olderActivityBoundaryId,
+  loadingEarlierWork = false,
+  onLoadEarlierWork,
+  onShowAllWorkGroup,
   emptyState,
   onOpenTurnDiff,
   revertTurnCountByUserMessageId,
@@ -528,6 +527,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   revertPreferenceKey,
   pendingRevert = null,
   revertReopenRequest = null,
+  issueNavigationRequest = null,
   latestMessageId = null,
   onRevertReopenHandled,
   onImageExpand,
@@ -536,6 +536,8 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   markdownCwd,
   resolvedTheme,
   timestampFormat,
+  wideScreenGutters = false,
+  onGuttersChange,
   workspaceRoot,
   expandedCommandExecutions,
   onToggleCommandExecution,
@@ -554,6 +556,23 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   onRetryOlderHistory,
 }: MessagesTimelineProps) {
   const settings = useAppSettingsSelector(selectTimelineSettings);
+  // A filter picked in the timeline applies to this thread only; every thread starts on all.
+  const [workLogFilterOverride, setWorkLogFilterOverride] =
+    useState<ThreadScoped<WorkLogFilter> | null>(null);
+  const workLogFilter: WorkLogFilter =
+    workLogFilterOverride?.threadId === threadId ? workLogFilterOverride.value : "all";
+  // Kept above the rows so an open detail survives its row scrolling out of the list.
+  const [expandedWorkEntryDetailsState, setExpandedWorkEntryDetails] = useState<
+    ThreadScoped<Readonly<Record<string, true>>>
+  >({ threadId, value: NO_EXPANDED_WORK_ENTRY_DETAILS });
+  const expandedWorkEntryDetails =
+    expandedWorkEntryDetailsState.threadId === threadId
+      ? expandedWorkEntryDetailsState.value
+      : NO_EXPANDED_WORK_ENTRY_DETAILS;
+  const threadHasHookEntries = useMemo(
+    () => timelineEntries.some((entry) => entry.kind === "work" && workEntryHasHook(entry.entry)),
+    [timelineEntries],
+  );
   // The working label can be picked up and steered (see WorkingRibbon).
   const reducedMotion = useReducedMotion();
   const [ribbonOrigin, setRibbonOrigin] = useState<RibbonPoint | null>(null);
@@ -597,9 +616,8 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   // Following is the reader's intent: on while they sit at the end, off once
   // their own input moves away (`leaveEnd`), and back on when they return to
   // the end, send, or jump to latest.
-  const [liveFollowEnabled, setLiveFollowEnabled] = useState(restoredAnchor?.atEnd ?? true);
   const liveFollowEnabledRef = useRef(restoredAnchor?.atEnd ?? true);
-  const [atEndThreshold, setAtEndThreshold] = useState(0);
+  const expandingWorkGroupRef = useRef<string | null>(null);
   const manualScrollGenerationRef = useRef(0);
   const newestTurnDiffId = useMemo(
     () =>
@@ -676,6 +694,8 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   }, [enteringRowIds]);
 
   const rowCount = rows.length;
+  const refreshFindRef = useRef<(() => void) | null>(null);
+
   useEffect(() => {
     // The empty pane has no list. Keep its initial measured end target armed
     // until LegendList actually mounts, including after loading a thread.
@@ -696,7 +716,9 @@ export const MessagesTimeline = memo(function MessagesTimeline({
           manualScrollGenerationRef.current !== scrollGeneration ||
           listRef.current !== list,
       ).then(() => {
-        if (!cancelled) setInitialScrollAtEndEnabled(false);
+        if (cancelled) return;
+        placingRef.current = false;
+        setInitialScrollAtEndEnabled(false);
       });
     });
     return () => {
@@ -858,6 +880,139 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   const [turnRailHitStripWidth, setTurnRailHitStripWidth] = useState(0);
   const [userRailHasPersistentGutter, setUserRailHasPersistentGutter] = useState(false);
   const [userRailHitStripWidth, setUserRailHitStripWidth] = useState(0);
+  const [turnOutlineFits, setTurnOutlineFits] = useState(false);
+  const onGuttersChangeRef = useRef(onGuttersChange);
+  onGuttersChangeRef.current = onGuttersChange;
+  const wideScreenGuttersRef = useRef(wideScreenGutters);
+  wideScreenGuttersRef.current = wideScreenGutters;
+  const reportedGuttersRef = useRef<TimelineGutters | null>(null);
+
+  // Rows of the running turn. Recomputed per row change, but the scan stops at
+  // the turn's boundary, so a long history adds no work while streaming.
+  const liveTurnRowIds = useMemo(
+    () =>
+      collectLiveTurnRowIds(rows, {
+        isWorking,
+        activeTurnId,
+        turnIdOf: timelineRowTurnId,
+        isUserMessage: (row) => row.kind === "message" && row.message.role === "user",
+      }),
+    [activeTurnId, isWorking, rows],
+  );
+
+  // One rAF loop owns tail-following of live content. It eases toward the live
+  // end and reads the target again every frame, so streamed growth and new rows
+  // join one motion instead of jumping. Only live content glides: rows of the
+  // running turn, streaming messages, new rows and explicit follow requests.
+  // Everything else (settled rows re-measuring, header/footer/viewport changes,
+  // initial placement) pins synchronously before paint, like the "instant"
+  // setting; a glide there would dip the end for a frame and ease back, which
+  // jitters whenever any thread's update re-renders the timeline.
+  const reducedMotionRef = useRef(reducedMotion);
+  const followMotionRef = useRef(settings.timelineFollowMotion);
+  // Initial placement (mount, thread switch) belongs to the settle effect and
+  // LegendList's initial scroll, which re-assert the end every frame.
+  const placingRef = useRef(initialScrollAtEndEnabled);
+  useLayoutEffect(() => {
+    reducedMotionRef.current = reducedMotion;
+    followMotionRef.current = settings.timelineFollowMotion;
+    placingRef.current = initialScrollAtEndEnabled;
+  });
+  // Row liveness is read while LegendList measures, which happens in its own
+  // layout effects before this component's run. Insertion effects run before
+  // every layout effect, so the classification always matches this commit.
+  const liveTurnRowIdsRef = useRef(liveTurnRowIds);
+  const freshTailRowsRef = useRef<FreshTailRowState | null>(null);
+  useInsertionEffect(() => {
+    liveTurnRowIdsRef.current = liveTurnRowIds;
+    freshTailRowsRef.current = advanceFreshTailRows(
+      freshTailRowsRef.current,
+      rows,
+      performance.now(),
+    );
+  }, [liveTurnRowIds, rows]);
+  const isLiveRow = useCallback(
+    (row: TimelineRow) =>
+      (row.kind === "message" && row.message.streaming) ||
+      liveTurnRowIdsRef.current.has(row.id) ||
+      isFreshTailRow(freshTailRowsRef.current, row.id, performance.now()),
+    [],
+  );
+  // A new row's first layout often reaches the end only as total-size growth,
+  // so while one is fresh that growth is content too.
+  const hasFreshRow = useCallback(
+    () => hasFreshTailRow(freshTailRowsRef.current, performance.now()),
+    [],
+  );
+  // Set when a live row was measured, until a glide takes over or the end
+  // settles: the item-size callback, the two-frame settle and the total-size
+  // sync all correct the same growth, and one live row in a measurement batch
+  // makes that whole batch glide (its DOM height can land a frame later).
+  const liveGrowthPendingRef = useRef(false);
+  const followFrameRef = useRef(0);
+  const cancelGlide = useCallback(() => {
+    if (followFrameRef.current === 0) return;
+    window.cancelAnimationFrame(followFrameRef.current);
+    followFrameRef.current = 0;
+  }, []);
+  const glideToEnd = useCallback(() => {
+    const node = listRef.current?.getScrollableNode?.();
+    if (!(node instanceof HTMLElement)) return;
+    if (reducedMotionRef.current || followMotionRef.current === "instant" || placingRef.current) {
+      cancelGlide();
+      node.scrollTop = node.scrollHeight;
+      return;
+    }
+    // A running glide already reads the newest end each frame.
+    if (followFrameRef.current !== 0) return;
+    // Already there: a frame scheduled for nothing would only widen the window
+    // in which an upward scroll is read as a layout correction.
+    if (node.scrollHeight - node.clientHeight - node.scrollTop <= 0.5) return;
+    const generation = manualScrollGenerationRef.current;
+    let last: number | null = null;
+    const step = (now: number) => {
+      followFrameRef.current = 0;
+      if (
+        manualScrollGenerationRef.current !== generation ||
+        !liveFollowEnabledRef.current ||
+        !node.isConnected
+      ) {
+        return;
+      }
+      // A work group expanding under the reader settles within two frames;
+      // hold position until it has, then continue (a send that raced it).
+      if (expandingWorkGroupRef.current !== null) {
+        last = now;
+        followFrameRef.current = window.requestAnimationFrame(step);
+        return;
+      }
+      // Reduced motion or the "instant" setting turned on mid-glide finishes it now.
+      if (reducedMotionRef.current || followMotionRef.current === "instant") {
+        node.scrollTop = node.scrollHeight;
+        return;
+      }
+      const delta = node.scrollHeight - node.clientHeight - node.scrollTop;
+      const move = followGlideStep(
+        delta,
+        last === null ? 1000 / 60 : now - last,
+        node.clientHeight,
+      );
+      last = now;
+      if (move <= 0) return;
+      const before = node.scrollTop;
+      node.scrollTop = before + move;
+      // A position the browser cannot represent (zoom rounding) would loop forever.
+      if (node.scrollTop <= before) {
+        node.scrollTop = node.scrollHeight;
+        return;
+      }
+      followFrameRef.current = window.requestAnimationFrame(step);
+    };
+    // The glide now owns the pending live growth.
+    liveGrowthPendingRef.current = false;
+    followFrameRef.current = window.requestAnimationFrame(step);
+  }, [cancelGlide, listRef]);
+  useEffect(() => cancelGlide, [cancelGlide]);
 
   // Follow later tail advances while the user is at the end. A newly mounted
   // list keeps LegendList's measured initial end target.
@@ -869,6 +1024,8 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     lastRowId,
   });
   const followedTailNonceRef = useRef(followNextTailNonce);
+  // When the reader last scrolled or jumped away from the end (`performance.now()`).
+  const lastLeftEndAtRef = useRef(Number.NEGATIVE_INFINITY);
   useEffect(() => {
     const previousTailSignature = previousTailSignatureRef.current;
     const nextTailSignature = {
@@ -883,7 +1040,11 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     // A follow request is honored even if `isAtEndRef` was cleared since the
     // layout effect below set it: the send's own animated scroll can emit
     // scroll events from the old position before this passive effect runs.
-    const followRequested = followedTailNonceRef.current !== followNextTailNonce;
+    // A request the reader scrolled away from after it was made (the wheel landed
+    // before this effect ran) is dropped, so it never pulls them back down.
+    const followRequested =
+      followedTailNonceRef.current !== followNextTailNonce &&
+      !isFollowRequestSuperseded(followNextTailNonce, lastLeftEndAtRef.current);
     followedTailNonceRef.current = followNextTailNonce;
     const shouldAutoFollow =
       followRequested || (didAdvanceTail && isAtEndRef.current && liveFollowEnabledRef.current);
@@ -905,12 +1066,21 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       }
       isAtEndRef.current = true;
       liveFollowEnabledRef.current = true;
-      setLiveFollowEnabled(true);
-      // The first nonempty render mounts LegendList. Its initialScrollAtEnd
-      // uses measured heights; scrollToEnd would replace it with an estimate.
-      // Explicit sends jump directly to the tail even across a long history.
-      if (followRequested || previousTailSignature.rowCount > 0) {
-        list.scrollToEnd?.({ animated: !followRequested });
+      if (followRequested) {
+        // An explicit send or Jump to latest glides when the end is close. Farther
+        // away, LegendList's index-based jump lands exactly across virtualized
+        // history; later growth then glides from there.
+        const node = list.getScrollableNode?.();
+        const nearEnd =
+          node instanceof HTMLElement &&
+          node.scrollHeight - node.clientHeight - node.scrollTop <=
+            node.clientHeight * FOLLOW_FAR_VIEWPORTS;
+        if (nearEnd) glideToEnd();
+        else list.scrollToEnd?.({ animated: false });
+      } else if (previousTailSignature.rowCount > 0) {
+        // The first rows are positioned by the initial tail-settle effect;
+        // following here would replace that measured position.
+        glideToEnd();
       }
       onIsAtEndChange(true);
     };
@@ -922,7 +1092,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
         window.cancelAnimationFrame(frame);
       }
     };
-  }, [followNextTailNonce, lastRowId, listRef, onIsAtEndChange, rowCount]);
+  }, [followNextTailNonce, glideToEnd, lastRowId, listRef, onIsAtEndChange, rowCount]);
 
   // Runs before the tail-follow effect above, so rows committed together with
   // the nonce (a bootstrap send's optimistic row) are followed too.
@@ -930,10 +1100,11 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   useLayoutEffect(() => {
     if (followNextTailNonceRef.current === followNextTailNonce) return;
     followNextTailNonceRef.current = followNextTailNonce;
+    if (isFollowRequestSuperseded(followNextTailNonce, lastLeftEndAtRef.current)) return;
     setSelectedNavigationRowId(null);
+    expandingWorkGroupRef.current = null;
     isAtEndRef.current = true;
     liveFollowEnabledRef.current = true;
-    setLiveFollowEnabled(true);
   }, [followNextTailNonce]);
 
   const lastScrollTopRef = useRef<number | null>(null);
@@ -960,20 +1131,24 @@ export const MessagesTimeline = memo(function MessagesTimeline({
           // Reaching the end by scrolling, or content that fits without
           // scrolling, resumes following.
           liveFollowEnabledRef.current = true;
-          setLiveFollowEnabled(true);
         } else if (
           fromScroll &&
           !isAtEnd &&
           hasNode &&
           previousScrollTop !== null &&
-          node.scrollTop < previousScrollTop - 1
+          node.scrollTop < previousScrollTop - 1 &&
+          (followFrameRef.current === 0 ||
+            previousScrollTop - node.scrollTop > node.clientHeight * 0.5)
         ) {
           // Only a scroll that moves up and away from the end stops following
-          // (find in page, a selection drag, the scrollbar). The list's own
-          // follow scroll only moves down, and streamed growth leaves the
-          // position alone, so neither pauses it while short of the end.
+          // (find in page, a selection drag, the scrollbar). Streamed growth
+          // leaves the position alone, so it never pauses following. While a
+          // glide runs, a small upward move can also be a layout correction (a
+          // row above re-measured, a clamp), so only a move of more than half a
+          // viewport counts there; reader input always stops it (wheel, keys,
+          // touch and pointer go through `leaveEnd`).
           liveFollowEnabledRef.current = false;
-          setLiveFollowEnabled(false);
+          cancelGlide();
         }
         // While following, a position short of the end is a scroll or layout
         // correction still catching up, so report the end.
@@ -981,17 +1156,57 @@ export const MessagesTimeline = memo(function MessagesTimeline({
         onIsAtEndChange(isAtEndRef.current);
       }
     },
-    [listRef, onIsAtEndChange],
+    [cancelGlide, listRef, onIsAtEndChange],
   );
 
+  const measureTurnRailGutterRef = useRef<() => void>(() => {});
+  const observedColumnRef = useRef<{ column: HTMLElement; observer: ResizeObserver } | null>(null);
+  useEffect(
+    () => () => {
+      observedColumnRef.current?.observer.disconnect();
+      observedColumnRef.current = null;
+    },
+    [],
+  );
   const measureTurnRailGutter = useCallback(() => {
     const node = listRef.current?.getScrollableNode?.();
     if (!(node instanceof HTMLElement)) return;
-    setAtEndThreshold(node.clientHeight > 0 ? TIMELINE_AT_END_PX / node.clientHeight : 0);
+    const pane = node.closest<HTMLElement>("[data-chat-pane]");
+    const applyGutters = (gutters: TimelineGutters) => {
+      // Widths flow to gutter overlays through CSS, not React state: a panel
+      // opening animates them every frame and must not re-render the timeline.
+      pane?.style.setProperty("--chat-left-gutter", `${gutters.left}px`);
+      pane?.style.setProperty("--chat-right-gutter", `${gutters.right}px`);
+      // Track the threshold only while the outline is enabled, so a crossing
+      // never re-renders the timeline for a feature that is off.
+      setTurnOutlineFits((current) =>
+        wideScreenGuttersRef.current
+          ? resolveGutterFeature(gutters.left, current, TURN_OUTLINE_MIN_GUTTER)
+          : false,
+      );
+      const reported = reportedGuttersRef.current;
+      if (reported?.left !== gutters.left || reported.right !== gutters.right) {
+        reportedGuttersRef.current = gutters;
+        onGuttersChangeRef.current?.(gutters);
+      }
+    };
     // Measure rendered geometry so scrollbars, responsive padding, and zoom
     // cannot make the hit target overlap the content column.
     const column = node.querySelector<HTMLElement>('[data-timeline-root="true"]');
-    if (!column) return;
+    if (!column) {
+      // Nothing to measure (empty or loading thread): drop the gutters rather
+      // than keep values from a wider pane.
+      applyGutters({ left: 0, right: 0 });
+      return;
+    }
+    // The column can change width without the scroller resizing (a width
+    // setting or font size change), so watch it too.
+    if (observedColumnRef.current?.column !== column && typeof ResizeObserver !== "undefined") {
+      observedColumnRef.current?.observer.disconnect();
+      const observer = new ResizeObserver(() => measureTurnRailGutterRef.current());
+      observer.observe(column);
+      observedColumnRef.current = { column, observer };
+    }
     const gutterPx = column.getBoundingClientRect().left - node.getBoundingClientRect().left;
     // Keep the existing scroll minimap's 20px strip clear on the far right.
     const rightGutterPx =
@@ -1016,7 +1231,12 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       const next = resolveTimelineTurnRailHitStripWidth(rightGutterPx);
       return current === next ? current : next;
     });
+    applyGutters({
+      left: Math.max(0, Math.floor(gutterPx)),
+      right: Math.max(0, Math.floor(rightGutterPx)),
+    });
   }, [listRef]);
+  measureTurnRailGutterRef.current = measureTurnRailGutter;
 
   const disclosurePinsEndRef = useRef(false);
   const endSettleFrameRef = useRef<number | null>(null);
@@ -1025,28 +1245,64 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   const leaveEnd = useCallback(() => {
     setSelectedNavigationRowId(null);
     onLeaveEnd?.();
+    lastLeftEndAtRef.current = performance.now();
     manualScrollGenerationRef.current++;
+    cancelGlide();
     isAtEndRef.current = false;
     physicallyAtEndRef.current = false;
     setRailIsAtEnd(false);
     liveFollowEnabledRef.current = false;
-    setLiveFollowEnabled(false);
+    liveGrowthPendingRef.current = false;
     disclosurePinsEndRef.current = false;
+    expandingWorkGroupRef.current = null;
     if (endSettleFrameRef.current !== null) {
       window.cancelAnimationFrame(endSettleFrameRef.current);
       endSettleFrameRef.current = null;
     }
-  }, [onLeaveEnd]);
+  }, [cancelGlide, onLeaveEnd]);
 
-  // While following at the end, keep the end in view while a tool result or
-  // diff changes height. Following that resumes away from the end (a send or
-  // Jump to latest) gets there through its own scroll; this pin never jumps.
-  const pinTimelineToEnd = useCallback(() => {
-    const followingAtEnd = liveFollowEnabledRef.current && physicallyAtEndRef.current;
-    if (!followingAtEnd && !disclosurePinsEndRef.current) return;
-    const node = listRef.current?.getScrollableNode?.();
-    if (node instanceof HTMLElement) node.scrollTop = node.scrollHeight;
-  }, [listRef]);
+  // Keep the tail in view as rows change height. Growth of live content (`live`,
+  // or a live row measured since the last settle: a row of the running turn, a
+  // streaming message or a newly appended row) glides while following, and a
+  // running glide keeps owning the motion. Any other change
+  // (a settled row re-measuring, header or footer layout, a sync after the
+  // fact) pins the end synchronously, before paint. Layout that only moves the
+  // end (the composer growing, the viewport shrinking) shifts the position by
+  // exactly that much at once, so the newest content never slides under the
+  // composer, while content growth landing in the same frame still glides. A
+  // disclosure the reader opened at the end pins it at once. Off the end (an
+  // expanded work group moved the viewport), only a streaming resize catches
+  // up, so late layout inside that group never pulls the reader away.
+  const pinTimelineToEnd = useCallback(
+    (options: { streamingResize?: boolean; layoutGrowth?: number; live?: boolean } = {}) => {
+      if (expandingWorkGroupRef.current !== null) return;
+      const node = listRef.current?.getScrollableNode?.();
+      if (disclosurePinsEndRef.current) {
+        if (node instanceof HTMLElement) node.scrollTop = node.scrollHeight;
+        return;
+      }
+      if (!liveFollowEnabledRef.current) return;
+      const following =
+        physicallyAtEndRef.current || options.streamingResize || followFrameRef.current !== 0;
+      if (!following) return;
+      const layoutGrowth = options.layoutGrowth ?? 0;
+      if (layoutGrowth > 0 && node instanceof HTMLElement) {
+        node.scrollTop = Math.min(
+          node.scrollTop + layoutGrowth,
+          node.scrollHeight - node.clientHeight,
+        );
+      }
+      if (options.live || liveGrowthPendingRef.current || followFrameRef.current !== 0) {
+        glideToEnd();
+      } else if (
+        node instanceof HTMLElement &&
+        node.scrollHeight - node.clientHeight - node.scrollTop > 0.5
+      ) {
+        node.scrollTop = node.scrollHeight;
+      }
+    },
+    [glideToEnd, listRef],
+  );
 
   useEffect(() => {
     if (!hasMessages && !isWorking) {
@@ -1066,13 +1322,27 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       syncFrame = 0;
     };
 
+    // Several changes can land in one frame. Each sync measures how far the
+    // footer (composer spacer) and the viewport moved the end since the last
+    // one, so only that layout share is applied at once.
+    let layoutBaseline: { footer: number; viewport: number } | null = null;
+    const measureLayoutGrowth = () => {
+      const node = listRef.current?.getScrollableNode?.();
+      if (!(node instanceof HTMLElement)) return 0;
+      const spacer = node.querySelector<HTMLElement>('[data-slot="timeline-dock-spacer"]');
+      const next = { footer: spacer?.offsetHeight ?? 0, viewport: node.clientHeight };
+      const previous = layoutBaseline;
+      layoutBaseline = next;
+      if (!previous) return 0;
+      return next.footer - previous.footer + (previous.viewport - next.viewport);
+    };
     const scheduleSyncIsAtEnd = () => {
       if (syncFrame !== 0) {
         return;
       }
       syncFrame = window.requestAnimationFrame(() => {
         syncFrame = 0;
-        pinTimelineToEnd();
+        pinTimelineToEnd({ layoutGrowth: measureLayoutGrowth(), live: hasFreshRow() });
         syncIsAtEndFromListState();
         measureTurnRailGutter();
       });
@@ -1147,9 +1417,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
         });
       }
       if (typeof ResizeObserver !== "undefined" && scrollableNode instanceof HTMLElement) {
-        resizeObserver = new ResizeObserver(() => {
-          scheduleSyncIsAtEnd();
-        });
+        resizeObserver = new ResizeObserver(scheduleSyncIsAtEnd);
         resizeObserver.observe(scrollableNode);
       }
 
@@ -1168,6 +1436,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       }
     };
   }, [
+    hasFreshRow,
     hasMessages,
     isWorking,
     leaveEnd,
@@ -1185,7 +1454,13 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     let frame = 0;
     const remember = () => {
       frame = 0;
-      timelineScrollAnchors.set(threadId, readTimelineScrollAnchor(node));
+      const anchor = readTimelineScrollAnchor(node);
+      // A glide still short of the end is following, not reading history: a
+      // thread left mid-glide reopens at the end and keeps following.
+      timelineScrollAnchors.set(
+        threadId,
+        liveFollowEnabledRef.current ? { ...anchor, atEnd: true } : anchor,
+      );
     };
     const onScroll = (event: Event) => {
       // Code blocks and nested diff panes must not replace the conversation anchor.
@@ -1215,22 +1490,52 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       pinTimelineToEnd();
       endSettleFrameRef.current = window.requestAnimationFrame(() => {
         pinTimelineToEnd();
+        // Live growth not visible by now had nothing left to glide.
+        liveGrowthPendingRef.current = false;
         disclosurePinsEndRef.current = false;
+        if (expandingWorkGroupRef.current !== null) {
+          expandingWorkGroupRef.current = null;
+        }
         endSettleFrameRef.current = null;
         syncIsAtEndFromListState();
       });
     });
   }, [pinTimelineToEnd, syncIsAtEndFromListState]);
+  const preserveWorkGroupPosition = useCallback(
+    (groupId: string) => {
+      disclosurePinsEndRef.current = false;
+      expandingWorkGroupRef.current = groupId;
+      cancelGlide();
+      scheduleEndSettle();
+    },
+    [cancelGlide, scheduleEndSettle],
+  );
   const pinEndThroughDisclosure = useCallback(() => {
     if (!isAtEndRef.current) return;
     disclosurePinsEndRef.current = true;
     scheduleEndSettle();
   }, [scheduleEndSettle]);
-  const handleItemSizeChanged = useCallback(() => {
-    if (!liveFollowEnabledRef.current && !disclosurePinsEndRef.current) return;
-    queueMicrotask(pinTimelineToEnd);
-    scheduleEndSettle();
-  }, [pinTimelineToEnd, scheduleEndSettle]);
+  const handleItemSizeChanged = useCallback(
+    ({ itemData }: { itemData: TimelineRow }) => {
+      refreshFindRef.current?.();
+      if (expandingWorkGroupRef.current !== null) {
+        scheduleEndSettle();
+        return;
+      }
+      if (!liveFollowEnabledRef.current && !disclosurePinsEndRef.current) return;
+      // A streamed message may grow in place after a disclosure moved the
+      // viewport away from the physical tail while following stayed enabled.
+      const streamingResize = itemData.kind === "message" && itemData.message.streaming;
+      // Only live rows glide; a settled row re-measuring (any store update can
+      // re-render the timeline) is pinned before paint. Every callback of one
+      // measurement batch runs before these microtasks, so a live row anywhere
+      // in the batch makes the whole batch glide.
+      if (isLiveRow(itemData)) liveGrowthPendingRef.current = true;
+      queueMicrotask(() => pinTimelineToEnd({ streamingResize }));
+      scheduleEndSettle();
+    },
+    [isLiveRow, pinTimelineToEnd, scheduleEndSettle],
+  );
   useEffect(
     () => () => {
       if (endSettleFrameRef.current !== null) {
@@ -1272,6 +1577,46 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       else navigateToTimelineRow(rowIndex, viewPosition);
     },
     [navigateToTimelineRow, onNavigateToEntry],
+  );
+  // Pages a newer version replaced collapse to one line. Derived once per rows change, and keyed
+  // by the replacements alone, so streaming rows do not re-render every page.
+  const htmlRenderReplacements = useMemo(
+    () =>
+      JSON.stringify(
+        rows
+          .flatMap((row) => (row.kind === "work" ? row.groupedEntries : []))
+          .flatMap((entry) =>
+            entry.htmlRender?.replaces !== undefined
+              ? [
+                  {
+                    replaces: entry.htmlRender.replaces,
+                    attachmentId: entry.htmlRender.attachmentId,
+                  },
+                ]
+              : [],
+          ),
+      ),
+    [rows],
+  );
+  const showHtmlRender = useCallback(
+    (attachmentId: string) => {
+      const index = rowsRef.current.findIndex(
+        (row) =>
+          row.kind === "work" &&
+          row.groupedEntries.some((entry) => entry.htmlRender?.attachmentId === attachmentId),
+      );
+      if (index >= 0) navigateToRow(index, 0);
+    },
+    [navigateToRow],
+  );
+  const htmlRenderVersions = useMemo<HtmlRenderVersions>(
+    () => ({
+      newest: newestHtmlRenderVersions(
+        JSON.parse(htmlRenderReplacements) as Array<{ replaces: string; attachmentId: string }>,
+      ),
+      show: showHtmlRender,
+    }),
+    [htmlRenderReplacements, showHtmlRender],
   );
 
   const navigationStore = useState(createConversationNavigationStore)[0];
@@ -1316,6 +1661,16 @@ export const MessagesTimeline = memo(function MessagesTimeline({
           historyLoadControllerRef.current = null;
       });
   }, [onLoadOlderHistory]);
+
+  // Re-evaluate the threshold when the setting changes, without waiting for a resize.
+  useEffect(() => {
+    measureTurnRailGutter();
+  }, [measureTurnRailGutter, wideScreenGutters]);
+  const showTurnOutline = wideScreenGutters && turnOutlineFits && turnRailItems.length > 0;
+  const turnOutlineAnswers = useMemo(
+    () => (showTurnOutline ? pairTurnRailAnswers(turnRailItems, assistantRailItems) : []),
+    [assistantRailItems, showTurnOutline, turnRailItems],
+  );
 
   const forwardOverlayWheel = useCallback(
     (event: WheelEvent) => {
@@ -1384,6 +1739,83 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     // Keyed on the nonce alone: only a new request should trigger this, and the
     // other inputs are deliberately read as of that moment.
   }, [revertReopenRequest?.nonce]);
+  // Issue shortcuts: open the target group, bring it into view and focus its header, so
+  // Enter collapses it again and the next press continues from it.
+  const lastIssueJumpRowIdRef = useRef<string | null>(null);
+  // A request already standing when the timeline mounted (another thread's) is not replayed.
+  const handledIssueNonceRef = useRef(issueNavigationRequest?.nonce);
+  useEffect(() => {
+    if (!issueNavigationRequest || issueNavigationRequest.nonce === handledIssueNonceRef.current)
+      return;
+    handledIssueNonceRef.current = issueNavigationRequest.nonce;
+    const currentRows = rowsRef.current;
+    const issueRowIndices = currentRows.flatMap((row, index) =>
+      timelineRowHasIssue(row, workLogFilter) ? [index] : [],
+    );
+    const lastJumpId = lastIssueJumpRowIdRef.current;
+    const target = resolveIssueJumpTarget({
+      issueRowIndices,
+      direction: issueNavigationRequest.direction,
+      firstVisibleIndex: pendingViewableRowIndexRef.current,
+      lastVisibleIndex: pendingLastViewableRowIndexRef.current,
+      lastJumpIndex: lastJumpId ? currentRows.findIndex((row) => row.id === lastJumpId) : -1,
+    });
+    if (target === undefined) return;
+    const row = currentRows[target]!;
+    if (row.kind === "work") {
+      // Opened like a click on its summary, loading earlier work when the group starts there.
+      const needsEarlierWork =
+        olderActivityBoundaryId !== undefined &&
+        row.groupedEntries.some((entry) => entry.id === olderActivityBoundaryId);
+      latestRowInputsRef.current.onSetWorkGroupExpanded?.(row.id, true, needsEarlierWork);
+      // An issue paged out of view behind "Show N more" is revealed with the rest.
+      if (!row.automationSurface && !row.mcpGroup) {
+        const paginated = shownWorkGroupEntries(row, workLogFilter).filter(
+          (entry) => !entry.mcpApp && !isFileChangeWorkEntry(entry),
+        );
+        const lastIssueIndex = paginated.findLastIndex(workEntryHasIssue);
+        const revealed = Math.max(
+          WORK_LOG_PAGE_SIZE,
+          expandedWorkGroups[row.id] ?? WORK_LOG_PAGE_SIZE,
+        );
+        if (lastIssueIndex >= 0 && lastIssueIndex < paginated.length - revealed) {
+          latestRowInputsRef.current.onShowAllWorkGroup?.(row.id);
+        }
+      }
+    }
+    navigateToRow(target, 0.2);
+    let frames = 0;
+    let frame = 0;
+    const focusRow = () => {
+      // This timeline's own row: another mounted chat can show the same ids.
+      const element = listRef.current
+        ?.getScrollableNode?.()
+        ?.querySelector<HTMLElement>(`[data-timeline-row-id="${CSS.escape(row.id)}"]`);
+      // The summary button unmounts once the group opens; wait for the open group's header.
+      const stillCollapsed =
+        row.kind === "work" &&
+        element?.querySelector('[data-slot="work-group-summary"]') !== null &&
+        frames < 10;
+      const control = stillCollapsed
+        ? null
+        : ISSUE_JUMP_FOCUS_SELECTORS.reduce<HTMLElement | null>(
+            (found, selector) => found ?? element?.querySelector<HTMLElement>(selector) ?? null,
+            null,
+          );
+      if (control) {
+        control.focus({ preventScroll: true });
+        // Only a row the reader saw focused becomes where the next press continues from.
+        lastIssueJumpRowIdRef.current = row.id;
+        return;
+      }
+      frames += 1;
+      // A distant row can take a while to mount in the virtualized list.
+      if (frames < 60) frame = window.requestAnimationFrame(focusRow);
+    };
+    frame = window.requestAnimationFrame(focusRow);
+    return () => window.cancelAnimationFrame(frame);
+    // Keyed on the nonce alone: each press is one jump from where the reader is then.
+  }, [issueNavigationRequest?.nonce]);
   // A popover whose message disappeared (reverted, thread switched) must not linger.
   useEffect(() => {
     if (revertPopover && !timelineMessages.some((m) => m.id === revertPopover.messageId))
@@ -1396,6 +1828,9 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   const latestRowInputs = {
     onToggleWorkGroup,
     onSetWorkGroupExpanded,
+    onLoadEarlierWork,
+    onShowAllWorkGroup,
+    threadId,
     onOpenTurnDiff,
     onImageExpand,
     onImageActionMenu,
@@ -1406,6 +1841,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     revertPopover,
     chatDiffContext,
     pinEndThroughDisclosure,
+    preserveWorkGroupPosition,
     onQuoteAssistantMessage,
   };
   const latestRowInputsRef = useRef(latestRowInputs);
@@ -1418,9 +1854,31 @@ export const MessagesTimeline = memo(function MessagesTimeline({
         latestRowInputsRef.current.pinEndThroughDisclosure();
         latestRowInputsRef.current.onToggleWorkGroup(groupId, paginatedEntryCount);
       },
-      onSetWorkGroupExpanded: (groupId, expanded) => {
+      onSetWorkGroupExpanded: (groupId, expanded, needsEarlierWork) => {
+        if (expanded) latestRowInputsRef.current.preserveWorkGroupPosition(groupId);
+        else latestRowInputsRef.current.pinEndThroughDisclosure();
+        latestRowInputsRef.current.onSetWorkGroupExpanded?.(groupId, expanded, needsEarlierWork);
+      },
+      onLoadEarlierWork: (groupId) => latestRowInputsRef.current.onLoadEarlierWork?.(groupId),
+      onShowAllWorkGroup: (groupId) => {
         latestRowInputsRef.current.pinEndThroughDisclosure();
-        latestRowInputsRef.current.onSetWorkGroupExpanded?.(groupId, expanded);
+        latestRowInputsRef.current.onShowAllWorkGroup?.(groupId);
+      },
+      setWorkLogFilter: (filter) => {
+        latestRowInputsRef.current.pinEndThroughDisclosure();
+        setWorkLogFilterOverride({ threadId: latestRowInputsRef.current.threadId, value: filter });
+      },
+      onToggleWorkEntryDetail: (workEntryId) => {
+        latestRowInputsRef.current.pinEndThroughDisclosure();
+        const currentThreadId = latestRowInputsRef.current.threadId;
+        setExpandedWorkEntryDetails((current) => {
+          const value = current.threadId === currentThreadId ? current.value : {};
+          if (value[workEntryId]) {
+            const { [workEntryId]: _closed, ...rest } = value;
+            return { threadId: currentThreadId, value: rest };
+          }
+          return { threadId: currentThreadId, value: { ...value, [workEntryId]: true } };
+        });
       },
       onOpenTurnDiff: (turnId, filePath) =>
         latestRowInputsRef.current.onOpenTurnDiff(turnId, filePath),
@@ -1471,16 +1929,29 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     }),
     [],
   );
+  // Counted from the rows, not the exact summaries, which stay empty while inline diffs are
+  // off or still loading. Kept stable while the counts are unchanged.
+  const fileChangeCountRef = useRef<Readonly<Record<TurnId, number>>>({});
+  const fileChangeCountByTurnId = useMemo(() => {
+    const counts = countFileChangeEntriesByTurn(
+      timelineEntries.flatMap((entry) => (entry.kind === "work" ? [entry.entry] : [])),
+      fileChangeCountRef.current,
+    );
+    fileChangeCountRef.current = counts;
+    return counts;
+  }, [timelineEntries]);
   const rowChatDiffContext = useMemo<ChatDiffContext>(
     () => ({
       ...chatDiffContext,
+      fileChangeCountByTurnId,
       onToggleFileChangeDiff: rowActions.onToggleFileChangeDiff,
       onOpenFileChangeDiff: rowActions.onOpenFileChangeDiff,
     }),
-    [chatDiffContext, rowActions],
+    [chatDiffContext, fileChangeCountByTurnId, rowActions],
   );
   const timelineRowContext = useMemo<TimelineRowContextValue>(
     () => ({
+      approvalActions,
       threadId,
       nativeSessionCapabilities: nativeSessionCapabilities ?? null,
       expandMcpToolCalls: settings.expandMcpToolCalls,
@@ -1501,6 +1972,8 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       usesCustomImageContextMenu,
       hasImageActionMenu: onImageActionMenu !== undefined,
       canSetWorkGroupExpanded: onSetWorkGroupExpanded !== undefined,
+      canShowAllWorkGroup: onShowAllWorkGroup !== undefined,
+      threadHasHookEntries,
       isWorking,
       reducedMotion,
       userMessageMarkup: settings.composerRichTextEnabled,
@@ -1509,6 +1982,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       actions: rowActions,
     }),
     [
+      approvalActions,
       allDirectoriesExpanded,
       canRestoreFiles,
       onQuoteAssistantMessage,
@@ -1521,6 +1995,8 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       nativeSessionCapabilities,
       onImageActionMenu,
       onSetWorkGroupExpanded,
+      onShowAllWorkGroup,
+      threadHasHookEntries,
       reducedMotion,
       resolvedTheme,
       revertPreferenceKey,
@@ -1547,6 +2023,8 @@ export const MessagesTimeline = memo(function MessagesTimeline({
         threadId,
         expandedWorkGroups,
         workGroupCollapseOverrides,
+        olderActivityBoundaryId,
+        loadingEarlierWork,
         turnDiffSummaryByTurnId,
         chatDiffContext: rowChatDiffContext,
         revertTurnCountByUserMessageId,
@@ -1558,6 +2036,8 @@ export const MessagesTimeline = memo(function MessagesTimeline({
         newestTurnDiffId,
         expandedCommandExecutions,
         ribbonActive,
+        workLogFilter,
+        expandedWorkEntryDetails,
       },
     };
     const committed = committedRowExternalsRef.current;
@@ -1575,7 +2055,9 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     changedFilesPresentationOverrides,
     expandedCommandExecutions,
     expandedWorkGroups,
+    loadingEarlierWork,
     newestTurnDiffId,
+    olderActivityBoundaryId,
     revertImpact,
     revertPopover,
     revertTurnCountByUserMessageId,
@@ -1586,6 +2068,8 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     turnDiffSummaryByAssistantMessageId,
     turnDiffSummaryByTurnId,
     workGroupCollapseOverrides,
+    workLogFilter,
+    expandedWorkEntryDetails,
   ]);
   const rowExternals = rowExternalsState.externals;
   useLayoutEffect(() => {
@@ -1621,37 +2105,80 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       const reverting = dimmed && pendingRevert !== null;
       const externalsEntry = rowExternals.get(item.id);
       return (
-        // Keep `overflow-x-clip`: `hidden` computes `overflow-y: auto`, so ChangedFilesTree would
-        // take this row as its scroller and mount every row of a large tree.
-        <div
-          className="mx-auto w-full min-w-0 max-w-(--chat-content-max-width) overflow-x-clip"
-          data-timeline-root="true"
-        >
-          {pendingRevert && index === revertDimFromRowIndex ? (
-            <RevertStatusPill label={pendingRevert.label} />
-          ) : null}
+        // Give the virtual row the full width so selection in the gutters
+        // resolves to the row beneath the pointer.
+        <div className={CHAT_CONTENT_GUTTERS_CLASS_NAME}>
+          {/* Keep overflow-x-clip so ChangedFilesTree uses the timeline as its scroller. */}
           <div
-            className={cn(
-              "transition-opacity duration-150 motion-reduce:transition-none",
-              dimmed && "opacity-50",
-              reverting && "pointer-events-none select-none opacity-40",
-            )}
-            data-revert-dimmed={dimmed ? "" : undefined}
-            aria-busy={reverting || undefined}
+            className="mx-auto w-full min-w-0 max-w-(--chat-content-max-width) overflow-x-clip"
+            data-timeline-root="true"
           >
-            {externalsEntry ? (
-              <TimelineRowView
-                row={item}
-                externals={externalsEntry.externals}
-                rowVersion={externalsEntry.version}
-              />
+            {pendingRevert && index === revertDimFromRowIndex ? (
+              <RevertStatusPill label={pendingRevert.label} />
             ) : null}
+            <div
+              className={cn(
+                "transition-opacity duration-150 motion-reduce:transition-none",
+                dimmed && "opacity-50",
+                reverting && "pointer-events-none select-none opacity-40",
+              )}
+              data-revert-dimmed={dimmed ? "" : undefined}
+              aria-busy={reverting || undefined}
+            >
+              {externalsEntry ? (
+                <TimelineRowView
+                  row={item}
+                  externals={externalsEntry.externals}
+                  rowVersion={externalsEntry.version}
+                />
+              ) : null}
+            </div>
           </div>
         </div>
       );
     },
     [pendingRevert, revertDimFromRowIndex, rowExternals],
   );
+
+  const setTimelineSelectionRef = useCallback((node: HTMLDivElement | null) => {
+    if (!node) return;
+    let stopSelection: (() => void) | undefined;
+    const startSelection = (event: PointerEvent) => {
+      if (event.button !== 0 || (event.pointerType !== "mouse" && event.pointerType !== "pen")) {
+        return;
+      }
+      if (
+        !(event.target instanceof Element) ||
+        event.target.closest("[data-timeline-navigation]")
+      ) {
+        return;
+      }
+
+      // Let native selection hit the timeline underneath the navigation overlays.
+      stopSelection?.();
+      node.setAttribute("data-selecting-text", "");
+      const controller = new AbortController();
+      stopSelection = () => {
+        controller.abort();
+        node.removeAttribute("data-selecting-text");
+        stopSelection = undefined;
+      };
+      const finishSelection = (next: PointerEvent) => {
+        if (next.pointerId !== event.pointerId) return;
+        // A release outside the window may only be seen on the next move.
+        if (next.type !== "pointermove" || (next.buttons & 1) === 0) stopSelection?.();
+      };
+      const options = { capture: true, signal: controller.signal };
+      window.addEventListener("pointerup", finishSelection, options);
+      window.addEventListener("pointercancel", finishSelection, options);
+      window.addEventListener("pointermove", finishSelection, options);
+    };
+    node.addEventListener("pointerdown", startSelection, true);
+    return () => {
+      node.removeEventListener("pointerdown", startSelection, true);
+      stopSelection?.();
+    };
+  }, []);
 
   // Portalled into the header: turn data never passes through header props.
   const navigationControl = navigationHost
@@ -1669,7 +2196,19 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       )
     : null;
 
-  if (!hasMessages && !isWorking) {
+  const showsEmptyState = !hasMessages && !isWorking && !loading;
+  // The empty state has no list to measure: report no gutters rather than
+  // leave the last thread's values (and its gutter cards) in place.
+  useEffect(() => {
+    if (!showsEmptyState) return;
+    const reported = reportedGuttersRef.current;
+    if (reported?.left === 0 && reported.right === 0) return;
+    reportedGuttersRef.current = { left: 0, right: 0 };
+    setTurnOutlineFits(false);
+    onGuttersChangeRef.current?.({ left: 0, right: 0 });
+  }, [showsEmptyState]);
+
+  if (showsEmptyState) {
     // Render the header slot above the empty-state message so that any
     // ThreadTasksPanel passed in by ChatView still shows on threads that have
     // tasks but no timeline rows yet (e.g. freshly loaded detail before the
@@ -1692,8 +2231,11 @@ export const MessagesTimeline = memo(function MessagesTimeline({
 
   return (
     <TimelineRowContext.Provider value={timelineRowContext}>
-      <RowEnteringContext value={enteringRowIds}>
-        <TooltipScrollDismissArea className="relative h-full min-h-0">
+      <TimelineRowProviders entering={enteringRowIds} htmlRenderVersions={htmlRenderVersions}>
+        <TooltipScrollDismissArea
+          ref={setTimelineSelectionRef}
+          className="relative h-full min-h-0 [&[data-selecting-text]_[data-timeline-navigation]]:pointer-events-none"
+        >
           <LegendList<TimelineRow>
             ref={listRef}
             data={rows}
@@ -1726,21 +2268,19 @@ export const MessagesTimeline = memo(function MessagesTimeline({
                   }
                 : { initialScrollOffset: restoredAnchor.scroll }
               : {})}
-            // Do not auto-pin on raw data appends. When the user is looking at a
-            // historical file-change diff near the tail of the thread, a new user
-            // turn and its first assistant progress messages should preserve that
-            // viewport instead of snapping to the latest row. We still keep
-            // size/layout-based pinning so streaming growth at the tail continues to
-            // follow when the user is already at the end.
-            maintainScrollAtEnd={
-              liveFollowEnabled ? { on: { itemLayout: true, layout: true } } : false
-            }
-            maintainScrollAtEndThreshold={atEndThreshold}
+            // Following is owned by `glideToEnd`: LegendList's own end-follow
+            // snaps instantly and would cut every glide short.
+            maintainScrollAtEnd={false}
             // Stabilize the visible window both when rows resize and when a new user
             // turn appends data. Without `data: true`, historical work rows can drop
             // out of the rendered window during live chat updates even though the
             // row data itself is still present.
-            maintainVisibleContentPosition={{ size: true, data: true }}
+            maintainVisibleContentPosition={{
+              size: true,
+              data: true,
+              shouldRestorePosition: (row) =>
+                expandingWorkGroupRef.current === null || row.id === expandingWorkGroupRef.current,
+            }}
             onScroll={handleScroll}
             onItemSizeChanged={handleItemSizeChanged}
             onViewableItemsChanged={handleViewableItemsChanged}
@@ -1748,17 +2288,16 @@ export const MessagesTimeline = memo(function MessagesTimeline({
             // queries — the LegendList's overflow container has inline styles that
             // make class-based selectors fragile.
             data-slot="messages-scroll-container"
-            className={cn(
-              "h-full overflow-x-hidden overscroll-y-contain",
-              CHAT_CONTENT_GUTTERS_CLASS_NAME,
-            )}
+            className="h-full overflow-x-hidden overscroll-y-contain"
             ListHeaderComponent={
-              <>
+              <div className={CHAT_CONTENT_GUTTERS_CLASS_NAME}>
                 <div className="h-3 sm:h-4" />
                 {listHeaderContent}
-              </>
+              </div>
             }
             // The follow control overlays the timeline; only the composer needs a spacer.
+            // The working row leaves when a turn ends; the idle gap growing at the
+            // same time offsets part of the shift that removal causes.
             ListFooterComponent={
               <ComposerDockSpacer
                 className={
@@ -1769,6 +2308,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
               />
             }
           />
+          <ThreadFindHighlighter key={threadId} listRef={listRef} refreshRef={refreshFindRef} />
           {/* Outside the virtualized list so scrolling and cell recycling never unmount it. */}
           {ribbonOrigin && isWorking ? (
             <LiveWorkingRibbon
@@ -1791,7 +2331,10 @@ export const MessagesTimeline = memo(function MessagesTimeline({
               onWheel={forwardOverlayWheel}
             />
           ) : null}
-          {turnRailItems.length >= TIMELINE_TURN_RAIL_MIN_ITEMS ? (
+          {/* The outline lists the same prompts, so it replaces this rail too;
+          that also keeps the rail's preview from opening under the right
+          gutter's cards, which only appear alongside the outline. */}
+          {turnRailItems.length >= TIMELINE_TURN_RAIL_MIN_ITEMS && !showTurnOutline ? (
             <TimelineTurnRail
               items={turnRailItems}
               side="right"
@@ -1803,7 +2346,22 @@ export const MessagesTimeline = memo(function MessagesTimeline({
               onWheel={forwardOverlayWheel}
             />
           ) : null}
-          {assistantRailItems.length >= TIMELINE_TURN_RAIL_MIN_ITEMS ? (
+          {showTurnOutline ? (
+            <TimelineTurnOutline
+              items={turnRailItems}
+              answers={turnOutlineAnswers}
+              activeIndex={turnRailActiveTickIndex}
+              timestampFormat={timestampFormat}
+              isWorking={isWorking}
+              hasOlderHistory={hasOlderHistory}
+              isLoadingOlderHistory={isLoadingOlderHistory}
+              hasHistoryLoadError={hasHistoryLoadError}
+              onSelect={selectNavigationTurn}
+              onLoadOlderHistory={onLoadOlderHistory ? loadOlderHistoryFromNavigation : undefined}
+              onRetryOlderHistory={onRetryOlderHistory}
+              onWheel={forwardOverlayWheel}
+            />
+          ) : assistantRailItems.length >= TIMELINE_TURN_RAIL_MIN_ITEMS ? (
             <TimelineTurnRail
               items={assistantRailItems}
               side="left"
@@ -1817,10 +2375,25 @@ export const MessagesTimeline = memo(function MessagesTimeline({
           ) : null}
           {navigationControl}
         </TooltipScrollDismissArea>
-      </RowEnteringContext>
+      </TimelineRowProviders>
     </TimelineRowContext.Provider>
   );
 });
+
+/** The contexts timeline rows read besides `TimelineRowContext`. */
+function TimelineRowProviders(props: {
+  readonly entering: ReadonlyMap<string, number>;
+  readonly htmlRenderVersions: HtmlRenderVersions;
+  readonly children: ReactNode;
+}) {
+  return (
+    <RowEnteringContext value={props.entering}>
+      <HtmlRenderVersionsContext value={props.htmlRenderVersions}>
+        {props.children}
+      </HtmlRenderVersionsContext>
+    </RowEnteringContext>
+  );
+}
 
 function TimelineMinimap(props: {
   rows: ReadonlyArray<TimelineRow>;
@@ -1872,6 +2445,7 @@ function TimelineMinimap(props: {
       <button
         type="button"
         aria-label="Previous turn"
+        data-timeline-navigation
         title="Previous turn"
         disabled={previousTurn === undefined}
         onClick={() => {
@@ -1884,6 +2458,7 @@ function TimelineMinimap(props: {
       <button
         type="button"
         aria-label="Next turn"
+        data-timeline-navigation
         title="Next turn"
         disabled={nextTurn === undefined}
         onClick={() => {
@@ -1899,6 +2474,7 @@ function TimelineMinimap(props: {
         role="slider"
         tabIndex={0}
         aria-label="Conversation minimap"
+        data-timeline-navigation
         title={
           props.hasUnloadedHistory
             ? "Loaded conversation range; scroll upward to load earlier history"
@@ -1977,6 +2553,44 @@ function RevertStatusPill({ label }: { label: string }) {
   );
 }
 
+const ThreadFindHighlighter = memo(function ThreadFindHighlighter({
+  listRef,
+  refreshRef,
+}: {
+  listRef: MessagesTimelineProps["listRef"];
+  refreshRef: MutableRefObject<(() => void) | null>;
+}) {
+  const find = useContext(ThreadFindContext);
+  const query = find?.query;
+  const selectionRef = useRef<typeof find>(null);
+  useEffect(() => {
+    if (!query) return;
+    let attachFrame = 0;
+    let clear: (() => void) | undefined;
+    const attach = () => {
+      const node = listRef.current?.getScrollableNode?.();
+      if (!(node instanceof HTMLElement)) {
+        attachFrame = requestAnimationFrame(attach);
+        return;
+      }
+      const highlights = watchThreadFindHighlights(node, query, () => selectionRef.current);
+      refreshRef.current = highlights.refresh;
+      clear = highlights.clear;
+    };
+    attach();
+    return () => {
+      cancelAnimationFrame(attachFrame);
+      refreshRef.current = null;
+      clear?.();
+    };
+  }, [listRef, query, refreshRef]);
+  useEffect(() => {
+    selectionRef.current = find;
+    refreshRef.current?.();
+  }, [find, refreshRef]);
+  return null;
+});
+
 // Wraps each row with the DOM attributes that tests and selectors depend on
 // (data-timeline-row-id, data-timeline-row-kind, data-message-id, data-message-role).
 // Replaces the former `ObservedTimelineRow` — LegendList measures rows
@@ -1996,52 +2610,15 @@ const TimelineRowWrapper = memo(function TimelineRowWrapper({
   // A freshly appended row rises in (a transform, so list measurement is unaffected).
   const entering = useContext(RowEnteringContext).has(row.id);
   const find = useContext(ThreadFindContext);
-  const element = useRef<HTMLDivElement>(null);
   const active = find?.entryId === row.id;
-  useEffect(() => {
-    const root = element.current;
-    if (!active || !find || !root) return;
-    let clear = () => {};
-    let frame = 0;
-    let reported = false;
-    // Streaming and highlighter mutations only refresh the highlights; the
-    // range is reported once so the navigation owner places it a single time.
-    const refresh = () => {
-      window.cancelAnimationFrame(frame);
-      frame = window.requestAnimationFrame(() => {
-        frame = window.requestAnimationFrame(() => {
-          clear();
-          const highlight = highlightThreadFind(root, find.query, find.occurrence);
-          clear = highlight.clear;
-          // Only the requested occurrence is reported; a stand-in (the first
-          // match, while a later block is still rendering) would place the
-          // wrong text, and the report happens once.
-          if (reported || !highlight.exact || !highlight.selected || find.requestId == null) {
-            return;
-          }
-          reported = true;
-          find.onSelectedRange?.(find.requestId, highlight.selected);
-        });
-      });
-    };
-    const observer = new MutationObserver(refresh);
-    observer.observe(root, { childList: true, subtree: true, characterData: true });
-    refresh();
-    return () => {
-      observer.disconnect();
-      window.cancelAnimationFrame(frame);
-      clear();
-    };
-  }, [active, find]);
   recordTimelineRowRender(row.id);
   return (
     <div
-      ref={element}
       data-thread-find-active={active ? "true" : undefined}
       data-row-entering={entering ? "" : undefined}
       className={cn(
         compactBottom ? "pb-1.5" : row.kind === "working" ? "pb-0.5 sm:pb-1.5" : "pb-4",
-        entering && "motion-safe:animate-rise",
+        entering && "motion-safe:animate-row-enter",
       )}
       {...testRenderCountProps}
       data-timeline-row-id={row.id}
@@ -2063,7 +2640,6 @@ const TimelineRowWrapper = memo(function TimelineRowWrapper({
   );
 });
 
-type TimelineEntry = ReturnType<typeof deriveTimelineEntries>[number];
 // Each type has its own measured size average in LegendList. Keep very long
 // replies out of the short-reply average to bound synchronous measurement churn.
 // Streaming rows intentionally move buckets as they grow; freezing their type
@@ -2074,20 +2650,14 @@ function getTimelineItemType(row: TimelineRow): string {
   return `message:${row.message.role}:${bucket}`;
 }
 
-type TimelineMessage = Extract<TimelineEntry, { kind: "message" }>["message"];
-type TimelineMessageUserInput = NonNullable<
-  Extract<TimelineEntry, { kind: "message" }>["userInput"]
->;
-type TimelineProposedPlan = Extract<TimelineEntry, { kind: "proposed-plan" }>["proposedPlan"];
-type TimelineWorkEntry = Extract<TimelineEntry, { kind: "work" }>["entry"];
-type TimelineCommandExecution = Extract<TimelineEntry, { kind: "command" }>["commandExecution"];
-
 function shouldRenderWorkEntryAsStandaloneRow(
   entry: TimelineWorkEntry,
   options: { settingsExpandMcpToolCalls: boolean },
 ): boolean {
   return (
+    !!entry.pendingApproval ||
     entry.usageLimited === true ||
+    entry.activityKind === "session.context-reset" ||
     entry.activityKind === "user-input.resolved" ||
     !!entry.userInput ||
     !!entry.htmlRender ||
@@ -2112,71 +2682,21 @@ function isMcpCardWorkEntry(
   );
 }
 
-function resolveStandaloneExpandedMcpWorkEntry(
-  groupedEntries: TimelineWorkEntry[],
-  options: { settingsExpandMcpToolCalls: boolean },
-): TimelineWorkEntry | null {
-  if (!options.settingsExpandMcpToolCalls || groupedEntries.length !== 1) {
-    return null;
+/** The turn a row belongs to, when its source carries one. */
+function timelineRowTurnId(row: TimelineRow): string | null | undefined {
+  switch (row.kind) {
+    case "message":
+      return row.message.turnId;
+    case "work":
+      return row.groupedEntries.findLast((entry) => entry.turnId)?.turnId;
+    case "command":
+      return row.commandExecution.turnId;
+    case "proposed-plan":
+      return row.proposedPlan.turnId;
+    case "working":
+      return undefined;
   }
-  const [entry] = groupedEntries;
-  return entry?.itemType === "mcp_tool_call" ? entry : null;
 }
-
-type TimelineRow =
-  | {
-      kind: "work";
-      id: string;
-      createdAt: string;
-      groupedEntries: TimelineWorkEntry[];
-      /** Above the newest user message, so eligible for collapsing. */
-      isPriorTurn: boolean;
-      /** Set when the row is one computer or browser-preview run. */
-      automationSurface?: AutomationSurface;
-      /** The run belongs to the turn that is still working, so its calls may be live. */
-      automationActive?: boolean;
-      /** Back-to-back MCP calls of one turn, rendered as one MCP card. */
-      mcpGroup?: boolean;
-      workSummary: string;
-      /** Another tool row follows, so this one keeps a tighter bottom gap. */
-      compactBottom?: boolean;
-    }
-  | {
-      kind: "message";
-      id: string;
-      createdAt: string;
-      message: TimelineMessage;
-      /** A message-mode answer renders as its question's Q&A card. */
-      userInput?: TimelineMessageUserInput;
-      durationStart: string | undefined;
-      showCompletionDivider: boolean;
-      completionSummary: string | null;
-      completionStartedAt?: string;
-      completionCompletedAt?: string;
-    }
-  | {
-      kind: "proposed-plan";
-      id: string;
-      createdAt: string;
-      proposedPlan: TimelineProposedPlan;
-    }
-  | {
-      kind: "command";
-      id: string;
-      createdAt: string;
-      commandExecution: TimelineCommandExecution;
-      nestedDiagnostics?: ReadonlyArray<TimelineWorkEntry>;
-      /** Another tool row follows, so this one keeps a tighter bottom gap. */
-      compactBottom?: boolean;
-    }
-  | {
-      kind: "working";
-      id: string;
-      createdAt: string | null;
-      activity: string | null;
-      /** The latest thought while a later tool runs. */
-      thought: string | null;
-    };
 
 /** Tool rows followed by another tool row sit closer, so a turn's calls read as one block. */
 function isToolTimelineRow(row: TimelineRow | undefined): boolean {
@@ -2214,49 +2734,13 @@ function workingActivityLabel(
         (candidate) =>
           candidate.tone === "tool" && candidate.providerItemId === liveActivity.providerItemId,
       );
-      if (entry) return toolWorkEntryHeading(entry);
+      if (entry)
+        return entry.itemType === "command_execution" && !entry.command
+          ? liveActivity.title
+          : toolWorkEntryHeading(entry);
     }
   }
   return liveActivity.title || null;
-}
-
-interface WorkGroupRenderState {
-  groupLabel: string;
-  hasOverflow: boolean;
-  hiddenCount: number;
-  isExpanded: boolean;
-  paginatedEntryCount: number;
-  showHeader: boolean;
-  visibleEntries: TimelineWorkEntry[];
-}
-
-function resolveWorkGroupRenderState(
-  groupedEntries: TimelineWorkEntry[],
-  revealedEntryCount: number,
-): WorkGroupRenderState {
-  const paginatedEntries = groupedEntries.filter((entry) => !isFileChangeWorkEntry(entry));
-  const hasOverflow = paginatedEntries.length > WORK_LOG_PAGE_SIZE;
-  const normalizedRevealCount = Math.max(WORK_LOG_PAGE_SIZE, revealedEntryCount);
-  const visiblePaginatedEntries = hasOverflow
-    ? paginatedEntries.slice(-Math.min(paginatedEntries.length, normalizedRevealCount))
-    : paginatedEntries;
-  const visiblePaginatedEntrySet = new Set(visiblePaginatedEntries);
-  const visibleEntries = hasOverflow
-    ? groupedEntries.filter(
-        (entry) => isFileChangeWorkEntry(entry) || visiblePaginatedEntrySet.has(entry),
-      )
-    : groupedEntries;
-  const hiddenCount = paginatedEntries.length - visiblePaginatedEntries.length;
-  const onlyToolEntries = groupedEntries.every((entry) => entry.tone === "tool");
-  return {
-    groupLabel: onlyToolEntries ? "Tool calls" : "Work Log",
-    hasOverflow,
-    hiddenCount,
-    isExpanded: hasOverflow && hiddenCount === 0,
-    paginatedEntryCount: paginatedEntries.length,
-    showHeader: hasOverflow || !onlyToolEntries,
-    visibleEntries,
-  };
 }
 
 // Live clocks are leaves on the shared 1 Hz ticker so a tick re-renders only
@@ -2303,8 +2787,18 @@ function renderWithThreadReferences(text: string): ReactNode {
   if (matches.length === 0) return text;
   const nodes: ReactNode[] = [];
   let cursor = 0;
+  let afterCard = false;
   for (const match of matches) {
-    if (match.start > cursor) nodes.push(text.slice(cursor, match.start));
+    const isCard = "record" in match;
+    if (match.start > cursor) {
+      const between = trimResponseCardSeparators(
+        text.slice(cursor, match.start),
+        afterCard,
+        isCard,
+      );
+      if (between) nodes.push(between);
+    }
+    afterCard = isCard;
     if ("record" in match) {
       nodes.push(<AssistantResponseCard key={match.start} record={match.record} />);
       cursor = match.end;
@@ -2320,7 +2814,10 @@ function renderWithThreadReferences(text: string): ReactNode {
     );
     cursor = match.end;
   }
-  if (cursor < text.length) nodes.push(text.slice(cursor));
+  if (cursor < text.length) {
+    const rest = trimResponseCardSeparators(text.slice(cursor), afterCard, false);
+    if (rest) nodes.push(rest);
+  }
   return nodes;
 }
 
@@ -2356,12 +2853,14 @@ function UserMessageMarkupText(props: {
       data-user-message-markup=""
       {...(props.testRenderCountProps ?? {})}
     >
-      {segments.map((segment) => {
+      {segments.map((segment, index) => {
         switch (segment.kind) {
           case "response-context":
             return <AssistantResponseCard key={segment.start} record={segment.record} />;
-          case "text":
-            return <Fragment key={segment.start}>{segment.raw}</Fragment>;
+          case "text": {
+            const text = userMessageSegmentDisplayText(segments, index);
+            return text ? <Fragment key={segment.start}>{text}</Fragment> : null;
+          }
           case "code":
             return (
               <code key={segment.start} className="user-message-inline-code">
@@ -2457,13 +2956,15 @@ const TimelineUserMessageBody = memo(function TimelineUserMessageBody(props: {
     [props.text, props.skillCall, props.terminalContexts, props.markup],
   );
   return (
-    <CollapsibleUserMessageBody
-      text={props.text}
-      collapseAllowed={props.terminalContexts.length === 0}
-      preservesCollapsedPrefix={preservesCollapsedPrefix}
-      renderBody={renderBody}
-      forceExpandedForFind={props.forceExpandedForFind}
-    />
+    <div data-thread-find-text>
+      <CollapsibleUserMessageBody
+        text={props.text}
+        collapseAllowed={props.terminalContexts.length === 0}
+        preservesCollapsedPrefix={preservesCollapsedPrefix}
+        renderBody={renderBody}
+        forceExpandedForFind={props.forceExpandedForFind}
+      />
+    </div>
   );
 });
 
@@ -2629,1852 +3130,6 @@ const UserMessageBody = memo(function UserMessageBody(props: {
   );
 });
 
-function workToneIcon(tone: TimelineWorkEntry["tone"]): {
-  icon: LucideIcon;
-  className: string;
-} {
-  if (tone === "error") {
-    return {
-      icon: CircleAlertIcon,
-      className: "text-destructive-foreground",
-    };
-  }
-  if (tone === "thinking") {
-    return {
-      icon: BotIcon,
-      className: "text-foreground",
-    };
-  }
-  if (tone === "info") {
-    return {
-      icon: CheckIcon,
-      className: "text-foreground",
-    };
-  }
-  return {
-    icon: ZapIcon,
-    className: "text-foreground",
-  };
-}
-
-function workToneClass(tone: "thinking" | "tool" | "info" | "error"): string {
-  if (tone === "error") return "text-destructive-foreground";
-  if (tone === "tool") return "text-muted-foreground";
-  if (tone === "thinking") return "text-muted-foreground";
-  return "text-muted-foreground";
-}
-
-interface WorkEntryChangedFilePreview {
-  rawPath: string;
-  targetPath: string;
-  displayPath: string;
-}
-
-function resolveWorkEntryFilePreview(
-  rawPath: string,
-  executionCwd: string | undefined,
-  workspaceRoot: string | undefined,
-): WorkEntryChangedFilePreview {
-  const targetPath = executionCwd ? resolvePathLinkTarget(rawPath, executionCwd) : rawPath;
-  const { path } = splitPathAndPosition(targetPath);
-  return {
-    rawPath,
-    targetPath,
-    displayPath: relativePathForDisplay(path, workspaceRoot),
-  };
-}
-
-export function changedFilesForPreview(
-  workEntry: Pick<TimelineWorkEntry, "cwd" | "turnId" | "changedFiles">,
-  turnDiffSummaryByTurnId: Map<TurnId, TurnDiffSummary>,
-  workspaceRoot: string | undefined,
-): WorkEntryChangedFilePreview[] | undefined {
-  const directChangedFiles = workEntry.changedFiles;
-  if (directChangedFiles && directChangedFiles.length > 0) {
-    return directChangedFiles.map((filePath) =>
-      resolveWorkEntryFilePreview(filePath, workEntry.cwd, workspaceRoot),
-    );
-  }
-  if (!workEntry.turnId) {
-    return undefined;
-  }
-  const turnSummary = turnDiffSummaryByTurnId.get(workEntry.turnId);
-  if (!turnSummary || turnSummary.files.length === 0) {
-    return undefined;
-  }
-  return turnSummary.files.map((file) =>
-    resolveWorkEntryFilePreview(file.path, undefined, workspaceRoot),
-  );
-}
-
-function formatChangedFilesPreview(
-  changedFiles: ReadonlyArray<WorkEntryChangedFilePreview> | undefined,
-) {
-  if ((changedFiles?.length ?? 0) === 0) return null;
-  const firstFile = changedFiles?.[0];
-  if (!firstFile) return null;
-  return changedFiles!.length === 1
-    ? firstFile.displayPath
-    : `${firstFile.displayPath} +${changedFiles!.length - 1} more`;
-}
-
-function normalizedReadWorkEntry(
-  workEntry: Pick<TimelineWorkEntry, "command" | "lineSummary" | "readPaths">,
-): {
-  filePaths: ReadonlyArray<string>;
-  lineSummary?: string;
-} | null {
-  if (workEntry.command) {
-    const commandClassification = classifyCompactCommand(workEntry.command);
-    if (commandClassification.kind === "file-read") {
-      return {
-        filePaths: commandClassification.fileRead.filePaths,
-        ...(commandClassification.fileRead.lineSummary
-          ? { lineSummary: commandClassification.fileRead.lineSummary }
-          : {}),
-      };
-    }
-  }
-
-  if (!workEntry.readPaths || workEntry.readPaths.length === 0) {
-    return null;
-  }
-
-  return {
-    filePaths: workEntry.readPaths,
-    ...(workEntry.lineSummary ? { lineSummary: workEntry.lineSummary } : {}),
-  };
-}
-
-function workEntryReadFilesForPreview(
-  workEntry: Pick<TimelineWorkEntry, "command" | "lineSummary" | "readPaths">,
-  executionCwd: string | undefined,
-  workspaceRoot: string | undefined,
-) {
-  const readMatch = normalizedReadWorkEntry(workEntry);
-  if (!readMatch) {
-    return [];
-  }
-  return readMatch.filePaths.map((filePath) =>
-    resolveWorkEntryFilePreview(filePath, executionCwd, workspaceRoot),
-  );
-}
-
-function workEntryInlineFilePreview(
-  workEntry: Pick<TimelineWorkEntry, "command" | "lineSummary" | "readPaths">,
-  executionCwd: string | undefined,
-  workspaceRoot: string | undefined,
-): InlineFilePreview | null {
-  const readMatch = normalizedReadWorkEntry(workEntry);
-  if (!readMatch) {
-    return null;
-  }
-
-  const primaryPath = readMatch.filePaths[0];
-  if (!primaryPath) {
-    return null;
-  }
-
-  const primaryFile = resolveWorkEntryFilePreview(primaryPath, executionCwd, workspaceRoot);
-  const extraFilesSummary =
-    readMatch.filePaths.length > 1 ? ` +${readMatch.filePaths.length - 1} more` : "";
-  const lineSummary = readMatch.lineSummary ? ` (${readMatch.lineSummary})` : "";
-  const trailingText = `${extraFilesSummary}${lineSummary}`;
-  return {
-    targetPath: primaryFile.targetPath,
-    label: primaryFile.displayPath,
-    text: `${primaryFile.displayPath}${trailingText}`,
-    trailingText,
-  };
-}
-
-function asUnknownRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
-function readPositiveInteger(record: Record<string, unknown>, keys: string[]): number | undefined {
-  for (const key of keys) {
-    const rawValue = record[key];
-    if (typeof rawValue === "number" && Number.isInteger(rawValue) && rawValue > 0) {
-      return rawValue;
-    }
-    if (typeof rawValue === "string" && /^\d+$/.test(rawValue)) {
-      const parsed = Number.parseInt(rawValue, 10);
-      if (parsed > 0) {
-        return parsed;
-      }
-    }
-  }
-  return undefined;
-}
-
-function parsePositiveIntegerString(value: string | undefined): number | undefined {
-  if (!value || !/^\d+$/.test(value)) {
-    return undefined;
-  }
-  const parsed = Number.parseInt(value, 10);
-  return parsed > 0 ? parsed : undefined;
-}
-
-function formatInlineFileReadPosition(input: {
-  line: number | undefined;
-  endLine: number | undefined;
-  column: number | undefined;
-}): string | null {
-  if (!input.line) {
-    return null;
-  }
-  if (input.column) {
-    return `line ${input.line}:${input.column}`;
-  }
-  if (input.endLine && input.endLine > input.line) {
-    return `lines ${input.line}-${input.endLine}`;
-  }
-  return `line ${input.line}`;
-}
-
-interface InlineFilePreview {
-  targetPath: string;
-  label: string;
-  text: string;
-  trailingText: string;
-}
-
-interface ParsedFileReadDetail {
-  source: "structured" | "bare-path";
-  rawPath: string;
-  line: number | undefined;
-  endLine: number | undefined;
-  column: number | undefined;
-}
-
-function inferredFileOperationHeading(
-  workEntry: Pick<
-    TimelineWorkEntry,
-    "detail" | "itemType" | "label" | "readPaths" | "requestKind" | "toolTitle"
-  >,
-): string | null {
-  if (isFileReadWorkEntry(workEntry)) {
-    return "File read";
-  }
-  if (isFileChangeWorkEntry(workEntry)) {
-    return "File change";
-  }
-  if (
-    workEntry.itemType !== "dynamic_tool_call" &&
-    workEntry.itemType !== "mcp_tool_call" &&
-    workEntry.itemType !== "file_change"
-  ) {
-    return null;
-  }
-  const detail = workEntry.detail?.trim();
-  if (!detail) {
-    return null;
-  }
-  if (/^read(?:\s+file)?\b/i.test(detail)) {
-    return "File read";
-  }
-  if (/^(?:write|create|update|edit)(?:\s+file)?\b/i.test(detail)) {
-    return "Write file";
-  }
-  return null;
-}
-
-function parseFileReadDetail(detail: string): ParsedFileReadDetail | null {
-  const trimmed = detail.trim();
-  if (trimmed.length === 0) {
-    return null;
-  }
-
-  const jsonCandidates = new Set<string>([trimmed]);
-  const firstBraceIndex = trimmed.indexOf("{");
-  const lastBraceIndex = trimmed.lastIndexOf("}");
-  if (firstBraceIndex >= 0 && lastBraceIndex > firstBraceIndex) {
-    jsonCandidates.add(trimmed.slice(firstBraceIndex, lastBraceIndex + 1));
-  }
-
-  for (const candidate of jsonCandidates) {
-    let parsedDetail: unknown;
-    try {
-      parsedDetail = JSON.parse(candidate);
-    } catch {
-      continue;
-    }
-
-    const record = asUnknownRecord(parsedDetail);
-    if (!record) {
-      continue;
-    }
-
-    const rawPath = [
-      record.file_path,
-      record.filePath,
-      record.relative_path,
-      record.relativePath,
-      record.path,
-    ].find((value): value is string => typeof value === "string" && value.trim().length > 0);
-    if (!rawPath) {
-      continue;
-    }
-
-    return {
-      source: "structured",
-      rawPath,
-      line: readPositiveInteger(record, ["line", "lineNumber", "line_number", "start_line"]),
-      endLine: readPositiveInteger(record, ["endLine", "end_line"]),
-      column: readPositiveInteger(record, ["column", "columnNumber", "column_number"]),
-    };
-  }
-
-  const pathMatches = extractTerminalLinks(trimmed).filter((match) => match.kind === "path");
-  const pathMatch = pathMatches[0];
-  if (!pathMatch || pathMatches.length !== 1) {
-    return null;
-  }
-  if (pathMatch.start !== 0 || pathMatch.end !== trimmed.length) {
-    return null;
-  }
-
-  const { path, line, column } = splitPathAndPosition(pathMatch.text);
-  if (path.trim().length === 0) {
-    return null;
-  }
-
-  return {
-    source: "bare-path",
-    rawPath: path,
-    line: parsePositiveIntegerString(line),
-    endLine: undefined,
-    column: parsePositiveIntegerString(column),
-  };
-}
-
-function resolveInlineFilePreview(
-  workEntry: Pick<
-    TimelineWorkEntry,
-    | "changedFiles"
-    | "command"
-    | "cwd"
-    | "detail"
-    | "itemType"
-    | "label"
-    | "lineSummary"
-    | "readPaths"
-    | "requestKind"
-    | "toolTitle"
-    | "turnId"
-  >,
-  turnDiffSummaryByTurnId: Map<TurnId, TurnDiffSummary>,
-  workspaceRoot: string | undefined,
-): InlineFilePreview | null {
-  const normalizedReadPreview = workEntryInlineFilePreview(workEntry, workEntry.cwd, workspaceRoot);
-  if (normalizedReadPreview) {
-    return normalizedReadPreview;
-  }
-
-  const changedFiles = changedFilesForPreview(workEntry, turnDiffSummaryByTurnId, workspaceRoot);
-  const fileReadEntry = isFileReadWorkEntry(workEntry);
-  const fileChangeEntry = isFileChangeWorkEntry(workEntry);
-  if (
-    !workEntry.command &&
-    changedFiles &&
-    changedFiles.length > 0 &&
-    (fileReadEntry || fileChangeEntry)
-  ) {
-    const primaryFile = changedFiles[0];
-    if (!primaryFile) {
-      return null;
-    }
-    const suffix = fileReadEntry
-      ? `${changedFiles.length > 1 ? ` +${changedFiles.length - 1} more` : ""}${
-          workEntry.detail ? ` (${workEntry.detail})` : ""
-        }`
-      : changedFiles.length > 1
-        ? ` +${changedFiles.length - 1} more`
-        : "";
-    return {
-      targetPath: primaryFile.targetPath,
-      label: primaryFile.displayPath,
-      text: `${primaryFile.displayPath}${suffix}`,
-      trailingText: suffix,
-    };
-  }
-
-  if (!workEntry.detail) {
-    return null;
-  }
-
-  const parsedDetail = parseFileReadDetail(workEntry.detail);
-  if (!parsedDetail) {
-    return null;
-  }
-
-  const allowsStructuredDetailPreview =
-    fileReadEntry ||
-    fileChangeEntry ||
-    workEntry.itemType === "dynamic_tool_call" ||
-    workEntry.itemType === "mcp_tool_call";
-  const allowsBarePathDetailPreview = fileReadEntry || fileChangeEntry;
-  if (
-    (parsedDetail.source === "structured" && !allowsStructuredDetailPreview) ||
-    (parsedDetail.source === "bare-path" && !allowsBarePathDetailPreview)
-  ) {
-    return null;
-  }
-
-  const positionSummary = formatInlineFileReadPosition({
-    line: parsedDetail.line,
-    endLine: parsedDetail.endLine,
-    column: parsedDetail.column,
-  });
-  const rawTargetPath = parsedDetail.line
-    ? `${parsedDetail.rawPath}:${parsedDetail.line}${parsedDetail.column ? `:${parsedDetail.column}` : ""}`
-    : parsedDetail.rawPath;
-  const resolvedFile = resolveWorkEntryFilePreview(rawTargetPath, workEntry.cwd, workspaceRoot);
-  const trailingText = positionSummary ? ` (${positionSummary})` : "";
-  return {
-    targetPath: resolvedFile.targetPath,
-    label: resolvedFile.displayPath,
-    text: `${resolvedFile.displayPath}${trailingText}`,
-    trailingText,
-  };
-}
-
-function workEntryPreview(
-  workEntry: Pick<
-    TimelineWorkEntry,
-    | "detail"
-    | "command"
-    | "cwd"
-    | "changedFiles"
-    | "itemType"
-    | "label"
-    | "lineSummary"
-    | "readPaths"
-    | "requestKind"
-    | "searchSummary"
-    | "toolTitle"
-    | "turnId"
-  >,
-  turnDiffSummaryByTurnId: Map<TurnId, TurnDiffSummary>,
-  workspaceRoot: string | undefined,
-) {
-  const searchSummary = normalizedSearchSummary(workEntry);
-  if (searchSummary) {
-    return undefined;
-  }
-  if (workEntry.command) {
-    return workEntry.command;
-  }
-  if (workEntry.itemType === "mcp_tool_call") return undefined;
-
-  const changedFilesPreview = formatChangedFilesPreview(
-    changedFilesForPreview(workEntry, turnDiffSummaryByTurnId, workspaceRoot),
-  );
-  const isFileChangeRow =
-    workEntry.requestKind === "file-change" ||
-    workEntry.itemType === "file_change" ||
-    changedFilesPreview !== null;
-
-  if (workEntry.requestKind === "file-read" && changedFilesPreview) {
-    return workEntry.detail ? `${changedFilesPreview} (${workEntry.detail})` : changedFilesPreview;
-  }
-
-  if (isFileChangeRow && changedFilesPreview) {
-    return changedFilesPreview;
-  }
-  const dynamicTool = describeDynamicToolEntry(workEntry);
-  if (dynamicTool) return dynamicTool.preview ?? undefined;
-  if (workEntry.detail) return workEntry.detail;
-  return changedFilesPreview;
-}
-
-type TimelineEntryIcon = Icon | LucideIcon;
-
-const DYNAMIC_TOOL_ICONS: Record<DynamicToolIconKind, LucideIcon> = {
-  search: SearchIcon,
-  web: GlobeIcon,
-  tasks: ListTodoIcon,
-  tool: HammerIcon,
-};
-
-function workEntryIcon(workEntry: TimelineWorkEntry): TimelineEntryIcon {
-  if (workEntry.requestKind === "command") {
-    const commandClassification = workEntry.command
-      ? classifyCompactCommand(workEntry.command)
-      : { kind: "other" as const };
-    if (commandClassification.kind === "file-read") {
-      return EyeIcon;
-    }
-    if (commandClassification.kind === "search" || isSearchWorkEntry(workEntry)) {
-      return SearchIcon;
-    }
-    return TerminalIcon;
-  }
-  if (workEntry.requestKind === "file-read") return EyeIcon;
-  if (workEntry.requestKind === "file-change") return SquarePenIcon;
-
-  if (workEntry.itemType === "command_execution" || workEntry.command) {
-    const commandClassification = workEntry.command
-      ? classifyCompactCommand(workEntry.command)
-      : { kind: "other" as const };
-    if (commandClassification.kind === "file-read") {
-      return EyeIcon;
-    }
-    if (commandClassification.kind === "search" || isSearchWorkEntry(workEntry)) {
-      return SearchIcon;
-    }
-    return TerminalIcon;
-  }
-  if (isSearchWorkEntry(workEntry)) return SearchIcon;
-  if (isFileReadWorkEntry(workEntry)) return EyeIcon;
-  if (workEntry.itemType === "file_change" || (workEntry.changedFiles?.length ?? 0) > 0) {
-    return SquarePenIcon;
-  }
-  if (workEntry.itemType === "web_search") return GlobeIcon;
-  if (workEntry.itemType === "image_view") return EyeIcon;
-  if (workEntry.itemType === "image_generation") return ImageIcon;
-  if (workEntry.itemType === "sleep") return ClockIcon;
-  const dynamicTool = describeDynamicToolEntry(workEntry);
-  if (dynamicTool) return DYNAMIC_TOOL_ICONS[dynamicTool.icon];
-
-  switch (workEntry.itemType) {
-    case "mcp_tool_call":
-      return iconForItemType(workEntry.itemType);
-    case "dynamic_tool_call":
-      return iconForItemType(workEntry.itemType);
-    case "collab_agent_tool_call":
-      return iconForItemType(workEntry.itemType);
-  }
-
-  return workToneIcon(workEntry.tone).icon;
-}
-
-function capitalizePhrase(value: string): string {
-  const trimmed = value.trim();
-  if (trimmed.length === 0) {
-    return value;
-  }
-  return `${trimmed.charAt(0).toUpperCase()}${trimmed.slice(1)}`;
-}
-
-function formatMcpIdentifier(value: string): string {
-  const normalized = value
-    .trim()
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .replace(/[_-]+/g, " ");
-  if (normalized.length === 0) {
-    return value;
-  }
-  return normalized
-    .split(/\s+/)
-    .filter((segment) => segment.length > 0)
-    .map((segment) => `${segment.charAt(0).toUpperCase()}${segment.slice(1)}`)
-    .join(" ");
-}
-
-function formatMcpToolHeading(workEntry: TimelineWorkEntry): string {
-  if (workEntry.mcpServerName && workEntry.mcpToolName) {
-    return `${formatMcpIdentifier(workEntry.mcpServerName)}: ${formatMcpIdentifier(
-      workEntry.mcpToolName,
-    )}`;
-  }
-  if (workEntry.mcpToolName) {
-    return formatMcpIdentifier(workEntry.mcpToolName);
-  }
-  if (!workEntry.toolTitle) {
-    return capitalizePhrase(normalizeCompactToolLabel(workEntry.label));
-  }
-  return capitalizePhrase(normalizeCompactToolLabel(workEntry.toolTitle));
-}
-
-function isGenericInferredActivityHeading(value: string): boolean {
-  const normalized = value.trim().toLowerCase();
-  return normalized === "tool call" || normalized === "reasoning update";
-}
-
-export function toolWorkEntryHeading(workEntry: TimelineWorkEntry): string {
-  const computer = workEntry.computerTool
-    ? computerToolHeading(workEntry.mcpToolName, workEntry.status)
-    : undefined;
-  if (computer) return `Computer · ${computer}`;
-  const preview =
-    classifyAutomationEntry(workEntry) === "preview"
-      ? previewToolHeading(workEntry.mcpToolName, workEntry.status)
-      : undefined;
-  if (preview) return `Browser · ${preview}`;
-  if (workEntry.itemType === "mcp_tool_call") {
-    return `MCP Call - ${formatMcpToolHeading(workEntry)}`;
-  }
-  const searchSummary = normalizedSearchSummary(workEntry);
-  if (searchSummary) {
-    return searchSummary;
-  }
-  const normalizedHeading = normalizedWorkEntryHeading(workEntry);
-  if (normalizedHeading.length === 0) {
-    return capitalizePhrase(workEntry.label);
-  }
-  if (workEntry.command && isGenericCommandTitle(normalizedHeading)) {
-    const commandClassification = classifyCompactCommand(workEntry.command);
-    if (commandClassification.kind === "file-read") {
-      return "File read";
-    }
-    if (commandClassification.kind === "search") {
-      return commandClassification.summary;
-    }
-  }
-  if (isGenericInferredActivityHeading(normalizedHeading)) {
-    const inferredHeading = inferredFileOperationHeading(workEntry);
-    if (inferredHeading) {
-      return inferredHeading;
-    }
-    const dynamicTool = describeDynamicToolEntry(workEntry);
-    if (dynamicTool) {
-      return dynamicTool.heading;
-    }
-  }
-  return capitalizePhrase(normalizedHeading);
-}
-
-const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: {
-  workEntry: TimelineWorkEntry;
-  turnDiffSummaryByTurnId: Map<TurnId, TurnDiffSummary>;
-  workspaceRoot: string | undefined;
-  resolvedTheme: "light" | "dark";
-  showFileChangeDiffsInline: boolean;
-  chatDiffContext: ChatDiffContext;
-  onOpenTurnDiff: (turnId: TurnId, filePath?: string) => void;
-}) {
-  const {
-    workEntry,
-    turnDiffSummaryByTurnId,
-    workspaceRoot,
-    resolvedTheme,
-    showFileChangeDiffsInline,
-    chatDiffContext,
-    onOpenTurnDiff,
-  } = props;
-  const [imageExpanded, setImageExpanded] = useState(false);
-  const iconConfig = workToneIcon(workEntry.tone);
-  const EntryIcon = workEntryIcon(workEntry);
-  const heading = toolWorkEntryHeading(workEntry);
-  const preview = workEntryPreview(workEntry, turnDiffSummaryByTurnId, workspaceRoot);
-  const handleFileNavigation = useFileNavigation();
-  const fileChangeEntry = isFileChangeWorkEntry(workEntry);
-  const inlineFilePreview = useMemo(
-    () => resolveInlineFilePreview(workEntry, turnDiffSummaryByTurnId, workspaceRoot),
-    [turnDiffSummaryByTurnId, workEntry, workspaceRoot],
-  );
-  const commandReadFiles = useMemo(
-    () => workEntryReadFilesForPreview(workEntry, workEntry.cwd, workspaceRoot),
-    [workEntry, workspaceRoot],
-  );
-  const fileChangePreviews = useMemo(() => {
-    if (!fileChangeEntry) {
-      return [];
-    }
-    return (changedFilesForPreview(workEntry, turnDiffSummaryByTurnId, workspaceRoot) ?? []).filter(
-      (file) => file.targetPath.length > 0,
-    );
-  }, [fileChangeEntry, turnDiffSummaryByTurnId, workEntry, workspaceRoot]);
-  const fileChangeFiles = useMemo(() => {
-    if (!fileChangeEntry) {
-      return [];
-    }
-    return fileChangePreviews
-      .map((file) => file.targetPath)
-      .filter((filePath): filePath is string => filePath.length > 0);
-  }, [fileChangeEntry, fileChangePreviews]);
-  const displayText = inlineFilePreview
-    ? `${heading} - ${inlineFilePreview.text}`
-    : preview
-      ? `${heading} - ${preview}`
-      : heading;
-  // A humanized tool row still offers the raw call on hover.
-  const dynamicTool = describeDynamicToolEntry(workEntry);
-  const hoverText =
-    dynamicTool && !inlineFilePreview && heading === dynamicTool.heading && workEntry.detail
-      ? `${heading} - ${workEntry.detail}`
-      : displayText;
-  const hasChangedFiles = fileChangeEntry
-    ? fileChangePreviews.length > 0
-    : (workEntry.changedFiles?.length ?? 0) > 0;
-  const fileChangeTurnSummary = workEntry.turnId
-    ? turnDiffSummaryByTurnId.get(workEntry.turnId)
-    : undefined;
-  const fileChangeCheckpointTurnCount = workEntry.turnId
-    ? (fileChangeTurnSummary?.checkpointTurnCount ??
-      chatDiffContext.inferredCheckpointTurnCountByTurnId[workEntry.turnId])
-    : undefined;
-  const exactFileChangeSummary = workEntry.fileChangeId
-    ? chatDiffContext.fileChangeSummariesById[workEntry.fileChangeId]
-    : undefined;
-  const canRenderExactInlineFileDiff =
-    showFileChangeDiffsInline &&
-    workEntry.status === "completed" &&
-    exactFileChangeSummary?.status === "completed" &&
-    exactFileChangeSummary.hasPatch === true;
-  const canRenderTurnFallbackInlineDiff =
-    showFileChangeDiffsInline &&
-    chatDiffContext.isGitRepo &&
-    workEntry.status === "completed" &&
-    Boolean(workEntry.turnId) &&
-    typeof fileChangeCheckpointTurnCount === "number" &&
-    fileChangeFiles.length > 0;
-  const canRenderInlineDiff = canRenderExactInlineFileDiff || canRenderTurnFallbackInlineDiff;
-  const inlineDiffExpanded = isInlineFileChangeDiffExpanded(
-    workEntry.id,
-    chatDiffContext.expandedFileChangeDiffs,
-  );
-  const inlineDiffFileCount =
-    exactFileChangeSummary?.changedFiles.length ??
-    fileChangeFiles.length ??
-    workEntry.changedFiles?.length ??
-    0;
-  const previewIsChangedFiles =
-    hasChangedFiles &&
-    !workEntry.command &&
-    (isFileReadWorkEntry(workEntry) || isFileChangeWorkEntry(workEntry) || !workEntry.detail);
-  const openFileChip = useCallback(
-    (filePath: string) => {
-      if (handleFileNavigation(filePath, workEntry.turnId ?? undefined)) {
-        return;
-      }
-      const targetPath = workspaceRoot ? resolvePathLinkTarget(filePath, workspaceRoot) : filePath;
-      void openFileInEditor(targetPath);
-    },
-    [handleFileNavigation, workEntry.turnId, workspaceRoot],
-  );
-
-  return (
-    <div className="rounded-lg px-1 py-0.5">
-      <div className="flex min-h-6 items-center gap-2 transition-[opacity,translate] duration-200">
-        <span
-          className={cn("flex size-5 shrink-0 items-center justify-center", iconConfig.className)}
-        >
-          <EntryIcon className="size-3.5" />
-        </span>
-        <div className="min-w-0 flex-1 overflow-hidden">
-          <p
-            className={cn(
-              "truncate text-ui leading-6",
-              workToneClass(workEntry.tone),
-              preview ? "text-muted-foreground" : "",
-            )}
-            title={hoverText}
-          >
-            {workEntry.itemType === "image_view" && workEntry.imagePath ? (
-              <button
-                type="button"
-                aria-expanded={imageExpanded}
-                onClick={() => setImageExpanded(!imageExpanded)}
-              >
-                {heading}
-              </button>
-            ) : canRenderInlineDiff ? (
-              <button
-                type="button"
-                aria-expanded={inlineDiffExpanded}
-                className={cn("text-left text-foreground", workToneClass(workEntry.tone))}
-                onClick={() => {
-                  if (!window.getSelection()?.isCollapsed) return;
-                  chatDiffContext.onToggleFileChangeDiff(workEntry.id);
-                }}
-              >
-                {heading}
-              </button>
-            ) : (
-              <span className={cn("text-foreground", workToneClass(workEntry.tone))}>
-                {heading}
-              </span>
-            )}
-            {(workEntry.warningCount ?? 1) > 1 ? (
-              <span className="ml-1 rounded-sm bg-secondary px-1 py-0.5 text-2xs tabular-nums text-muted-foreground">
-                ×{workEntry.warningCount}
-              </span>
-            ) : null}
-            {inlineFilePreview ? (
-              <>
-                <span className="text-muted-foreground"> {" - "}</span>
-                <button
-                  type="button"
-                  className="max-w-full cursor-pointer truncate text-left text-muted-foreground underline decoration-dotted underline-offset-2 transition-colors hover:text-foreground hover:decoration-current focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1"
-                  onClick={() => openFileChip(inlineFilePreview.targetPath)}
-                  title={inlineFilePreview.label}
-                >
-                  {inlineFilePreview.label}
-                </button>
-                {inlineFilePreview.trailingText ? (
-                  <span className="text-muted-foreground">{inlineFilePreview.trailingText}</span>
-                ) : null}
-              </>
-            ) : preview ? (
-              <span className="text-muted-foreground"> - {preview}</span>
-            ) : null}
-          </p>
-          {imageExpanded && workEntry.imagePath && (
-            <div className="mt-1 max-w-48">
-              <ChatAssetImage src={workEntry.imagePath} alt="Viewed image" cwd={workspaceRoot} />
-            </div>
-          )}
-        </div>
-      </div>
-      {hasChangedFiles && !previewIsChangedFiles && (
-        <div className="mt-1 flex flex-wrap gap-1 pl-7">
-          {(fileChangeEntry
-            ? fileChangePreviews.slice(0, 4)
-            : (workEntry.changedFiles?.slice(0, 4) ?? [])
-          ).map((file) => {
-            const filePath = typeof file === "string" ? file : file.targetPath;
-            const fileLabel = typeof file === "string" ? file : file.displayPath;
-            return (
-              <FileChip
-                key={`${workEntry.id}:${filePath}`}
-                path={filePath}
-                label={fileLabel}
-                title={filePath}
-                theme={resolvedTheme}
-                size="sm"
-                onClick={() => openFileChip(filePath)}
-              />
-            );
-          })}
-          {(fileChangeEntry ? fileChangePreviews.length : (workEntry.changedFiles?.length ?? 0)) >
-            4 && (
-            <span className="px-1 text-2xs text-muted-foreground">
-              +
-              {(fileChangeEntry
-                ? fileChangePreviews.length
-                : (workEntry.changedFiles?.length ?? 0)) - 4}
-            </span>
-          )}
-        </div>
-      )}
-      {!hasChangedFiles && !inlineFilePreview && commandReadFiles.length > 0 && (
-        <div className="mt-1 flex flex-wrap gap-1 pl-7">
-          {commandReadFiles.slice(0, 4).map((file) => (
-            <FileChip
-              key={`${workEntry.id}:${file.rawPath}`}
-              path={file.targetPath}
-              label={file.displayPath}
-              title={file.rawPath}
-              theme={resolvedTheme}
-              size="sm"
-              onClick={() => openFileChip(file.targetPath)}
-            />
-          ))}
-          {commandReadFiles.length > 4 && (
-            <span className="px-1 text-2xs text-muted-foreground">
-              +{commandReadFiles.length - 4}
-            </span>
-          )}
-        </div>
-      )}
-      {canRenderInlineDiff ? (
-        <div className="mt-1 flex items-center justify-between gap-2 pl-7 pr-1">
-          <span className="text-2xs text-muted-foreground">
-            {formatInlineDiffFileCountLabel(inlineDiffFileCount)}
-          </span>
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            className="h-6 px-2 text-2xs text-muted-foreground hover:text-foreground"
-            onMouseEnter={() => void preloadInlineDiffComponents()}
-            onFocus={() => void preloadInlineDiffComponents()}
-            onClick={() => chatDiffContext.onToggleFileChangeDiff(workEntry.id)}
-          >
-            {inlineDiffExpanded ? "Hide diff" : "Show diff"}
-          </Button>
-        </div>
-      ) : null}
-      {inlineDiffExpanded && canRenderExactInlineFileDiff && workEntry.fileChangeId ? (
-        <div className="mt-1 pl-6">
-          <DiffSurfaceBoundary
-            fallback={<div className="py-3 text-xs text-muted-foreground">Loading diff…</div>}
-          >
-            <InlineExactFileChangeDiff
-              workEntryId={workEntry.id}
-              threadId={chatDiffContext.threadId}
-              fileChangeId={workEntry.fileChangeId}
-              workspaceRoot={workspaceRoot}
-              resolvedTheme={resolvedTheme}
-              onOpenFileChangeDiff={chatDiffContext.onOpenFileChangeDiff}
-              fallback={
-                canRenderTurnFallbackInlineDiff && workEntry.turnId ? (
-                  <InlineFileChangeDiff
-                    workEntryId={workEntry.id}
-                    threadId={chatDiffContext.threadId}
-                    turnId={workEntry.turnId}
-                    checkpointTurnCount={fileChangeCheckpointTurnCount}
-                    filePaths={fileChangeFiles}
-                    workspaceRoot={workspaceRoot}
-                    resolvedTheme={resolvedTheme}
-                    turnDiffSummary={fileChangeTurnSummary}
-                    onOpenTurnDiff={onOpenTurnDiff}
-                  />
-                ) : null
-              }
-            />
-          </DiffSurfaceBoundary>
-        </div>
-      ) : inlineDiffExpanded && canRenderTurnFallbackInlineDiff && workEntry.turnId ? (
-        <div className="mt-1 pl-6">
-          <DiffSurfaceBoundary
-            fallback={<div className="py-3 text-xs text-muted-foreground">Loading diff…</div>}
-          >
-            <InlineFileChangeDiff
-              workEntryId={workEntry.id}
-              threadId={chatDiffContext.threadId}
-              turnId={workEntry.turnId}
-              checkpointTurnCount={fileChangeCheckpointTurnCount}
-              filePaths={fileChangeFiles}
-              workspaceRoot={workspaceRoot}
-              resolvedTheme={resolvedTheme}
-              turnDiffSummary={fileChangeTurnSummary}
-              onOpenTurnDiff={onOpenTurnDiff}
-            />
-          </DiffSurfaceBoundary>
-        </div>
-      ) : null}
-    </div>
-  );
-});
-
-// The theme's one six-hue palette; status colors would read as call outcomes.
-const MCP_SERVER_TINT_CLASS_NAMES: Record<number, string> = {
-  1: "border-effort-low/45 bg-effort-low/20",
-  2: "border-effort-medium/45 bg-effort-medium/20",
-  3: "border-effort-high/45 bg-effort-high/20",
-  4: "border-effort-xhigh/45 bg-effort-xhigh/20",
-  5: "border-effort-max/45 bg-effort-max/20",
-  6: "border-effort-deepest/45 bg-effort-deepest/20",
-};
-
-function McpServerIcon(props: { serverName: string; label: string }) {
-  const kind = mcpServerIconKind(props.serverName, props.label);
-  const tileClassName =
-    "flex size-5.5 shrink-0 items-center justify-center rounded-md border text-foreground";
-  if (kind === "monogram") {
-    return (
-      <span
-        aria-hidden="true"
-        data-mcp-server-icon="monogram"
-        className={cn(
-          tileClassName,
-          "text-2xs font-semibold",
-          MCP_SERVER_TINT_CLASS_NAMES[mcpServerTint(props.serverName)],
-        )}
-      >
-        {mcpServerMonogram(props.label)}
-      </span>
-    );
-  }
-  const glyphClassName = "size-3.5";
-  return (
-    <span
-      aria-hidden="true"
-      data-mcp-server-icon={kind}
-      className={cn(tileClassName, "border-border/70 bg-background/60")}
-    >
-      {kind === "github" ? (
-        <GitHubIcon className={glyphClassName} />
-      ) : kind === "linear" ? (
-        <LinearIcon className={glyphClassName} />
-      ) : kind === "notion" ? (
-        <NotionIcon className={glyphClassName} />
-      ) : kind === "slack" ? (
-        <SlackIcon className={glyphClassName} />
-      ) : kind === "figma" ? (
-        <FigmaIcon className={glyphClassName} />
-      ) : kind === "claude" ? (
-        <ClaudeAI className={glyphClassName} />
-      ) : (
-        <img src="/favicon-32x32.png" alt="" className={cn(glyphClassName, "rounded-xs")} />
-      )}
-    </span>
-  );
-}
-
-const MCP_CALL_STATUS_PRESENTATION: Record<
-  McpCallDisplayStatus,
-  { label: string; Icon: LucideIcon; iconClassName: string; accentClassName: string }
-> = {
-  running: {
-    label: "Running",
-    Icon: LoaderCircleIcon,
-    iconClassName: "animate-spin text-info motion-reduce:animate-none",
-    accentClassName: "border-l-info/70",
-  },
-  completed: {
-    label: "Completed",
-    Icon: CheckIcon,
-    iconClassName: "text-success",
-    accentClassName: "border-l-success/70",
-  },
-  failed: {
-    label: "Failed",
-    Icon: XIcon,
-    iconClassName: "text-destructive",
-    accentClassName: "border-l-destructive/80",
-  },
-  interrupted: {
-    label: "Interrupted",
-    Icon: CircleStopIcon,
-    iconClassName: "text-warning",
-    accentClassName: "border-l-warning/70",
-  },
-  declined: {
-    label: "Declined",
-    Icon: BanIcon,
-    iconClassName: "text-muted-foreground",
-    accentClassName: "border-l-border",
-  },
-};
-
-function mcpCallDisplayStatus(
-  entry: TimelineWorkEntry,
-  threadWorking: boolean,
-): McpCallDisplayStatus {
-  // Matches automation step drawers: a declined call isn't a failure.
-  if (isAutomationEntryFailed(entry)) return "failed";
-  if (entry.status === "declined") return "declined";
-  // On an idle thread a running call is a completion that never arrived.
-  if (entry.status === "inProgress") return threadWorking ? "running" : "interrupted";
-  return "completed";
-}
-
-function mcpCallFinishedAt(entry: TimelineWorkEntry): string {
-  return entry.completedAt ?? entry.createdAt;
-}
-
-/** From the first call's start to the last call's finish. */
-function mcpCallGroupSpan(entries: ReadonlyArray<TimelineWorkEntry>): string | null {
-  const starts = entries.map((entry) => Date.parse(entry.startedAt ?? entry.createdAt));
-  const ends = entries.map((entry) => Date.parse(mcpCallFinishedAt(entry)));
-  const spanMs = Math.max(...ends) - Math.min(...starts);
-  return Number.isFinite(spanMs) && spanMs > 0 ? formatDuration(spanMs) : null;
-}
-
-/**
- * Back-to-back MCP calls of a turn share one card: an "MCP" header, then a row per call
- * that expands on its own. The accent follows the most telling status in the card.
- */
-const McpToolCallGroupCard = memo(function McpToolCallGroupCard(props: {
-  entries: ReadonlyArray<TimelineWorkEntry>;
-  expandByDefault: boolean;
-  markdownCwd: string | undefined;
-  timestampFormat: TimestampFormat;
-  onImageExpand: (preview: ExpandedImagePreview) => void;
-}) {
-  const { isWorking } = useTimelineRowContext();
-  const aggregate = mcpAggregateStatus(
-    props.entries.map((entry) => mcpCallDisplayStatus(entry, isWorking)),
-  );
-  const callCount = props.entries.length;
-  const span = callCount > 1 && aggregate !== "running" ? mcpCallGroupSpan(props.entries) : null;
-  return (
-    <div
-      className={cn(
-        "group rounded-xl border border-l-2 border-border/60 bg-card/35",
-        MCP_CALL_STATUS_PRESENTATION[aggregate].accentClassName,
-      )}
-      data-slot="mcp-tool-card"
-      data-mcp-call-count={callCount}
-    >
-      <div
-        className="flex min-h-6 items-center gap-1.5 border-b border-border/60 px-3 py-1 text-2xs text-muted-foreground"
-        data-testid="mcp-card-header"
-      >
-        <McpIcon aria-hidden="true" className="size-3" />
-        <span className="font-semibold tracking-wide">MCP</span>
-        {callCount > 1 ? (
-          <span className="ml-auto tabular-nums" data-testid="mcp-card-call-count">
-            {callCount} calls{span ? ` · ${span}` : ""}
-          </span>
-        ) : null}
-      </div>
-      <div className="divide-y divide-border/60">
-        {props.entries.map((entry) => (
-          <McpToolCallRow
-            key={entry.id}
-            workEntry={entry}
-            expandByDefault={props.expandByDefault}
-            markdownCwd={props.markdownCwd}
-            timestampFormat={props.timestampFormat}
-            threadWorking={isWorking}
-            onImageExpand={props.onImageExpand}
-          />
-        ))}
-      </div>
-    </div>
-  );
-});
-
-const McpToolCallRow = memo(function McpToolCallRow(props: {
-  workEntry: TimelineWorkEntry;
-  expandByDefault: boolean;
-  markdownCwd: string | undefined;
-  timestampFormat: TimestampFormat;
-  /** A running call on an idle thread (a lost completion) stops counting. */
-  threadWorking: boolean;
-  onImageExpand: (preview: ExpandedImagePreview) => void;
-}) {
-  const { workEntry, markdownCwd, expandByDefault, onImageExpand } = props;
-  const hasNestedContent = Boolean(workEntry.mcpInput) || Boolean(workEntry.mcpResult);
-  const defaultOpen = hasNestedContent && expandByDefault;
-  const [open, setOpen] = useState(defaultOpen);
-  const [userOverrodeOpen, setUserOverrodeOpen] = useState(false);
-
-  useEffect(() => {
-    if (userOverrodeOpen) {
-      return;
-    }
-    setOpen(defaultOpen);
-  }, [defaultOpen, userOverrodeOpen]);
-
-  // The tooltip keeps the fuller "MCP Call - <server>: <tool>" phrasing.
-  const hoverTitle = toolWorkEntryHeading(workEntry);
-  const serverName = workEntry.mcpServerName;
-  const serverLabel = workEntry.mcpServerLabel ?? serverName;
-  const toolName = workEntry.mcpToolName ?? formatMcpToolHeading(workEntry);
-  const status = mcpCallDisplayStatus(workEntry, props.threadWorking);
-  const failed = status === "failed";
-  const running = status === "running";
-  const statusPresentation = MCP_CALL_STATUS_PRESENTATION[status];
-  // Only a running call subscribes to the shared clock.
-  const nowIso = useNowIso(running);
-  const startedAt = workEntry.startedAt ?? workEntry.createdAt;
-  const finishedMs =
-    workEntry.startedAt && status !== "interrupted"
-      ? Date.parse(mcpCallFinishedAt(workEntry)) - Date.parse(workEntry.startedAt)
-      : Number.NaN;
-  const duration = running
-    ? formatElapsed(startedAt, nowIso)
-    : finishedMs > 0
-      ? formatDuration(finishedMs)
-      : null;
-  const inputSummary = useMemo(() => {
-    const input = parseJsonObject(workEntry.mcpInput);
-    return input ? summarizeToolInputPairs(input, { quoteStrings: true }) : null;
-  }, [workEntry.mcpInput]);
-  const resultPreview = useMemo(
-    () =>
-      running
-        ? null
-        : summarizeMcpResult(workEntry.mcpResult, parseJsonObject, (input) =>
-            summarizeToolInputPairs(input, { quoteStrings: true }),
-          ),
-    [running, workEntry.mcpResult],
-  );
-
-  const handleOpenChange = useCallback((nextOpen: boolean) => {
-    setUserOverrodeOpen(true);
-    setOpen(nextOpen);
-  }, []);
-
-  return (
-    <Collapsible
-      open={open}
-      onOpenChange={handleOpenChange}
-      data-slot="mcp-tool-call"
-      data-status={status}
-    >
-      <CollapsibleTrigger
-        className={cn(
-          "flex w-full items-center gap-2.5 px-3 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-          !hasNestedContent && "cursor-default",
-        )}
-        disabled={!hasNestedContent}
-        title={hoverTitle}
-      >
-        <statusPresentation.Icon
-          role="img"
-          aria-label={statusPresentation.label}
-          className={cn("size-3.5 shrink-0", statusPresentation.iconClassName)}
-        />
-        <McpServerIcon serverName={serverName ?? toolName} label={serverLabel ?? toolName} />
-        <span className="flex min-w-0 flex-1 items-center gap-1.5 text-ui">
-          {serverLabel ? (
-            <span className="shrink-0 text-muted-foreground">{serverLabel} ›</span>
-          ) : null}
-          <span className="min-w-0 truncate font-medium text-foreground">{toolName}</span>
-        </span>
-        <span className="flex shrink-0 items-center gap-2 text-2xs text-muted-foreground tabular-nums">
-          {duration ? (
-            <span
-              title={`Started ${formatTimestamp(startedAt, props.timestampFormat)} · since the call started, including input streaming and any approval wait`}
-            >
-              {duration}
-            </span>
-          ) : (
-            // Without a start time there's no duration to carry the time in its tooltip.
-            <span data-testid="mcp-call-time">
-              {formatTimestamp(workEntry.createdAt, props.timestampFormat)}
-            </span>
-          )}
-          {hasNestedContent ? (
-            <ChevronDownIcon
-              aria-hidden="true"
-              className={cn(
-                "size-3.5 text-faint-foreground transition-transform duration-(--duration-fast)",
-                !open && "-rotate-90",
-              )}
-            />
-          ) : null}
-        </span>
-      </CollapsibleTrigger>
-      {!open && inputSummary ? (
-        <p
-          className="-mt-1 truncate px-3 pb-2 pl-17 text-xs text-muted-foreground"
-          data-testid="mcp-input-summary"
-        >
-          {inputSummary}
-        </p>
-      ) : null}
-      {!open && resultPreview ? (
-        <p
-          className={cn(
-            "-mt-1 truncate px-3 pb-2 pl-17 font-mono text-xs",
-            failed ? "text-destructive-foreground" : "text-muted-foreground",
-          )}
-          data-testid="mcp-result-preview"
-        >
-          {failed ? resultPreview : `→ ${resultPreview}`}
-        </p>
-      ) : null}
-      {workEntry.nestedDiagnostics && workEntry.nestedDiagnostics.length > 0 ? (
-        <NestedDiagnosticList
-          diagnostics={workEntry.nestedDiagnostics}
-          className="mr-3 mb-2 ml-17"
-        />
-      ) : null}
-      {workEntry.mcpImages && workEntry.mcpImages.length > 0 ? (
-        <div className="flex flex-wrap gap-2 px-3 pb-2.5 pl-17" data-testid="mcp-tool-images">
-          {workEntry.mcpImages.map((image) => {
-            const url = attachmentPreviewUrlForId(image.attachmentId);
-            return (
-              // Attachment URLs need the app's session, so open them in the in-app viewer;
-              // a plain link handed them to the system browser, which got a 401.
-              <button
-                key={image.attachmentId}
-                type="button"
-                className="cursor-zoom-in rounded-md"
-                aria-label="Preview tool result screenshot"
-                onClick={() => {
-                  const preview = buildExpandedImagePreview(
-                    (workEntry.mcpImages ?? []).map((candidate, candidateIndex) => ({
-                      id: candidate.attachmentId,
-                      name: `Screenshot ${candidateIndex + 1}`,
-                      mimeType: candidate.mimeType,
-                      previewUrl: attachmentPreviewUrlForId(candidate.attachmentId),
-                    })),
-                    image.attachmentId,
-                  );
-                  if (preview) onImageExpand(preview);
-                }}
-              >
-                <img
-                  src={url}
-                  alt="Tool result screenshot"
-                  loading="lazy"
-                  className="h-24 max-w-64 rounded-md border border-border object-cover object-top"
-                />
-              </button>
-            );
-          })}
-          {workEntry.mcpImagesOmitted ? (
-            <span className="self-end text-2xs text-muted-foreground">
-              +{workEntry.mcpImagesOmitted} not shown
-            </span>
-          ) : null}
-        </div>
-      ) : null}
-      {hasNestedContent && (
-        <CollapsiblePanel>
-          <div className="border-t border-border/60 px-3 py-3 pl-17">
-            <McpToolCallDetails
-              mcpInput={workEntry.mcpInput}
-              mcpResult={workEntry.mcpResult}
-              markdownCwd={markdownCwd}
-              failed={failed}
-            />
-          </div>
-        </CollapsiblePanel>
-      )}
-    </Collapsible>
-  );
-});
-
-const SubagentWorkEntryRow = memo(function SubagentWorkEntryRow(props: {
-  workEntry: TimelineWorkEntry;
-  turnDiffSummaryByTurnId: Map<TurnId, TurnDiffSummary>;
-  workspaceRoot: string | undefined;
-  markdownCwd: string | undefined;
-}) {
-  const { workEntry, turnDiffSummaryByTurnId, workspaceRoot, markdownCwd } = props;
-  const isCodexCollaboration = Boolean(workEntry.codexCollaborationTool);
-  const responseRows = isCodexCollaboration
-    ? deriveCodexCollaborationResponseRows(
-        workEntry.subagentReceiverThreadIds ?? [],
-        workEntry.subagentStates ?? [],
-      )
-    : [];
-  const isCompletedEmptyWait =
-    workEntry.codexCollaborationTool === "wait" &&
-    workEntry.status === "completed" &&
-    responseRows.length === 0;
-  const hasResponseDetails =
-    responseRows.length > 0 || Boolean(workEntry.subagentStatesTruncated) || isCompletedEmptyWait;
-  const hasCorrelatedAgentPath = Boolean(
-    workEntry.subagentPath &&
-    workEntry.subagentThreadId &&
-    workEntry.subagentReceiverThreadIds?.includes(workEntry.subagentThreadId),
-  );
-  const [open, setOpen] = useState(Boolean(workEntry.subagentResult) || hasResponseDetails);
-  const [userOverrodeOpen, setUserOverrodeOpen] = useState(false);
-
-  useEffect(() => {
-    if (userOverrodeOpen) {
-      return;
-    }
-    setOpen(Boolean(workEntry.subagentResult) || hasResponseDetails);
-  }, [hasResponseDetails, userOverrodeOpen, workEntry.subagentResult]);
-
-  const iconConfig = workToneIcon(workEntry.tone);
-  const EntryIcon = workEntryIcon(workEntry);
-  const heading = workEntry.codexCollaborationTool
-    ? resolveCodexCollaborationHeading(
-        workEntry.codexCollaborationTool,
-        workEntry.status,
-        workEntry.subagentReceiverThreadIds?.length ?? 0,
-      )
-    : toolWorkEntryHeading(workEntry);
-  const preview =
-    (isCodexCollaboration
-      ? (workEntry.subagentPrompt ?? workEntry.subagentDescription ?? workEntry.subagentPath)
-      : workEntry.subagentDescription) ??
-    workEntry.detail ??
-    (!isCodexCollaboration ? workEntry.subagentPath : undefined) ??
-    workEntry.subagentResult ??
-    workEntryPreview(workEntry, turnDiffSummaryByTurnId, workspaceRoot);
-  const displayText = preview ? `${heading} - ${preview}` : heading;
-  const hasNestedContent = isCodexCollaboration
-    ? hasResponseDetails || hasCorrelatedAgentPath
-    : Boolean(workEntry.subagentPrompt) ||
-      Boolean(workEntry.subagentResult) ||
-      Boolean(workEntry.subagentPath) ||
-      Boolean(workEntry.subagentThreadId);
-
-  const handleOpenChange = useCallback((nextOpen: boolean) => {
-    setUserOverrodeOpen(true);
-    setOpen(nextOpen);
-  }, []);
-
-  return (
-    <Collapsible className="rounded-lg px-1 py-0.5" open={open} onOpenChange={handleOpenChange}>
-      <CollapsibleTrigger
-        className={cn(
-          "flex min-h-6 w-full items-start gap-2 rounded-md px-0 py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring",
-          !hasNestedContent && "cursor-default",
-        )}
-        disabled={!hasNestedContent}
-      >
-        <span
-          className={cn("flex size-5 shrink-0 items-center justify-center", iconConfig.className)}
-        >
-          <EntryIcon className="size-3.5" />
-        </span>
-        <div className="min-w-0 flex-1 overflow-hidden">
-          <p
-            className={cn(
-              "truncate text-ui leading-5",
-              workToneClass(workEntry.tone),
-              preview ? "text-muted-foreground" : "",
-            )}
-            title={displayText}
-          >
-            <span className={cn("text-foreground", workToneClass(workEntry.tone))}>{heading}</span>
-            {preview && <span className="text-muted-foreground"> - {preview}</span>}
-          </p>
-          {(workEntry.subagentType || workEntry.subagentModel || workEntry.subagentThreadId) && (
-            <div className="mt-1 flex flex-wrap gap-1">
-              {workEntry.subagentType && (
-                <span className={WORK_META_CHIP_CLASS_NAME}>
-                  {/* Claude Code 2.1.317 fork sub-agents carry the conversation; label them plainly. */}
-                  {workEntry.subagentType === "fork" ? "Fork" : workEntry.subagentType}
-                </span>
-              )}
-              {workEntry.subagentModel && (
-                <span className={cn(WORK_META_CHIP_CLASS_NAME, "font-mono")}>
-                  {workEntry.subagentModel}
-                  {workEntry.reasoningEffort ? " · " + workEntry.reasoningEffort : ""}
-                </span>
-              )}
-              {workEntry.subagentThreadId && (
-                <span
-                  className={cn(WORK_META_CHIP_CLASS_NAME, "max-w-48 truncate font-mono")}
-                  title={workEntry.subagentThreadId}
-                >
-                  {workEntry.subagentThreadId}
-                </span>
-              )}
-            </div>
-          )}
-        </div>
-        {hasNestedContent && (
-          <ChevronDownIcon
-            className={cn(
-              "mt-1 size-3.5 shrink-0 text-faint-foreground transition-transform duration-(--duration-fast)",
-              open ? "rotate-180" : "",
-            )}
-          />
-        )}
-      </CollapsibleTrigger>
-      {hasNestedContent && (
-        <CollapsiblePanel>
-          <div className="mt-1 ml-7 space-y-2 rounded-lg bg-muted/40 p-3">
-            {workEntry.subagentPath &&
-              (!isCodexCollaboration || (hasCorrelatedAgentPath && responseRows.length === 0)) && (
-                <div>
-                  <p className="mb-1 text-2xs font-medium text-muted-foreground">Agent</p>
-                  <p className="break-all font-mono text-xs text-muted-foreground">
-                    {workEntry.subagentPath}
-                  </p>
-                </div>
-              )}
-            {workEntry.subagentPrompt && !isCodexCollaboration && (
-              <div>
-                <p className="mb-1 text-2xs font-medium text-muted-foreground">Tool Call</p>
-                <div className="text-ui text-muted-foreground">
-                  <ChatMarkdown
-                    text={workEntry.subagentPrompt}
-                    cwd={markdownCwd}
-                    isStreaming={false}
-                  />
-                </div>
-              </div>
-            )}
-            {isCodexCollaboration &&
-              responseRows.map((state) => (
-                <div key={state.threadId} data-subagent-state={state.status}>
-                  <p className="break-all font-mono text-xs text-muted-foreground">
-                    {state.threadId}
-                  </p>
-                  <p className="text-ui text-muted-foreground">
-                    {resolveCodexCollaborationStatusLabel(state.status)}
-                    {state.message ? ` - ${state.message}` : ""}
-                  </p>
-                  {workEntry.subagentPath && workEntry.subagentThreadId === state.threadId ? (
-                    <p className="break-all font-mono text-xs text-muted-foreground">
-                      {workEntry.subagentPath}
-                    </p>
-                  ) : null}
-                </div>
-              ))}
-            {isCodexCollaboration &&
-            workEntry.codexCollaborationTool === "wait" &&
-            workEntry.status === "completed" &&
-            responseRows.length === 0 ? (
-              <p className="text-ui text-muted-foreground">No agents completed yet.</p>
-            ) : null}
-            {isCodexCollaboration && workEntry.subagentStatesTruncated ? (
-              <p className="text-xs text-muted-foreground">Additional agent details omitted</p>
-            ) : null}
-            {workEntry.subagentResult && !isCodexCollaboration && (
-              <div>
-                <p className="mb-1 text-2xs font-medium text-muted-foreground">Result</p>
-                <div className="text-ui text-muted-foreground">
-                  <ChatMarkdown
-                    text={workEntry.subagentResult}
-                    cwd={markdownCwd}
-                    isStreaming={false}
-                  />
-                </div>
-              </div>
-            )}
-          </div>
-        </CollapsiblePanel>
-      )}
-    </Collapsible>
-  );
-});
-
-function diagnosticSourceLabel(workEntry: TimelineWorkEntry): string | undefined {
-  const diagnostic = workEntry.diagnostic;
-  if (!diagnostic) {
-    return undefined;
-  }
-  const sourceName = diagnostic.sourcePath
-    ?.split(/[\\/]/u)
-    .filter((part) => part.length > 0)
-    .at(-1);
-  if (diagnostic.source && sourceName) {
-    return `${diagnostic.source}:${sourceName}`;
-  }
-  return sourceName ?? diagnostic.source;
-}
-
-function diagnosticEntriesText(entries: ReadonlyArray<unknown> | undefined): string | undefined {
-  if (!entries || entries.length === 0) {
-    return undefined;
-  }
-  try {
-    return JSON.stringify(entries, null, 2);
-  } catch {
-    return "[Diagnostic entries could not be serialized]";
-  }
-}
-
-const DiagnosticWorkEntryRow = memo(function DiagnosticWorkEntryRow(props: {
-  workEntry: TimelineWorkEntry;
-}) {
-  const { workEntry } = props;
-  const diagnostic = workEntry.diagnostic;
-  const [open, setOpen] = useState(false);
-  if (!diagnostic) {
-    return null;
-  }
-  const sourceLabel = diagnosticSourceLabel(workEntry);
-  const duration =
-    diagnostic.durationMs !== undefined ? formatDuration(diagnostic.durationMs) : undefined;
-  const statusLabel =
-    diagnostic.status === "stopped" && diagnostic.outcome === "success"
-      ? "stopped (output replaced)"
-      : diagnostic.status;
-  const metadata = [
-    sourceLabel,
-    diagnostic.displayOrder !== undefined ? `order ${diagnostic.displayOrder}` : undefined,
-    diagnostic.handlerType,
-    duration,
-    statusLabel,
-  ].filter((value): value is string => Boolean(value));
-  const canExpand = Boolean(
-    diagnostic.sourcePath ||
-    diagnostic.statusMessage ||
-    diagnostic.rationale ||
-    diagnostic.output ||
-    (diagnostic.entries && diagnostic.entries.length > 0),
-  );
-  const fullOutput = open
-    ? (diagnostic.output ?? diagnosticEntriesText(diagnostic.entries))
-    : undefined;
-  const failed = workEntry.isIssue === true;
-  const StatusIcon = failed ? CircleAlertIcon : CheckIcon;
-
-  return (
-    <Collapsible open={open} onOpenChange={setOpen} className="rounded-md">
-      <CollapsibleTrigger
-        disabled={!canExpand}
-        className={cn(
-          "flex min-h-6 w-full min-w-0 items-center gap-2 rounded-md px-1 py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring",
-          canExpand && "hover:bg-accent/60",
-        )}
-      >
-        <span className="flex size-5 shrink-0 items-center justify-center">
-          <StatusIcon
-            className={cn("size-3.5", failed ? "text-destructive" : "text-faint-foreground")}
-          />
-        </span>
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-ui leading-5 text-muted-foreground">
-            <span className={failed ? "text-destructive-foreground" : "text-foreground"}>
-              {workEntry.label}
-            </span>
-            {metadata.length > 0 ? <span> — {metadata.join(" · ")}</span> : null}
-          </p>
-        </div>
-        {canExpand ? (
-          <ChevronRightIcon
-            className={cn(
-              "size-3.5 shrink-0 text-faint-foreground transition-transform duration-(--duration-fast)",
-              open && "rotate-90",
-            )}
-          />
-        ) : null}
-      </CollapsibleTrigger>
-      {canExpand ? (
-        <CollapsiblePanel>
-          <div className="ml-7 space-y-2 rounded-md bg-muted/40 p-2 text-xs text-muted-foreground">
-            {diagnostic.sourcePath ? (
-              <div>
-                <p className="mb-0.5 text-2xs font-medium">Source</p>
-                <p className="break-all font-mono">{diagnostic.sourcePath}</p>
-              </div>
-            ) : null}
-            {diagnostic.statusMessage || diagnostic.rationale ? (
-              <div>
-                <p className="mb-0.5 text-2xs font-medium">Status</p>
-                <p className="whitespace-pre-wrap wrap-break-word">
-                  {diagnostic.statusMessage ?? diagnostic.rationale}
-                </p>
-              </div>
-            ) : null}
-            {fullOutput ? (
-              <div>
-                <p className="mb-0.5 text-2xs font-medium">Output</p>
-                <pre className="max-h-72 overflow-auto whitespace-pre-wrap wrap-break-word rounded-sm bg-muted p-2 font-mono">
-                  {fullOutput}
-                </pre>
-              </div>
-            ) : null}
-          </div>
-        </CollapsiblePanel>
-      ) : null}
-    </Collapsible>
-  );
-});
-
-const NestedDiagnosticList = memo(function NestedDiagnosticList(props: {
-  diagnostics: ReadonlyArray<TimelineWorkEntry>;
-  className?: string;
-}) {
-  const [revealedCount, setRevealedCount] = useState(WORK_LOG_PAGE_SIZE);
-  const normalizedRevealCount = Math.max(WORK_LOG_PAGE_SIZE, revealedCount);
-  const visibleDiagnostics = props.diagnostics.slice(
-    -Math.min(props.diagnostics.length, normalizedRevealCount),
-  );
-  const hiddenCount = props.diagnostics.length - visibleDiagnostics.length;
-  const hasOverflow = props.diagnostics.length > WORK_LOG_PAGE_SIZE;
-
-  return (
-    <div className={cn("ml-5 border-l border-border pl-2", props.className)}>
-      {hasOverflow ? (
-        <div className="flex items-center justify-between gap-2 px-1 py-0.5">
-          <p className="text-2xs font-medium text-muted-foreground">
-            Diagnostics ({props.diagnostics.length})
-          </p>
-          <button
-            type="button"
-            className="rounded-sm text-2xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-            onClick={() => {
-              setRevealedCount((current) =>
-                current >= props.diagnostics.length
-                  ? WORK_LOG_PAGE_SIZE
-                  : Math.min(props.diagnostics.length, current + WORK_LOG_PAGE_SIZE),
-              );
-            }}
-          >
-            {hiddenCount === 0
-              ? "Show less"
-              : `Show ${Math.min(WORK_LOG_PAGE_SIZE, hiddenCount)} more`}
-          </button>
-        </div>
-      ) : null}
-      {visibleDiagnostics.map((diagnostic) => (
-        <DiagnosticWorkEntryRow key={`nested-diagnostic:${diagnostic.id}`} workEntry={diagnostic} />
-      ))}
-    </div>
-  );
-});
-
-const WorkEntryRow = memo(function WorkEntryRow(props: {
-  timestampFormat: TimestampFormat;
-  workEntry: TimelineWorkEntry;
-  expandMcpToolCalls: boolean;
-  expandMcpByDefault: boolean;
-  turnDiffSummaryByTurnId: Map<TurnId, TurnDiffSummary>;
-  workspaceRoot: string | undefined;
-  markdownCwd: string | undefined;
-  resolvedTheme: "light" | "dark";
-  showFileChangeDiffsInline: boolean;
-  chatDiffContext: ChatDiffContext;
-  onOpenTurnDiff: (turnId: TurnId, filePath?: string) => void;
-  onImageExpand: (preview: ExpandedImagePreview) => void;
-}) {
-  const { workEntry } = props;
-  const { threadId } = useTimelineRowContext();
-  if (workEntry.activityKind === "native.aside") {
-    return (
-      <details className="my-2 rounded-lg border p-3">
-        <summary>{workEntry.label}</summary>
-        <p className="mt-2 whitespace-pre-wrap">{workEntry.detail}</p>
-      </details>
-    );
-  }
-  const timestamp = (className: string) => (
-    <time
-      dateTime={workEntry.createdAt}
-      title={new Date(workEntry.createdAt).toLocaleString()}
-      className={cn(
-        "text-2xs tabular-nums text-muted-foreground opacity-0 group-hover/work-entry:opacity-100 group-focus-within/work-entry:opacity-100 pointer-coarse:opacity-100",
-        className,
-      )}
-    >
-      {formatTimestamp(workEntry.createdAt, props.timestampFormat)}
-    </time>
-  );
-  // A bordered MCP card spans the full row and keeps its time in the duration tooltip; a
-  // time in the shared right gutter overlapped the card's corner whenever it was wider.
-  const mcpCard =
-    !workEntry.diagnostic && workEntry.itemType === "mcp_tool_call" && props.expandMcpToolCalls;
-  const ownsTimestamp = mcpCard || Boolean(workEntry.userInput);
-  const row = workEntry.userInput ? (
-    <UserInputCard userInput={workEntry.userInput} timestamp={timestamp("shrink-0")} />
-  ) : workEntry.mcpApp && threadId ? (
-    <McpAppFrame app={workEntry.mcpApp} threadId={threadId} />
-  ) : workEntry.htmlRender ? (
-    <HtmlRenderFrame reference={workEntry.htmlRender} onImageExpand={props.onImageExpand} />
-  ) : workEntry.diagnostic ? (
-    <DiagnosticWorkEntryRow workEntry={workEntry} />
-  ) : workEntry.itemType === "collab_agent_tool_call" ? (
-    <SubagentWorkEntryRow
-      workEntry={workEntry}
-      turnDiffSummaryByTurnId={props.turnDiffSummaryByTurnId}
-      workspaceRoot={props.workspaceRoot}
-      markdownCwd={props.markdownCwd}
-    />
-  ) : mcpCard ? (
-    <McpToolCallGroupCard
-      entries={[workEntry]}
-      expandByDefault={props.expandMcpByDefault}
-      markdownCwd={props.markdownCwd}
-      timestampFormat={props.timestampFormat}
-      onImageExpand={props.onImageExpand}
-    />
-  ) : (
-    <SimpleWorkEntryRow
-      workEntry={workEntry}
-      turnDiffSummaryByTurnId={props.turnDiffSummaryByTurnId}
-      workspaceRoot={props.workspaceRoot}
-      resolvedTheme={props.resolvedTheme}
-      showFileChangeDiffsInline={props.showFileChangeDiffsInline}
-      chatDiffContext={props.chatDiffContext}
-      onOpenTurnDiff={props.onOpenTurnDiff}
-    />
-  );
-
-  return (
-    <div className={cn("group/work-entry relative min-w-0", !ownsTimestamp && "pr-14")}>
-      {ownsTimestamp ? null : timestamp("absolute right-1 top-1.5")}
-      {row}
-      {/* MCP cards list their calls' diagnostics under each call. */}
-      {!mcpCard && workEntry.nestedDiagnostics && workEntry.nestedDiagnostics.length > 0 ? (
-        <NestedDiagnosticList diagnostics={workEntry.nestedDiagnostics} />
-      ) : null}
-    </div>
-  );
-});
-
-// Session cards fold their calls' rows, so correlated hook and review results move into the card.
-const renderAutomationDiagnostics = (diagnostics: ReadonlyArray<TimelineWorkEntry>) => (
-  <NestedDiagnosticList diagnostics={diagnostics} className="ml-0" />
-);
-
-// ── Timeline rows ────────────────────────────────────────────────────
-
-type TimelineRevertImpact = ReturnType<typeof computeRevertImpact>;
-
-/**
- * Per-row inputs that live outside the row object (expansion flags, turn
- * diff summaries, revert popover state). Built per row and reused while the
- * row's `rowVersion` is unchanged, so a memoized row re-renders only when
- * something it reads changed.
- */
-type TimelineRowExternals =
-  | {
-      kind: "work";
-      expandedCount: number;
-      collapseOverride: boolean | undefined;
-      turnDiffSummaryByTurnId: Map<TurnId, TurnDiffSummary>;
-      chatDiffContext: ChatDiffContext;
-    }
-  | {
-      kind: "user-message";
-      canRevert: boolean;
-      popoverOpen: boolean;
-      revertImpact: TimelineRevertImpact | null;
-      presetRestoreFiles: boolean | undefined;
-    }
-  | {
-      kind: "assistant-message";
-      turnSummary: TurnDiffSummary | undefined;
-      presentationOverride: ChangedFilesPresentation | undefined;
-      isNewest: boolean;
-      /** The last assistant message in the timeline: its code blocks never fold. */
-      /** Part of the latest turn, whose code blocks never fold. */
-      inLatestTurn: boolean;
-      /** Set on a turn's last reply when the turn missed the prompt cache. */
-      cacheMiss: TurnCacheSummary | undefined;
-    }
-  | { kind: "command"; expanded: boolean }
-  | { kind: "working"; ribbonActive: boolean }
-  | { kind: "static" };
-
-type TimelineRowExternalsOf<K extends TimelineRowExternals["kind"]> = Extract<
-  TimelineRowExternals,
-  { kind: K }
->;
-
-interface TimelineRowActions {
-  onToggleWorkGroup: (groupId: string, paginatedEntryCount: number) => void;
-  onSetWorkGroupExpanded: (groupId: string, expanded: boolean) => void;
-  onOpenTurnDiff: (turnId: TurnId, filePath?: string) => void;
-  onImageExpand: (preview: ExpandedImagePreview) => void;
-  onImageActionMenu: (item: ImageAttachmentActionItem, position: { x: number; y: number }) => void;
-  onToggleCommandExecution: (commandExecutionId: string) => void;
-  onToggleAllDirectories: () => void;
-  onToggleFileChangeDiff: (workEntryId: string) => void;
-  onOpenFileChangeDiff: (fileChangeId: OrchestrationFileChangeId, filePath?: string) => void;
-  setRevertPopoverOpen: (messageId: MessageId, open: boolean) => void;
-  confirmRevert: (messageId: MessageId, restoreFiles: boolean) => void;
-  setChangedFilesPresentationOverrides: Dispatch<
-    SetStateAction<Readonly<Record<string, ChangedFilesPresentation>>>
-  >;
-  startRibbon: (origin: RibbonPoint) => void;
-  quoteAssistantMessage: (messageId: MessageId, text: string, reply?: boolean) => void;
-}
-
-/**
- * Slow-changing values every row reads (settings, theme, workspace, stable
- * actions). A change re-renders every row, so per-row inputs stay out of it.
- */
-interface TimelineRowContextValue {
-  threadId: ThreadId | null;
-  nativeSessionCapabilities: ProviderSessionCapabilities | null;
-  expandMcpToolCalls: boolean;
-  expandMcpToolCallCardsByDefault: boolean;
-  showReasoningExpanded: boolean;
-  showFileChangeDiffsInline: boolean;
-  collapseCompletedWorkLogs: boolean;
-  timestampFormat: TimestampFormat;
-  workspaceRoot: string | undefined;
-  markdownCwd: string | undefined;
-  resolvedTheme: "light" | "dark";
-  isGitRepo: boolean;
-  promptLinkRepository: PromptLinkRepository | null;
-  canRestoreFiles: boolean | undefined;
-  revertDisabledReason: string | null;
-  revertPreferenceKey: string | undefined;
-  allDirectoriesExpanded: boolean;
-  usesCustomImageContextMenu: boolean;
-  hasImageActionMenu: boolean;
-  canSetWorkGroupExpanded: boolean;
-  isWorking: boolean;
-  reducedMotion: boolean;
-  /** User bubbles render code spans, fences and bold (the rich-text composer setting). */
-  userMessageMarkup: boolean;
-  canQuoteAssistantMessages: boolean;
-  grabButtonRef: MutableRefObject<HTMLButtonElement | null>;
-  actions: TimelineRowActions;
-}
-
-const TimelineRowContext = createContext<TimelineRowContextValue | null>(null);
-
-function useTimelineRowContext(): TimelineRowContextValue {
-  const value = useContext(TimelineRowContext);
-  if (!value) throw new Error("Timeline rows must render inside MessagesTimeline.");
-  return value;
-}
-
-type WorkTimelineRow = Extract<TimelineRow, { kind: "work" }>;
-type MessageTimelineRow = Extract<TimelineRow, { kind: "message" }>;
-type ProposedPlanTimelineRow = Extract<TimelineRow, { kind: "proposed-plan" }>;
-type CommandTimelineRow = Extract<TimelineRow, { kind: "command" }>;
-type WorkingTimelineRow = Extract<TimelineRow, { kind: "working" }>;
-
 function TimelineRowErrorFallback(props: { error: unknown }) {
   return (
     <div
@@ -4562,162 +3217,6 @@ function TimelineRowContent(props: { row: TimelineRow; externals: TimelineRowExt
   }
 }
 
-function WorkGroupRowContent(props: {
-  row: WorkTimelineRow;
-  externals: TimelineRowExternalsOf<"work">;
-}) {
-  "use memo";
-  const { row, externals } = props;
-  const {
-    actions,
-    canSetWorkGroupExpanded,
-    collapseCompletedWorkLogs,
-    expandMcpToolCallCardsByDefault,
-    expandMcpToolCalls,
-    markdownCwd,
-    resolvedTheme,
-    showFileChangeDiffsInline,
-    timestampFormat,
-    workspaceRoot,
-  } = useTimelineRowContext();
-  const groupId = row.id;
-  const appEntries = row.groupedEntries.filter((entry) => entry.mcpApp);
-  const logEntries = row.groupedEntries.filter((entry) => !entry.mcpApp);
-  const groupState = resolveWorkGroupRenderState(logEntries, externals.expandedCount);
-  const entryProps = {
-    timestampFormat,
-    expandMcpToolCalls,
-    expandMcpByDefault: expandMcpToolCallCardsByDefault,
-    turnDiffSummaryByTurnId: externals.turnDiffSummaryByTurnId,
-    workspaceRoot,
-    markdownCwd,
-    resolvedTheme,
-    showFileChangeDiffsInline,
-    chatDiffContext: externals.chatDiffContext,
-    onOpenTurnDiff: actions.onOpenTurnDiff,
-    onImageExpand: actions.onImageExpand,
-  };
-  const appRows = appEntries.map((entry) => (
-    <WorkEntryRow key={`app:${entry.id}`} workEntry={entry} {...entryProps} />
-  ));
-  if (!logEntries.length) return <div className="min-w-0 space-y-2">{appRows}</div>;
-  // Automation cards stay visible across turns; only their steps collapse.
-  if (row.automationSurface) {
-    return (
-      <div className="min-w-0 px-1 py-0.5">
-        <AutomationSessionCard
-          surface={row.automationSurface}
-          entries={row.groupedEntries}
-          active={row.automationActive ?? false}
-          renderDiagnostics={renderAutomationDiagnostics}
-          timestampFormat={timestampFormat}
-          markdownCwd={markdownCwd}
-          onImageExpand={actions.onImageExpand}
-        />
-      </div>
-    );
-  }
-  // MCP cards stay visible across turns like automation cards; only their rows expand.
-  if (row.mcpGroup && !appEntries.length) {
-    return (
-      <div className="min-w-0 px-1 py-0.5">
-        <McpToolCallGroupCard
-          entries={logEntries}
-          expandByDefault={expandMcpToolCallCardsByDefault}
-          markdownCwd={markdownCwd}
-          timestampFormat={timestampFormat}
-          onImageExpand={actions.onImageExpand}
-        />
-      </div>
-    );
-  }
-  const expanded = externals.collapseOverride ?? !(row.isPriorTurn && collapseCompletedWorkLogs);
-  const canCollapse = row.isPriorTurn && canSetWorkGroupExpanded;
-  const standaloneExpandedMcpEntry =
-    row.groupedEntries.length === 1 &&
-    (row.groupedEntries[0]?.usageLimited ||
-      row.groupedEntries[0]?.htmlRender ||
-      row.groupedEntries[0]?.mcpApp ||
-      row.groupedEntries[0]?.activityKind === "user-input.resolved" ||
-      row.groupedEntries[0]?.userInput)
-      ? row.groupedEntries[0]
-      : resolveStandaloneExpandedMcpWorkEntry(row.groupedEntries, {
-          settingsExpandMcpToolCalls: expandMcpToolCalls,
-        });
-
-  if (!appEntries.length && standaloneExpandedMcpEntry) {
-    return (
-      <div className="min-w-0 px-1 py-0.5">
-        <WorkEntryRow workEntry={standaloneExpandedMcpEntry} {...entryProps} />
-      </div>
-    );
-  }
-
-  const log = !expanded ? (
-    <div className="min-w-0 px-1 py-0.5">
-      <button
-        type="button"
-        aria-expanded={false}
-        data-slot="work-group-summary"
-        className="flex min-h-7 w-full min-w-0 items-center gap-2 rounded-lg px-2 text-left text-ui text-muted-foreground outline-none transition-colors duration-(--duration-fast) hover:bg-accent/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-        onClick={() => actions.onSetWorkGroupExpanded(groupId, true)}
-      >
-        <ChevronRightIcon aria-hidden="true" className="size-3.5 shrink-0 text-faint-foreground" />
-        <span className="min-w-0 truncate">{row.workSummary}</span>
-      </button>
-    </div>
-  ) : (
-    <div className="rounded-xl border border-border bg-card/50 px-2 py-1.5">
-      {(groupState.showHeader || canCollapse) && (
-        <div className="mb-1 flex min-h-6 items-center justify-between gap-2 px-0.5">
-          {canCollapse ? (
-            <button
-              type="button"
-              aria-expanded
-              className="flex min-w-0 items-center gap-1 rounded-sm text-2xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-              onClick={() => actions.onSetWorkGroupExpanded(groupId, false)}
-            >
-              <ChevronDownIcon
-                aria-hidden="true"
-                className="size-3.5 shrink-0 text-faint-foreground"
-              />
-              <span className="truncate">{row.workSummary}</span>
-            </button>
-          ) : (
-            <SectionLabel as="span" count={logEntries.length} className="min-h-0">
-              {groupState.groupLabel}
-            </SectionLabel>
-          )}
-          {groupState.hasOverflow && (
-            <button
-              type="button"
-              className="shrink-0 rounded-sm text-2xs text-muted-foreground outline-none transition-colors duration-(--duration-fast) hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-              onClick={() => actions.onToggleWorkGroup(groupId, groupState.paginatedEntryCount)}
-            >
-              {groupState.isExpanded
-                ? "Show less"
-                : `Show ${Math.min(WORK_LOG_PAGE_SIZE, groupState.hiddenCount)} more`}
-            </button>
-          )}
-        </div>
-      )}
-      <div className="space-y-0.5">
-        {groupState.visibleEntries.map((workEntry) => (
-          <WorkEntryRow key={`work-row:${workEntry.id}`} workEntry={workEntry} {...entryProps} />
-        ))}
-      </div>
-    </div>
-  );
-  return appRows.length ? (
-    <div className="min-w-0 space-y-2">
-      {appRows}
-      {log}
-    </div>
-  ) : (
-    log
-  );
-}
-
 function UserMessageRowContent(props: {
   row: MessageTimelineRow;
   externals: TimelineRowExternalsOf<"user-message">;
@@ -4757,7 +3256,10 @@ function UserMessageRowContent(props: {
     (attachment) => attachment.type === "image",
   );
   const userFiles = (row.message.attachments ?? []).filter(
-    (attachment) => attachment.type === "file",
+    (attachment) => attachment.type === "file" && !videoPreviewMimeType(attachment),
+  );
+  const userVideos = (row.message.attachments ?? []).filter(
+    (attachment) => attachment.type === "file" && videoPreviewMimeType(attachment),
   );
   // A message-mode answer is delivered as JSON for the provider; show the chosen answers.
   const displayedUserMessage = deriveDisplayedUserMessageState(
@@ -4765,19 +3267,26 @@ function UserMessageRowContent(props: {
   );
   const terminalContexts = displayedUserMessage.contexts;
   const canRevertAgentWork = externals.canRevert;
-  // Images sent without words show as media, not as a bubble around them.
+  const hasBody =
+    displayedUserMessage.visibleText.trim().length > 0 ||
+    terminalContexts.length > 0 ||
+    displayedUserMessage.attachedFilePaths.length > 0;
+  // Media is its own shape even when a message also includes words.
   const mediaOnly =
-    userImages.length > 0 &&
+    userImages.length + userVideos.length > 0 &&
     userFiles.length === 0 &&
     displayedUserMessage.attachedFilePaths.length === 0 &&
     terminalContexts.length === 0 &&
     displayedUserMessage.visibleText.trim() === "";
   // A lone image keeps its own shape; a fixed crop hides most of a wide screenshot.
-  const loneImage = mediaOnly && userImages.length === 1;
+  const loneImage = userImages.length === 1;
   // Several images sent without words share one rounded shape, split by hairlines.
-  const collage = mediaOnly && userImages.length > 1;
+  const hasSnapshots = userImages.some((image) => image.source === "snapshot");
+  const collage = userImages.length > 1 && !hasSnapshots;
   return (
-    <div className="group/user-message flex flex-col items-end">
+    // Kept on the prose measure so prompts line up with the replies they start,
+    // even when tool output and code use the wider column.
+    <div className="group/user-message flex max-w-(--chat-prose-max-width) flex-col items-end">
       {row.userInput ? (
         // The answer turn keeps its user row, and with it revert, fork and turn navigation.
         <div className="w-full" data-slot="user-message-answer">
@@ -4785,33 +3294,39 @@ function UserMessageRowContent(props: {
         </div>
       ) : (
         <div
-          className={cn(
-            "max-w-full sm:max-w-[85%]",
-            !mediaOnly && "rounded-xl rounded-br-md border border-border bg-secondary px-4 py-2.5",
-          )}
+          className={cn("flex max-w-full flex-col items-end gap-2 sm:max-w-[85%]")}
           data-slot="user-message-bubble"
           data-media-only={mediaOnly ? "" : undefined}
         >
-          {userFiles.map((file) => (
-            <AttachmentFileChip key={file.id} file={file} />
+          {userVideos.map((file) => (
+            <video
+              key={file.id}
+              aria-label={file.name}
+              controls
+              preload="metadata"
+              src={file.sourceUrl ?? file.previewUrl}
+              className="max-h-80 max-w-full rounded-2xl"
+            />
           ))}
           {userImages.length > 0 && (
             <div
               className={cn(
                 "grid",
-                loneImage
-                  ? "max-w-full"
-                  : collage
-                    ? cn(
-                        USER_MEDIA_EDGE_CLASS_NAME,
-                        "w-80 max-w-full gap-px overflow-hidden rounded-2xl bg-black/9 dark:bg-white/12",
-                        userImages.length === 2
-                          ? "auto-rows-[12rem] grid-cols-2"
-                          : userImages.length === 3
-                            ? "auto-rows-[calc(6rem-0.5px)] grid-cols-[3fr_2fr]"
-                            : "auto-rows-[6rem] grid-cols-2",
-                      )
-                    : "mb-2 max-w-[420px] grid-cols-2 gap-2",
+                hasSnapshots
+                  ? "max-w-full grid-cols-1 gap-2"
+                  : loneImage
+                    ? "max-w-full"
+                    : collage
+                      ? cn(
+                          USER_MEDIA_EDGE_CLASS_NAME,
+                          "w-80 max-w-full gap-px overflow-hidden rounded-2xl bg-black/9 dark:bg-white/12",
+                          userImages.length === 2
+                            ? "auto-rows-[12rem] grid-cols-2"
+                            : userImages.length === 3
+                              ? "auto-rows-[calc(6rem-0.5px)] grid-cols-[3fr_2fr]"
+                              : "auto-rows-[6rem] grid-cols-2",
+                        )
+                      : "mb-2 max-w-[420px] grid-cols-2 gap-2",
               )}
             >
               {userImages.map(
@@ -4821,21 +3336,26 @@ function UserMessageRowContent(props: {
                     <div
                       key={image.id}
                       className={cn(
-                        loneImage
+                        image.source === "snapshot"
                           ? cn(
                               USER_MEDIA_EDGE_CLASS_NAME,
-                              "overflow-hidden rounded-2xl bg-background/70",
+                              "relative max-w-full overflow-hidden rounded-2xl bg-background/70",
                             )
-                          : collage
+                          : loneImage
                             ? cn(
-                                "overflow-hidden bg-background",
-                                userImages.length === 3 && index === 0 && "row-span-2",
-                                userImages.length > 3 &&
-                                  userImages.length % 2 === 1 &&
-                                  index === userImages.length - 1 &&
-                                  "col-span-2",
+                                USER_MEDIA_EDGE_CLASS_NAME,
+                                "overflow-hidden rounded-2xl bg-background/70",
                               )
-                            : "overflow-hidden rounded-lg border border-border/80 bg-background/70",
+                            : collage
+                              ? cn(
+                                  "overflow-hidden bg-background",
+                                  userImages.length === 3 && index === 0 && "row-span-2",
+                                  userImages.length > 3 &&
+                                    userImages.length % 2 === 1 &&
+                                    index === userImages.length - 1 &&
+                                    "col-span-2",
+                                )
+                              : "overflow-hidden rounded-lg border border-border/80 bg-background/70",
                       )}
                     >
                       {previewUrl ? (
@@ -4852,13 +3372,22 @@ function UserMessageRowContent(props: {
                                 src: image.sourceUrl ?? previewUrl,
                                 name: image.name,
                                 mimeType: image.mimeType,
+                                source: image.source,
+                                snapshotContext: findSnapshotContext(
+                                  image,
+                                  row.message.attachments ?? [],
+                                ),
                                 ...(image.sourceBlob ? { sourceBlob: image.sourceBlob } : {}),
                               },
                               { x: event.clientX, y: event.clientY },
                             );
                           }}
                           onClick={() => {
-                            const preview = buildExpandedImagePreview(userImages, image.id);
+                            const preview = buildExpandedImagePreview(
+                              userImages,
+                              image.id,
+                              row.message.attachments,
+                            );
                             if (!preview) return;
                             actions.onImageExpand(preview);
                           }}
@@ -4872,11 +3401,13 @@ function UserMessageRowContent(props: {
                             className={cn(
                               "block object-cover",
                               // A fixed height keeps the row from growing when the image loads.
-                              loneImage
-                                ? "h-48 w-auto min-w-24 max-w-full"
-                                : collage
-                                  ? "size-full"
-                                  : "h-full max-h-[220px] w-full",
+                              image.source === "snapshot"
+                                ? "h-auto max-h-96 w-auto max-w-full object-contain"
+                                : loneImage
+                                  ? "h-48 w-auto min-w-24 max-w-full"
+                                  : collage
+                                    ? "size-full"
+                                    : "h-full max-h-[220px] w-full",
                             )}
                             draggable={false}
                           />
@@ -4892,42 +3423,81 @@ function UserMessageRowContent(props: {
                           {image.name}
                         </div>
                       )}
+                      {image.source === "snapshot" && previewUrl && threadId ? (
+                        <CopySnapshotButton
+                          className="absolute right-2 top-2"
+                          threadId={threadId}
+                          item={{
+                            src: image.sourceUrl ?? previewUrl,
+                            name: image.name,
+                            mimeType: image.mimeType,
+                            source: image.source,
+                            sourceBlob: image.sourceBlob,
+                            snapshotContext: findSnapshotContext(
+                              image,
+                              row.message.attachments ?? [],
+                            ),
+                          }}
+                        />
+                      ) : null}
                     </div>
                   );
                 },
               )}
             </div>
           )}
-          {displayedUserMessage.attachedFilePaths.length > 0 && (
-            <div className="mb-2 flex flex-wrap gap-1.5">
-              {displayedUserMessage.attachedFilePaths.map((filePath) => {
-                const displayPath = relativePathForDisplay(filePath, workspaceRoot);
-                return (
-                  <span
-                    key={filePath}
-                    className={COMPOSER_INLINE_CHIP_CLASS_NAME}
-                    title={displayPath}
-                  >
-                    <VscodeEntryIcon pathValue={filePath} kind="file" theme={resolvedTheme} />
-                    <span className="max-w-[320px] truncate">{displayPath}</span>
-                  </span>
-                );
-              })}
-            </div>
-          )}
-          {(displayedUserMessage.visibleText.trim().length > 0 || terminalContexts.length > 0) && (
-            <>
-              {/* The copy button below uses copyText, which is derived before
+          {(hasBody || userFiles.length > 0) && (
+            <div
+              data-slot="user-message-body"
+              className={cn(
+                "max-w-full",
+                hasBody
+                  ? "rounded-xl rounded-br-md border border-border bg-secondary px-4 py-2.5"
+                  : "flex flex-col items-end gap-2",
+              )}
+            >
+              {userFiles.map((file) => (
+                <AttachmentFileChip
+                  key={file.id}
+                  file={file}
+                  standalone={!hasBody}
+                  sending={row.message.sending === true}
+                />
+              ))}
+              {displayedUserMessage.attachedFilePaths.length > 0 && (
+                <div className="mb-2 flex flex-wrap gap-1.5">
+                  {displayedUserMessage.attachedFilePaths.map((filePath) => {
+                    const displayPath = relativePathForDisplay(filePath, workspaceRoot);
+                    return (
+                      <span
+                        key={filePath}
+                        {...nativeFileDrag(filePath)}
+                        className={COMPOSER_INLINE_CHIP_CLASS_NAME}
+                        title={displayPath}
+                      >
+                        <VscodeEntryIcon pathValue={filePath} kind="file" theme={resolvedTheme} />
+                        <span className="max-w-[320px] truncate">{displayPath}</span>
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+              {(displayedUserMessage.visibleText.trim().length > 0 ||
+                terminalContexts.length > 0) && (
+                <>
+                  {/* The copy button below uses copyText, which is derived before
                     visual collapse, so collapsed messages still copy in full. */}
-              <TimelineUserMessageBody
-                key={row.message.id}
-                text={displayedUserMessage.visibleText}
-                skillCall={row.message.skillCall}
-                terminalContexts={terminalContexts}
-                markup={userMessageMarkup}
-                forceExpandedForFind={forceExpandedForFind}
-              />
-            </>
+                  <TimelineUserMessageBody
+                    key={row.message.id}
+                    text={displayedUserMessage.visibleText}
+                    skillCall={row.message.skillCall}
+                    terminalContexts={terminalContexts}
+                    markup={userMessageMarkup}
+                    forceExpandedForFind={forceExpandedForFind}
+                  />
+                </>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -5021,6 +3591,34 @@ function AssistantMessageRowContent(props: {
   const reasoningTokens = row.message.reasoningTokens ?? 0;
   const isStreamingReasoning =
     Boolean(row.message.streaming) && row.message.text.length === 0 && Boolean(reasoningText);
+  // Reasoning without a reply, such as an ACP agent's thought between tool calls.
+  const thoughtOnly = isThoughtOnlyAssistantMessage(row.message);
+  const meta = (
+    <p
+      data-slot="assistant-message-meta"
+      className="whitespace-nowrap text-2xs text-muted-foreground tabular-nums"
+    >
+      <LiveMessageMeta
+        durationStart={
+          row.showCompletionDivider
+            ? (row.completionStartedAt ?? row.durationStart)
+            : row.durationStart
+        }
+        completedAt={
+          row.showCompletionDivider
+            ? (row.completionCompletedAt ?? row.message.completedAt)
+            : row.message.completedAt
+        }
+        streaming={row.message.streaming}
+      />
+      <MessageTokenUsage
+        turnId={row.message.turnId}
+        reasoningTokens={row.message.reasoningTokens}
+        reasoningEstimated={row.message.reasoningTokensEstimated}
+        streaming={row.message.streaming}
+      />
+    </p>
+  );
   return (
     <>
       {row.showCompletionDivider && (
@@ -5048,90 +3646,102 @@ function AssistantMessageRowContent(props: {
           ) : null}
         </div>
       )}
-      <div className="group/assistant-message min-w-0 px-1 py-0.5">
+      {/* One wrapper for both shapes: a message that settles into a Thought row keeps its
+          ReasoningSection mounted, so the reader's expand or collapse choice survives. */}
+      <div
+        data-slot={thoughtOnly ? "assistant-thought-row" : undefined}
+        // A Thought row offers no quote, so its reasoning is not quotable by selection either.
+        data-assistant-quote-exclude={thoughtOnly ? "" : undefined}
+        className={cn("min-w-0 px-1", !thoughtOnly && "group/assistant-message py-0.5")}
+      >
         {reasoningText || reasoningTokens > 0 ? (
           <ReasoningSection
             reasoningText={reasoningText}
             textRevision={reasoning.revision}
             reasoningTokens={reasoningTokens}
             reasoningTokensEstimated={row.message.reasoningTokensEstimated}
-            hideTokens
+            // A meta line already reports usage, except on a Thought row without one.
+            hideTokens={!thoughtOnly || row.showCompletionDivider}
             defaultExpanded={showReasoningExpanded}
             isStreaming={isStreamingReasoning}
             cwd={markdownCwd}
+            standalone={thoughtOnly}
           />
         ) : null}
-        <div
-          className={
-            /^★ Insight(?:\s|─)/mu.test(messageText)
-              ? "[&_.chat-markdown_p]:whitespace-pre-line"
-              : undefined
-          }
-        >
-          <ChatMarkdown
-            text={messageText}
-            textRevision={messageTextRevision(row.message)}
-            cwd={markdownCwd}
-            isStreaming={Boolean(row.message.streaming)}
-            // Blocks of the turn the user is reading stay open; they fold once
-            // the user starts a new turn.
-            foldCodeBlocks={!row.message.streaming && !externals.inLatestTurn}
-            showStreamingCaret
-          />
-        </div>
-        <AssistantChangedFiles externals={externals} />
-        <div
-          data-assistant-quote-exclude
-          className="mt-1.5 flex min-h-7 items-center justify-between gap-2"
-        >
-          <div className="flex min-w-0 items-center gap-2 overflow-x-auto">
-            <p
-              data-slot="assistant-message-meta"
-              className="whitespace-nowrap text-2xs text-muted-foreground tabular-nums"
+        {thoughtOnly ? (
+          <>
+            <AssistantChangedFiles externals={externals} />
+            {row.showCompletionDivider ? (
+              <div className="mt-1 flex min-w-0 items-center gap-2 overflow-x-auto">
+                {row.finishedWithoutReply ? (
+                  <>
+                    <p className="flex shrink-0 items-center gap-1.5 text-2xs text-muted-foreground italic">
+                      <InfoIcon className="size-3.5 shrink-0 text-faint-foreground" aria-hidden />
+                      {FINISHED_WITHOUT_REPLY_LABEL}
+                    </p>
+                    <span className="text-2xs text-faint-foreground" aria-hidden>
+                      ·
+                    </span>
+                  </>
+                ) : null}
+                {meta}
+                {externals.cacheMiss ? <PromptCacheMissPill turn={externals.cacheMiss} /> : null}
+              </div>
+            ) : null}
+          </>
+        ) : (
+          <>
+            <div
+              data-thread-find-text={rawText ? "" : undefined}
+              className={
+                /^★ Insight(?:\s|─)/mu.test(messageText)
+                  ? "[&_.chat-markdown_p]:whitespace-pre-line"
+                  : undefined
+              }
             >
-              <LiveMessageMeta
-                durationStart={
-                  row.showCompletionDivider
-                    ? (row.completionStartedAt ?? row.durationStart)
-                    : row.durationStart
-                }
-                completedAt={
-                  row.showCompletionDivider
-                    ? (row.completionCompletedAt ?? row.message.completedAt)
-                    : row.message.completedAt
-                }
-                streaming={row.message.streaming}
+              <ChatMarkdown
+                text={messageText}
+                textRevision={messageTextRevision(row.message)}
+                cwd={markdownCwd}
+                isStreaming={Boolean(row.message.streaming)}
+                // Blocks of the turn the user is reading stay open; they fold once
+                // the user starts a new turn.
+                foldCodeBlocks={!row.message.streaming && !externals.inLatestTurn}
+                showStreamingCaret
               />
-              <MessageTokenUsage
-                turnId={row.message.turnId}
-                reasoningTokens={row.message.reasoningTokens}
-                reasoningEstimated={row.message.reasoningTokensEstimated}
-                streaming={row.message.streaming}
-              />
-            </p>
-            {externals.cacheMiss ? <PromptCacheMissPill turn={externals.cacheMiss} /> : null}
-          </div>
-          {/* Always laid out, only faded: hovering never shifts the row. */}
-          <div className="flex items-center gap-0.5 opacity-0 transition-opacity duration-(--duration-fast) focus-within:opacity-100 group-hover/assistant-message:opacity-100 has-[[data-popup-open]]:opacity-100 pointer-coarse:opacity-100">
-            {settledText ? <MessageCopyButton text={rawText} /> : null}
-            {settledText && canQuoteAssistantMessages ? (
-              <button
-                type="button"
-                title="Reply to response"
-                aria-label="Reply to response"
-                className="rounded px-1.5 py-1 text-xs text-muted-foreground hover:text-foreground"
-                onClick={() => actions.quoteAssistantMessage(messageId, rawText, true)}
-              >
-                Reply
-              </button>
-            ) : null}
-            {settledText && canQuoteAssistantMessages ? (
-              <AssistantMessageActions
-                onQuote={() => actions.quoteAssistantMessage(messageId, rawText)}
-              />
-            ) : null}
-          </div>
-        </div>
+            </div>
+            <AssistantChangedFiles externals={externals} />
+            <div
+              data-assistant-quote-exclude
+              className="mt-1.5 flex min-h-7 items-center justify-between gap-2"
+            >
+              <div className="flex min-w-0 items-center gap-2 overflow-x-auto">
+                {meta}
+                {externals.cacheMiss ? <PromptCacheMissPill turn={externals.cacheMiss} /> : null}
+              </div>
+              {/* Always laid out, only faded: hovering never shifts the row. */}
+              <div className="flex items-center gap-0.5 opacity-0 transition-opacity duration-(--duration-fast) focus-within:opacity-100 group-hover/assistant-message:opacity-100 has-[[data-popup-open]]:opacity-100 pointer-coarse:opacity-100">
+                {settledText ? <MessageCopyButton text={rawText} /> : null}
+                {settledText && canQuoteAssistantMessages ? (
+                  <button
+                    type="button"
+                    title="Reply to response"
+                    aria-label="Reply to response"
+                    className="rounded px-1.5 py-1 text-xs text-muted-foreground hover:text-foreground"
+                    onClick={() => actions.quoteAssistantMessage(messageId, rawText, true)}
+                  >
+                    Reply
+                  </button>
+                ) : null}
+                {settledText && canQuoteAssistantMessages ? (
+                  <AssistantMessageActions
+                    onQuote={() => actions.quoteAssistantMessage(messageId, rawText)}
+                  />
+                ) : null}
+              </div>
+            </div>
+          </>
+        )}
       </div>
     </>
   );
@@ -5155,6 +3765,14 @@ function AssistantChangedFiles(props: { externals: TimelineRowExternalsOf<"assis
   });
   const presentation = externals.presentationOverride ?? defaultPresentation;
   const isExpanded = presentation === "expanded";
+  const repositories = new Map<string | undefined, Array<(typeof checkpointFiles)[number]>>();
+  if (isExpanded) {
+    for (const file of checkpointFiles) {
+      const group = repositories.get(file.repositoryPath);
+      if (group) group.push(file);
+      else repositories.set(file.repositoryPath, [file]);
+    }
+  }
   const togglePresentation = () => {
     actions.setChangedFilesPresentationOverrides((current) => ({
       ...current,
@@ -5217,14 +3835,22 @@ function AssistantChangedFiles(props: { externals: TimelineRowExternalsOf<"assis
         </div>
       </div>
       {presentation === "expanded" ? (
-        <ChangedFilesTree
-          key={`changed-files-tree:${turnSummary.turnId}`}
-          turnId={turnSummary.turnId}
-          files={checkpointFiles}
-          allDirectoriesExpanded={allDirectoriesExpanded}
-          resolvedTheme={resolvedTheme}
-          onOpenTurnDiff={actions.onOpenTurnDiff}
-        />
+        Array.from(repositories).map(([repository, files]) => (
+          <div key={repository ?? ""}>
+            {repository !== undefined && (
+              <div className="px-2 pt-2 text-xs font-medium">
+                {repository === "." ? "Project root" : repository}
+              </div>
+            )}
+            <ChangedFilesTree
+              turnId={turnSummary.turnId}
+              files={files}
+              allDirectoriesExpanded={allDirectoriesExpanded}
+              resolvedTheme={resolvedTheme}
+              onOpenTurnDiff={actions.onOpenTurnDiff}
+            />
+          </div>
+        ))
       ) : presentation === "compact" ? (
         <div className="flex flex-wrap gap-1 pt-0.5">
           {checkpointFiles.slice(0, CHANGED_FILES_COMPACT_PREVIEW_COUNT).map((file) => (
@@ -5253,7 +3879,7 @@ function ProposedPlanRowContent(props: { row: ProposedPlanTimelineRow }) {
   const { markdownCwd, workspaceRoot } = useTimelineRowContext();
   const find = useContext(ThreadFindContext);
   return (
-    <div className="min-w-0 px-1 py-0.5">
+    <div className="min-w-0 px-1 py-0.5" data-thread-find-text>
       <ProposedPlanCard
         forceExpanded={find?.entryId === row.id}
         planMarkdown={row.proposedPlan.planMarkdown}
@@ -5427,7 +4053,6 @@ export function buildTimelineRows(input: {
     input.isWorking,
     input.activeTurnStartedAt,
     input.activeTurnId,
-    input.liveActivity,
     input.expandMcpToolCalls,
   ];
   if (
@@ -5443,6 +4068,7 @@ export function buildTimelineRows(input: {
       const previous = cache.rows.get(entry.id)?.row;
       return (
         previous?.kind === "message" &&
+        previous.userInput === entry.userInput &&
         previous.message.streaming === entry.message.streaming &&
         previous.message.completedAt === entry.message.completedAt &&
         previous.message.turnId === entry.message.turnId &&
@@ -5450,24 +4076,46 @@ export function buildTimelineRows(input: {
       );
     })
   ) {
-    const messages = new Map(
-      timelineEntries.flatMap((entry) =>
-        entry.kind === "message" ? [[entry.id, entry.message] as const] : [],
-      ),
-    );
+    const entries = new Map(timelineEntries.map((entry) => [entry.id, entry]));
     let changed = false;
     const result = cache.result.map((row) => {
-      if (row.kind !== "message") return row;
-      const message = messages.get(row.id);
-      if (!message || message === row.message) return row;
+      const entry = entries.get(row.id);
+      let next: TimelineRow;
+      let content: TimelineMessage | TimelineProposedPlan;
+      if (row.kind === "message" && entry?.kind === "message" && row.message !== entry.message) {
+        content = entry.message;
+        next = { ...row, message: content };
+      } else if (
+        row.kind === "proposed-plan" &&
+        entry?.kind === "proposed-plan" &&
+        row.proposedPlan !== entry.proposedPlan
+      ) {
+        content = entry.proposedPlan;
+        next = { ...row, proposedPlan: content };
+      } else {
+        return row;
+      }
       changed = true;
-      const next = { ...row, message };
-      const entry = cache.rows.get(row.id)!;
-      const inputs = [...entry.inputs];
-      inputs[1] = message;
+      const inputs = [...cache.rows.get(row.id)!.inputs];
+      inputs[1] = content;
       cache.rows.set(row.id, { inputs, row: next });
       return next;
     });
+    const working = result.at(-1);
+    if (working?.kind === "working") {
+      const activity = workingActivityLabel(result.slice(0, -1), input.liveActivity);
+      const thought =
+        input.liveActivity?.kind === "tool" ? (input.liveActivity.thought ?? null) : null;
+      if (activity !== working.activity || thought !== working.thought) {
+        changed = true;
+        const next = { ...working, activity, thought };
+        result[result.length - 1] = next;
+        cache.rows.set(working.id, {
+          inputs: ["working", input.activeTurnStartedAt, activity, thought],
+          row: next,
+        });
+      }
+    }
     if (changed) {
       cache.contentUpdates++;
       cache.result = result;
@@ -5498,11 +4146,27 @@ export function buildTimelineRows(input: {
   const lastAssistantByTurn = new Map<TurnId, string>();
   const startByTurn = new Map<TurnId, string>();
   const promptStartByMessageId = new Map<string, string>();
+  // Thought-only messages with no reply text before them in their turn (or, without a
+  // turn id, since the last prompt). Only these can say the turn finished without a reply.
+  const unrepliedThoughtIds = new Set<string>();
+  const repliedTurns = new Set<TurnId>();
+  let repliedSincePrompt = false;
   let lastUserAt: string | undefined;
   for (const entry of timelineEntries) {
     if (entry.kind !== "message") continue;
     const message = entry.message;
-    if (message.role === "user") lastUserAt = message.createdAt;
+    if (message.role === "user") {
+      lastUserAt = message.createdAt;
+      repliedSincePrompt = false;
+    } else if (message.role === "assistant") {
+      if (isThoughtOnlyAssistantMessage(message)) {
+        if (!(message.turnId ? repliedTurns.has(message.turnId) : repliedSincePrompt))
+          unrepliedThoughtIds.add(entry.id);
+      } else if (/\S/.test(message.text)) {
+        repliedSincePrompt = true;
+        if (message.turnId) repliedTurns.add(message.turnId);
+      }
+    }
     if (lastUserAt) promptStartByMessageId.set(message.id, lastUserAt);
     if (!message.turnId) continue;
     if (!startByTurn.has(message.turnId) && lastUserAt) {
@@ -5598,6 +4262,8 @@ export function buildTimelineRows(input: {
             workSummary: automationSurface
               ? summarizeAutomationRun(automationSurface, groupedEntries, automationActive)
               : summarizeWorkGroup(groupedEntries),
+            workIssues: summarizeWorkGroupIssues(groupedEntries),
+            workDurationMs: workGroupDurationMs(groupedEntries),
           }),
         ),
       );
@@ -5685,6 +4351,7 @@ export function buildTimelineRows(input: {
         : promptStartByMessageId.has(message.id)
           ? durationStartByMessageId.get(message.id)
           : undefined;
+    const finishedWithoutReply = showCompletionDivider && unrepliedThoughtIds.has(timelineEntry.id);
     nextRows.push(
       reuse(
         timelineEntry.id,
@@ -5697,6 +4364,7 @@ export function buildTimelineRows(input: {
           completionSummary,
           completionStartedAt,
           completionCompletedAt,
+          finishedWithoutReply,
         ],
         () => ({
           kind: "message",
@@ -5709,6 +4377,7 @@ export function buildTimelineRows(input: {
           completionSummary,
           ...(elapsed != null && completionStartedAt ? { completionStartedAt } : {}),
           ...(elapsed != null && completionCompletedAt ? { completionCompletedAt } : {}),
+          finishedWithoutReply,
         }),
       ),
     );
@@ -5758,6 +4427,8 @@ export interface TimelineRowExternalsInputs {
   threadId: ThreadId | null;
   expandedWorkGroups: Readonly<Record<string, number>>;
   workGroupCollapseOverrides: Readonly<Record<string, boolean>>;
+  olderActivityBoundaryId?: string | undefined;
+  loadingEarlierWork?: boolean | undefined;
   turnDiffSummaryByTurnId: Map<TurnId, TurnDiffSummary>;
   chatDiffContext: ChatDiffContext;
   revertTurnCountByUserMessageId: ReadonlyMap<MessageId, number>;
@@ -5769,7 +4440,13 @@ export interface TimelineRowExternalsInputs {
   newestTurnDiffId: TurnId | null;
   expandedCommandExecutions: Readonly<Record<string, boolean>>;
   ribbonActive: boolean;
+  /** Defaults to "all" (no filtering). */
+  workLogFilter?: WorkLogFilter | undefined;
+  /** Work rows whose full detail is open, by entry id. */
+  expandedWorkEntryDetails?: Readonly<Record<string, true>> | undefined;
 }
+
+const NO_EXPANDED_DETAILS: ReadonlySet<string> = new Set();
 
 export interface TimelineRowExternalsEntry {
   /** Covers exactly the external inputs the row reads. */
@@ -5782,11 +4459,27 @@ function describeTimelineRowExternals(
   inputs: TimelineRowExternalsInputs,
   /** The row comes after the thread's last user message. */
   inLatestTurn: boolean,
+  olderWorkRowId?: string,
 ): { version: string; build: () => TimelineRowExternals } {
   switch (row.kind) {
     case "work": {
-      const expandedCount = inputs.expandedWorkGroups[row.id] ?? WORK_LOG_PAGE_SIZE;
-      const collapseOverride = inputs.workGroupCollapseOverrides[row.id];
+      const revealAnchor = row.groupedEntries.find((entry) =>
+        Object.hasOwn(inputs.expandedWorkGroups, entry.id),
+      );
+      const expandedCount =
+        inputs.expandedWorkGroups[row.id] ??
+        (revealAnchor ? inputs.expandedWorkGroups[revealAnchor.id] : undefined) ??
+        WORK_LOG_PAGE_SIZE;
+      // Loading an older page can prepend rows to the same group and change its first id.
+      const anchoredOverride = row.groupedEntries.find((entry) =>
+        Object.hasOwn(inputs.workGroupCollapseOverrides, entry.id),
+      );
+      const collapseOverride =
+        inputs.workGroupCollapseOverrides[row.id] ??
+        (anchoredOverride ? inputs.workGroupCollapseOverrides[anchoredOverride.id] : undefined);
+      const containsOlderActivityBoundary = row.id === olderWorkRowId;
+      const loadingEarlierWork =
+        containsOlderActivityBoundary && (inputs.loadingEarlierWork ?? false);
       const { chatDiffContext } = inputs;
       const entryVersions = row.groupedEntries.map((entry) => {
         const turnSummary = entry.turnId
@@ -5798,30 +4491,50 @@ function describeTimelineRowExternals(
         const fileChangeSummary = entry.fileChangeId
           ? chatDiffContext.fileChangeSummariesById[entry.fileChangeId]
           : undefined;
+        // Whether the row may borrow the turn's files depends on its sibling file changes.
+        const allowTurnFallback = allowsTurnFileFallback(
+          entry,
+          chatDiffContext.fileChangeCountByTurnId,
+        );
         return [
           timelineObjectVersion(turnSummary),
           inferredCheckpointTurnCount,
           timelineObjectVersion(fileChangeSummary),
+          allowTurnFallback ? "fallback" : "own",
           isInlineFileChangeDiffExpanded(entry.id, chatDiffContext.expandedFileChangeDiffs)
             ? "expanded"
             : "collapsed",
         ].join(",");
       });
+      const workLogFilter = inputs.workLogFilter ?? "all";
+      const expandedDetails = inputs.expandedWorkEntryDetails;
+      const expandedDetailList = expandedDetails
+        ? row.groupedEntries.filter((entry) => expandedDetails[entry.id]).map((entry) => entry.id)
+        : [];
       return {
         version: [
           "work",
           expandedCount,
           collapseOverride ?? "",
+          containsOlderActivityBoundary,
+          loadingEarlierWork,
           chatDiffContext.threadId ?? "",
           chatDiffContext.isGitRepo ? "git" : "no-git",
+          workLogFilter,
+          `details=${expandedDetailList.join(",")}`,
           ...entryVersions,
         ].join(":"),
         build: () => ({
           kind: "work",
           expandedCount,
           collapseOverride,
+          containsOlderActivityBoundary,
+          loadingEarlierWork,
           turnDiffSummaryByTurnId: inputs.turnDiffSummaryByTurnId,
           chatDiffContext,
+          workLogFilter,
+          expandedDetailIds:
+            expandedDetailList.length > 0 ? new Set(expandedDetailList) : NO_EXPANDED_DETAILS,
         }),
       };
     }
@@ -5914,9 +4627,8 @@ function sameTimelineRowExternalsInputs(
   );
 }
 
-// Message externals read a row's id and role, never its text, so a row whose
-// message object a streaming delta replaced keeps every entry it had.
-function timelineRowsDifferOnlyInMessageContent(
+// Streaming content, including the working label, leaves row externals valid.
+function timelineRowsDifferOnlyInContent(
   previous: ReadonlyArray<TimelineRow>,
   rows: ReadonlyArray<TimelineRow>,
 ): boolean {
@@ -5925,6 +4637,12 @@ function timelineRowsDifferOnlyInMessageContent(
   for (const [index, row] of rows.entries()) {
     const before = previous[index]!;
     if (before === row) continue;
+    if (
+      before.id === row.id &&
+      before.kind === row.kind &&
+      (row.kind === "proposed-plan" || row.kind === "working")
+    )
+      continue;
     if (
       before.kind !== "message" ||
       row.kind !== "message" ||
@@ -5952,7 +4670,7 @@ export function buildTimelineRowExternals(
   if (
     basis &&
     sameTimelineRowExternalsInputs(basis.inputs, inputs) &&
-    timelineRowsDifferOnlyInMessageContent(basis.rows, rows)
+    timelineRowsDifferOnlyInContent(basis.rows, rows)
   ) {
     return previous;
   }
@@ -5969,8 +4687,22 @@ export function buildTimelineRowExternals(
       break;
     }
   }
+  let olderWorkRowId: string | undefined;
+  if (inputs.olderActivityBoundaryId !== undefined) {
+    const work = rows.filter((row) => row.kind === "work");
+    olderWorkRowId = (
+      work.find((row) =>
+        row.groupedEntries.some((entry) => entry.id === inputs.olderActivityBoundaryId),
+      ) ?? work[0]
+    )?.id;
+  }
   for (const [index, row] of rows.entries()) {
-    const described = describeTimelineRowExternals(row, inputs, index > latestTurnStart);
+    const described = describeTimelineRowExternals(
+      row,
+      inputs,
+      index > latestTurnStart,
+      olderWorkRowId,
+    );
     const { version } = described;
     const cached = previous.get(row.id);
     const entry =

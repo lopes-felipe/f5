@@ -1,7 +1,11 @@
 import type { ProjectId, ThreadId } from "@t3tools/contracts";
-import { threadAttachmentWorkspaceRoots } from "@t3tools/shared/threadWorkspace";
+import {
+  threadAttachmentWorkspaceRoots,
+  threadWorkspaceCwd,
+} from "@t3tools/shared/threadWorkspace";
+import { isScratchProject } from "@t3tools/shared/scratchProject";
 import { useNavigate } from "@tanstack/react-router";
-import { useCallback, useState, type MouseEvent } from "react";
+import { useCallback, useMemo, useRef, useState, type MouseEvent } from "react";
 
 import { applyBulkThreadAction } from "../../bulkThreadActions";
 import {
@@ -10,8 +14,14 @@ import {
   useComposerDraftStore,
 } from "../../composerDraftStore";
 import { isElectron } from "../../env";
-import { useCreateProjectBackedDraftThread } from "../../hooks/useCreateProjectBackedDraftThread";
+import {
+  readPendingWorkspaceDefault,
+  useCreateProjectBackedDraftThread,
+  waitForWorkspaceDefault,
+} from "../../hooks/useCreateProjectBackedDraftThread";
+import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useStartScratchThread } from "../../hooks/useStartScratchThread";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import {
   nativeThreadActionMenuItems,
   pickSnoozeMenuPreset,
@@ -20,15 +30,17 @@ import {
   useThreadActionController,
 } from "../../hooks/useThreadActionController";
 import { partitionDroppedAttachments } from "../../lib/droppedAttachments";
+import { discardComposerDraft } from "../../lib/discardComposerDraft";
 import { isMacPlatform } from "../../lib/utils";
 import { readNativeApi } from "../../nativeApi";
+import { normalizeLocalPath } from "../../localPathBridge";
+import { openThreadBeside } from "../../lib/splitThreads";
 import { useStore } from "../../store";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 import type { Project, ThreadListItem } from "../../types";
 import {
   attachedFileReferenceWarnings,
   createCachedAbsolutePathComparisonNormalizer,
-  identityAbsolutePathNormalizer,
   resolveAttachedFileReferencePaths,
 } from "../ChatView.logic";
 import {
@@ -68,6 +80,9 @@ export function useSidebarThreadActions(input: {
 }) {
   const { projects, threads, routeThreadId, activeThread, activeDraftThread, confirmThreadDelete } =
     input;
+  // Read by the Option-click handler, so switching threads doesn't re-render every row.
+  const routeThreadIdRef = useRef(routeThreadId);
+  routeThreadIdRef.current = routeThreadId;
   const navigate = useNavigate();
   const createProjectBackedDraftThread = useCreateProjectBackedDraftThread();
   const startScratchThread = useStartScratchThread();
@@ -80,8 +95,9 @@ export function useSidebarThreadActions(input: {
   const setSelectionAnchor = useThreadSelectionStore((s) => s.setAnchor);
   const [renamingThreadId, setRenamingThreadId] = useState<ThreadId | null>(null);
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
+  const { copyToClipboard } = useCopyToClipboard();
 
-  const attachDropToThread = (event: React.DragEvent, thread: ThreadListItem) => {
+  const attachDropToThread = useStableCallback((event: React.DragEvent, thread: ThreadListItem) => {
     if (!event.dataTransfer.types.includes("Files")) return;
     event.preventDefault();
     event.stopPropagation();
@@ -97,7 +113,7 @@ export function useSidebarThreadActions(input: {
           projects.find((project) => project.id === thread.projectId),
         ),
         normalizeAbsolutePathForComparison: createCachedAbsolutePathComparisonNormalizer(
-          window.desktopBridge?.resolveRealPath ?? identityAbsolutePathNormalizer,
+          normalizeLocalPath(thread.environmentId),
         ),
       });
       store.addFilePaths(thread.id, result.filePaths);
@@ -114,7 +130,7 @@ export function useSidebarThreadActions(input: {
       else if (result.imported.length)
         toastManager.add({ type: "success", title: `Files added to ${thread.title}` });
     });
-  };
+  });
 
   // A PR menu choice passes no event: the menu already handled its click.
   const openPrLink = useCallback((event: React.MouseEvent<HTMLElement> | null, prUrl: string) => {
@@ -139,13 +155,12 @@ export function useSidebarThreadActions(input: {
     });
   }, []);
 
-  const handleNewThread = useCallback(
+  const handleNewThread = useStableCallback(
     (projectId: ProjectId | null, options?: NewThreadOptions) => {
       if (projectId === null) return startScratchThread(options);
       setProjectExpanded(projectId, true);
       return createProjectBackedDraftThread(projectId, options);
     },
-    [createProjectBackedDraftThread, setProjectExpanded, startScratchThread],
   );
 
   /**
@@ -153,7 +168,7 @@ export function useSidebarThreadActions(input: {
    * branch and worktree when it belongs to the same project. Shift forces the
    * alternate workspace mode; Cmd/Ctrl+Shift opens the thread in a new window.
    */
-  const createThreadInProject = useCallback(
+  const createThreadInProject = useStableCallback(
     (projectId: ProjectId | null, modifiers: NewThreadModifiers) => {
       const intent = resolveSidebarNewThreadIntent(modifiers);
       const activeProjectThread = activeThread?.projectId === projectId ? activeThread : undefined;
@@ -170,6 +185,18 @@ export function useSidebarThreadActions(input: {
           if (!intent.openInNewWindow) return;
           const openThreadInNewWindow = window.desktopBridge?.openThreadInNewWindow;
           if (!openThreadInNewWindow) return;
+          // The other window restores the persisted draft and cannot see this window's read.
+          const pending = readPendingWorkspaceDefault(threadId);
+          const ready = pending ? await waitForWorkspaceDefault(pending) : true;
+          if (!useComposerDraftStore.getState().getDraftThread(threadId)) return;
+          if (!ready) {
+            toastManager.add({
+              type: "warning",
+              title: "Could not open a new window",
+              description: "Review the workspace before opening this draft in another window.",
+            });
+            return;
+          }
           flushComposerDraftPersistence();
           const opened = await openThreadInNewWindow(threadId);
           if (!opened) {
@@ -188,7 +215,6 @@ export function useSidebarThreadActions(input: {
           });
         });
     },
-    [activeDraftThread, activeThread, handleNewThread],
   );
 
   const cancelRename = useCallback(() => {
@@ -201,7 +227,7 @@ export function useSidebarThreadActions(input: {
 
   const {
     archiveThread,
-    deleteThreads,
+    deleteThreads: deleteThreadsFromController,
     executeAction: executeThreadAction,
     loadMenuItemsForThread: threadActionMenuItems,
     renameThread,
@@ -209,6 +235,7 @@ export function useSidebarThreadActions(input: {
     activeThreadId: routeThreadId,
     onRenameRequested: startThreadRename,
   });
+  const deleteThreads = useStableCallback(deleteThreadsFromController);
 
   const commitRename = useCallback(
     async (threadId: ThreadId, newTitle: string) => {
@@ -233,14 +260,45 @@ export function useSidebarThreadActions(input: {
     [executeThreadAction, threadActionMenuItems, threads],
   );
 
-  const togglePinThread = useCallback(
-    (threadId: ThreadId) => {
-      const thread = threads.find((entry) => entry.id === threadId);
-      if (!thread) return;
-      void executeThreadAction(threadId, thread.pinnedAt != null ? "unpin" : "pin");
+  const handleDraftContextMenu = useStableCallback(
+    async (threadId: ThreadId, position: { x: number; y: number }) => {
+      const api = readNativeApi();
+      const drafts = useComposerDraftStore.getState();
+      const draft = drafts.getDraftThread(threadId);
+      if (!api || !draft || draft.promoting) return;
+      const importPending = (drafts.imageImportsByThreadId[threadId]?.pendingCount ?? 0) > 0;
+      const project = projects.find((entry) => entry.id === draft.projectId);
+      const workspacePath = threadWorkspaceCwd(draft, project);
+      const clicked = await api.contextMenu.show(
+        [
+          ...(workspacePath ? [{ id: "copy-path", label: "Copy path" }] : []),
+          ...(draft.branch ? [{ id: "copy-branch", label: "Copy branch" }] : []),
+          ...(project && !isScratchProject(project)
+            ? [{ id: "settings", label: "Project settings…" }]
+            : []),
+          {
+            id: "discard",
+            label: importPending ? "Discard draft (preparing attachments…)" : "Discard draft",
+            destructive: true,
+            disabled: importPending,
+          },
+        ],
+        position,
+      );
+      if (clicked === "copy-path" && workspacePath) copyToClipboard(workspacePath, undefined);
+      if (clicked === "copy-branch" && draft.branch) copyToClipboard(draft.branch, undefined);
+      if (clicked === "settings" && project) {
+        await navigate({ to: "/settings", search: { category: "project", project: project.id } });
+      }
+      if (clicked === "discard") discardComposerDraft(threadId);
     },
-    [executeThreadAction, threads],
   );
+
+  const togglePinThread = useStableCallback((threadId: ThreadId) => {
+    const thread = threads.find((entry) => entry.id === threadId);
+    if (!thread) return;
+    void executeThreadAction(threadId, thread.pinnedAt != null ? "unpin" : "pin");
+  });
 
   const handleMultiSelectContextMenu = useCallback(
     async (position: { x: number; y: number }) => {
@@ -337,28 +395,32 @@ export function useSidebarThreadActions(input: {
   );
 
   /** Right-click / context-menu key on a row. */
-  const openThreadContextMenu = useCallback(
+  const openThreadContextMenu = useStableCallback(
     (
-      event: React.MouseEvent<HTMLElement>,
+      event: React.MouseEvent<HTMLElement> | React.KeyboardEvent<HTMLElement>,
       threadId: ThreadId,
       options?: ThreadContextMenuOptions,
     ) => {
       event.preventDefault();
-      const position = { x: event.clientX, y: event.clientY };
+      const position =
+        "clientX" in event
+          ? { x: event.clientX, y: event.clientY }
+          : event.currentTarget.getBoundingClientRect();
       // The row's hover card stays closed while its menu is open.
       const trackMenu = (menu: Promise<void>) => {
         setContextMenuOpen(true);
         void menu.finally(() => setContextMenuOpen(false));
       };
-      if (options?.allowMultiSelect === false) {
-        trackMenu(handleThreadContextMenu(threadId, position));
-        return;
-      }
       const selectionState = useThreadSelectionStore.getState();
       if (options?.isDraft === true) {
         if (selectionState.hasSelection()) {
           clearSelection();
         }
+        trackMenu(handleDraftContextMenu(threadId, { x: position.x, y: position.y }));
+        return;
+      }
+      if (options?.allowMultiSelect === false) {
+        trackMenu(handleThreadContextMenu(threadId, position));
         return;
       }
       if (selectionState.selectedThreadIds.has(threadId)) {
@@ -370,7 +432,6 @@ export function useSidebarThreadActions(input: {
         trackMenu(handleThreadContextMenu(threadId, position));
       }
     },
-    [clearSelection, handleMultiSelectContextMenu, handleThreadContextMenu],
   );
 
   const handleThreadClick = useCallback(
@@ -384,6 +445,16 @@ export function useSidebarThreadActions(input: {
       const isModClick = isMac ? event.metaKey : event.ctrlKey;
       const isShiftClick = event.shiftKey;
       const isDraft = options?.isDraft === true;
+
+      // Option/Alt-click opens the thread beside the current one (split view);
+      // Cmd/Ctrl-click stays multi-select.
+      // Read through refs so switching threads doesn't re-render every row.
+      if (!isDraft && event.altKey && !isModClick && !isShiftClick) {
+        if (openThreadBeside(routeThreadIdRef.current, threadId)) {
+          event.preventDefault();
+          return;
+        }
+      }
 
       if (!isDraft && isModClick) {
         event.preventDefault();
@@ -433,10 +504,18 @@ export function useSidebarThreadActions(input: {
   /** Enter / Space on a focused row. */
   const handleThreadRowKeyDown = useCallback(
     (
-      event: React.KeyboardEvent,
+      event: React.KeyboardEvent<HTMLElement>,
       threadId: ThreadId,
       options?: { isDraft?: boolean; canRename?: boolean },
     ) => {
+      if (
+        options?.isDraft &&
+        (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))
+      ) {
+        event.stopPropagation();
+        openThreadContextMenu(event, threadId, { isDraft: true });
+        return;
+      }
       if (
         event.key === "F2" &&
         options?.canRename === true &&
@@ -463,7 +542,14 @@ export function useSidebarThreadActions(input: {
         params: { threadId },
       });
     },
-    [clearSelection, navigate, renamingThreadId, setSelectionAnchor, startThreadRename],
+    [
+      clearSelection,
+      navigate,
+      openThreadContextMenu,
+      renamingThreadId,
+      setSelectionAnchor,
+      startThreadRename,
+    ],
   );
 
   const handleThreadRowDoubleClick = useCallback(
@@ -485,28 +571,52 @@ export function useSidebarThreadActions(input: {
     [renamingThreadId, startThreadRename],
   );
 
-  return {
-    renamingThreadId,
-    contextMenuOpen,
-    togglePinThread,
-    attachDropToThread,
-    openPrLink,
-    handleNewThread,
-    createThreadInProject,
-    cancelRename,
-    commitRename,
-    archiveThread,
-    unsettleThread: (threadId: ThreadId) =>
-      executeThreadAction(threadId, "unsettle").catch(() => {
-        toastManager.add({ type: "error", title: "Could not unsettle thread" });
-      }),
-    deleteThreads,
-    openThreadContextMenu,
-    openThread,
-    handleThreadClick,
-    handleThreadRowKeyDown,
-    handleThreadRowDoubleClick,
-  };
+  const unsettleThread = useStableCallback((threadId: ThreadId) =>
+    executeThreadAction(threadId, "unsettle").catch(() => {
+      toastManager.add({ type: "error", title: "Could not unsettle thread" });
+    }),
+  );
+
+  return useMemo(
+    () => ({
+      renamingThreadId,
+      contextMenuOpen,
+      togglePinThread,
+      attachDropToThread,
+      openPrLink,
+      handleNewThread,
+      createThreadInProject,
+      cancelRename,
+      commitRename,
+      archiveThread,
+      unsettleThread,
+      deleteThreads,
+      openThreadContextMenu,
+      openThread,
+      handleThreadClick,
+      handleThreadRowKeyDown,
+      handleThreadRowDoubleClick,
+    }),
+    [
+      renamingThreadId,
+      contextMenuOpen,
+      togglePinThread,
+      attachDropToThread,
+      openPrLink,
+      handleNewThread,
+      createThreadInProject,
+      cancelRename,
+      commitRename,
+      archiveThread,
+      unsettleThread,
+      deleteThreads,
+      openThreadContextMenu,
+      openThread,
+      handleThreadClick,
+      handleThreadRowKeyDown,
+      handleThreadRowDoubleClick,
+    ],
+  );
 }
 
 export type SidebarThreadActions = ReturnType<typeof useSidebarThreadActions>;
