@@ -94,6 +94,7 @@ import { ProjectionThreadSessionRepository } from "../../persistence/Services/Pr
 import { ProjectionThreadRepository } from "../../persistence/Services/ProjectionThreads.ts";
 import { ProjectionTurnRepository } from "../../persistence/Services/ProjectionTurns.ts";
 import { OrchestrationEngineService } from "../../orchestration/Services/OrchestrationEngine.ts";
+import { toPersistenceSqlError } from "../../persistence/Errors.ts";
 import { RuntimeReceiptBus } from "../../orchestration/Services/RuntimeReceiptBus.ts";
 import { ProviderTurnDeliveryRepository } from "../../orchestration/Services/ProviderTurnDeliveryRepository.ts";
 import {
@@ -919,10 +920,12 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
           }
         }
       }
-      const resultCommand = item.command.commandId.startsWith("workflow:results:")
-        ? item.command
-        : null;
-      if (resultCommand && !ownsResultSubmission(yield* engine.getReadModel(), resultCommand)) {
+      const resultCommand = item.submissionId.startsWith("workflow:results:") ? item.command : null;
+      if (
+        resultCommand &&
+        (item.submissionId !== resultCommand.commandId ||
+          !ownsResultSubmission(yield* engine.getReadModel(), resultCommand))
+      ) {
         yield* store.softDelete({ itemId: item.itemId, expectedUpdatedAt: item.updatedAt });
         yield* publishChanged(threadId);
         return;
@@ -1007,7 +1010,23 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
                 expectedTurnId: claimed.item.command.expectedTurnId,
               }
             : { ...command, type: "thread.turn.start" },
-          resultCommand ? (model) => ownsResultSubmission(model, resultCommand) : undefined,
+          resultCommand
+            ? Object.assign(
+                (model: Parameters<typeof ownsResultSubmission>[0]) =>
+                  ownsResultSubmission(model, resultCommand),
+                {
+                  inTransaction: Option.isSome(sqlOption)
+                    ? sqlOption.value`SELECT 1 FROM next_turn_queue
+                WHERE item_id = ${item.itemId} AND submission_id = ${item.submissionId}
+                  AND command_id = ${resultCommand.commandId} AND status = 'dispatching'
+                  AND deleted_at IS NULL AND lease_owner = ${leaseOwner}`.pipe(
+                        Effect.map((rows) => rows.length === 1),
+                        Effect.mapError(toPersistenceSqlError("checkWorkflowResultLease")),
+                      )
+                    : Effect.succeed(false),
+                },
+              )
+            : undefined,
         ),
       );
       yield* finishDispatch(item.itemId);
@@ -1029,6 +1048,29 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
       }
 
       const error = Cause.squash(exit.cause);
+      if (
+        resultCommand &&
+        error &&
+        typeof error === "object" &&
+        "_tag" in error &&
+        error._tag === "OrchestrationCommandInvariantError" &&
+        "detail" in error &&
+        error.detail === "The action is no longer current."
+      ) {
+        yield* store.releaseLease({
+          itemId: item.itemId,
+          leaseOwner,
+          notBefore: new Date().toISOString(),
+          errorCode: "workflow_superseded",
+          errorDetail: "The workflow no longer owns this turn.",
+          clearDispatchStartedAt: true,
+          consumeAttempt: false,
+        });
+        yield* store.softDelete({ itemId: item.itemId });
+        yield* publishChanged(threadId);
+        yield* notify(threadId);
+        return;
+      }
       if (
         error &&
         typeof error === "object" &&

@@ -210,6 +210,10 @@ export const WorkflowStageCompletion = Schema.Struct({
   required: Schema.Array(Schema.String),
   waiting: Schema.Array(Schema.String),
   processed: Schema.Array(Schema.String),
+  verifiedOutcomes: Schema.optional(
+    Schema.Array(Schema.Struct({ id: Schema.String, outcome: Schema.String })),
+  ),
+  waitingSince: Schema.optional(IsoDateTime),
   continuation: Schema.optional(
     Schema.Struct({
       commandId: CommandId,
@@ -222,6 +226,13 @@ export const WorkflowStageCompletion = Schema.Struct({
 export type WorkflowStageCompletion = typeof WorkflowStageCompletion.Type;
 
 export const WorkflowImplementation = Schema.Struct({
+  stageDeclarationMessageIds: Schema.optional(Schema.Array(MessageId)),
+  retryDispatch: Schema.optional(
+    Schema.Struct({
+      createdAt: IsoDateTime,
+      messageId: Schema.optional(MessageId),
+    }),
+  ),
   completion: Schema.optional(WorkflowStageCompletion),
   waitingReason: Schema.optional(Schema.Literals(["work", "results", "implementation"])),
   localWorkspaceRoot: Schema.optional(FilesystemPath),

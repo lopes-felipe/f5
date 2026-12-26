@@ -1,8 +1,12 @@
 import { ProviderInstanceId, ThreadId, TurnId } from "@t3tools/contracts";
-import { Effect, Exit, Option, Scope } from "effect";
+import { Deferred, Effect, Exit, Fiber, Layer, Option, Scope } from "effect";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
+import * as SqliteClient from "../persistence/NodeSqliteClient.ts";
 import { expect, it } from "vitest";
 import {
   makeProviderContinuationRequests,
+  ProviderContinuationRequests,
+  ProviderContinuationRequestsLive,
   type ProviderContinuationRequest,
 } from "./ProviderContinuationRequests.ts";
 const request = (id: string, clearIfCurrent = Effect.void): ProviderContinuationRequest => ({
@@ -63,6 +67,55 @@ it("bounds queued and in-flight requests together and reclaims their native owne
     }),
   );
 });
+
+it("keeps a replacement Pi wake pending while the previous rejection is being recorded", async () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const broker = yield* ProviderContinuationRequests;
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`CREATE TABLE projection_planning_workflows (summary_json TEXT, workflow_json TEXT, deleted_at TEXT)`;
+      yield* sql`CREATE TABLE workflow_background_launches (thread_id TEXT, activation_id TEXT,
+        item_id TEXT, origin TEXT, instance TEXT, phase TEXT, handling TEXT, outcome TEXT,
+        needs_result INTEGER, started INTEGER, consumer TEXT, PRIMARY KEY(thread_id,activation_id))`;
+      const stage = JSON.stringify({
+        implementation: { threadId: "thread", status: "implementing" },
+      });
+      yield* sql`INSERT INTO projection_planning_workflows VALUES (${stage},${stage},NULL)`;
+      const checking = yield* Deferred.make<void>();
+      const finish = yield* Deferred.make<void>();
+      let first = true;
+      const old = {
+        ...request("thread"),
+        status: Effect.gen(function* () {
+          if (first) {
+            first = false;
+            yield* Deferred.succeed(checking, undefined);
+            yield* Deferred.await(finish);
+          }
+          return "closed" as const;
+        }),
+      };
+      expect(yield* broker.offer(old)).toBe(true);
+      yield* broker.take;
+      const settling = yield* broker.settle(old).pipe(Effect.forkChild);
+      yield* Deferred.await(checking);
+      const next = { ...request("thread"), requestId: "replacement" };
+      expect(yield* broker.offer(next)).toBe(true);
+      yield* Deferred.succeed(finish, undefined);
+      yield* Fiber.join(settling);
+      expect(broker.pendingFor(next.threadId)).toBe(next);
+      expect(
+        yield* sql`SELECT item_id,outcome FROM workflow_background_launches ORDER BY rowid`,
+      ).toEqual([
+        { item_id: "thread", outcome: "interrupted" },
+        { item_id: "replacement", outcome: "completed" },
+      ]);
+    }).pipe(
+      Effect.provide(
+        ProviderContinuationRequestsLive.pipe(Layer.provideMerge(SqliteClient.layerMemory())),
+      ),
+    ),
+  ));
 
 it("allows a subsequent wake after adoption without an old settlement removing the new owner", async () =>
   Effect.runPromise(

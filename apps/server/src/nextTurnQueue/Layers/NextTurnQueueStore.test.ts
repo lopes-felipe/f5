@@ -1262,6 +1262,35 @@ layer("NextTurnQueueStore", (it) => {
     }),
   );
 
+  it.effect("keeps workflow result submissions immutable but cancellable", () =>
+    Effect.gen(function* () {
+      const store = yield* NextTurnQueueStore;
+      const threadId = ThreadId.makeUnsafe("workflow-result-thread");
+      yield* seedThread(threadId);
+      const submissionId = CommandId.makeUnsafe("workflow:results:cycle");
+      const created = yield* store.insertSubmission({
+        submissionId,
+        itemId: submissionId,
+        requestHash: "cycle",
+        submissionSource: "automation",
+        command: { ...command(1, threadId), commandId: submissionId },
+        atHead: false,
+      });
+      if (created.kind !== "created") return assert.fail("expected a workflow item");
+      const input = { itemId: submissionId, expectedUpdatedAt: created.item.updatedAt };
+      assert.equal(
+        (yield* store.updateCommand({ ...input, update: (value) => value }).pipe(Effect.flip))._tag,
+        "NextTurnQueueConflictError",
+      );
+      assert.equal(
+        (yield* store.retry(input).pipe(Effect.flip))._tag,
+        "NextTurnQueueConflictError",
+      );
+      yield* store.softDelete(input);
+      assert.isNull(yield* store.getItem(submissionId));
+    }),
+  );
+
   it.effect("rotates attempt identities and keeps the submission identity", () =>
     Effect.gen(function* () {
       const store = yield* NextTurnQueueStore;

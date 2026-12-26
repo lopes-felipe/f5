@@ -9,6 +9,7 @@ export function summarizePlanningWorkflow<
       | {
           reviewArtifact?: unknown;
           completion?: unknown;
+          retryDispatch?: unknown;
           localWorkspaceRoot?: unknown;
           implementationDispatchCommandId?: unknown;
           revisionAttempt?: unknown;
@@ -27,6 +28,7 @@ export function summarizePlanningWorkflow<
         NonNullable<T["implementation"]>,
         | "reviewArtifact"
         | "completion"
+        | "retryDispatch"
         | "localWorkspaceRoot"
         | "implementationDispatchCommandId"
         | "revisionAttempt"
@@ -54,6 +56,7 @@ export function summarizePlanningWorkflow<
   const {
     reviewArtifact: _artifact,
     completion: _completion,
+    retryDispatch: _retryDispatch,
     localWorkspaceRoot: _workspaceRoot,
     implementationDispatchCommandId: _implementationDispatch,
     revisionAttempt: _attempt,

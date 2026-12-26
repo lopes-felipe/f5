@@ -36,6 +36,9 @@ export function evaluateImplementationCompletion(input: {
   incomplete: boolean;
   launches: readonly WorkflowLaunch[];
   delivered: readonly string[];
+  /** Results already terminal when a resume or intervention started. These
+   * require an explicit acknowledgment, unlike a delivered notification. */
+  available?: readonly string[];
 }): Decision {
   const { stage, root, turn, output, previous } = input;
   if (input.incomplete)
@@ -61,6 +64,7 @@ export function evaluateImplementationCompletion(input: {
   const required = new Set(prior?.required);
   const waiting = new Set(prior?.waiting);
   const processed = new Set(prior?.processed);
+  const verified = new Map(prior?.verifiedOutcomes?.map(({ id, outcome }) => [id, outcome]));
   const origins = new Set(turns);
   const owned = input.launches.filter(
     (task) => task.origin && origins.has(task.origin) && task.phase !== "parent",
@@ -74,7 +78,10 @@ export function evaluateImplementationCompletion(input: {
   const tasks = owned.filter((t) => !aliases.has(JSON.stringify([t.origin, t.generation, t.item])));
   const identities = new Set(owned.map((t) => t.id));
   const pending = new Map(prior?.pending.map((p) => [p.id, p.outcome]));
-  if (prior?.pending.some((p) => !identities.has(p.id)))
+  if (
+    prior?.pending.some((p) => !identities.has(p.id)) ||
+    [...processed].some((id) => !identities.has(id))
+  )
     return error(
       "A required task record is missing. Verify the work in the implementation thread and retry.",
     );
@@ -113,6 +120,7 @@ export function evaluateImplementationCompletion(input: {
           task.outcome !== "active" &&
           !passive.has(task.id) &&
           (input.delivered.includes(task.id) ||
+            input.available?.includes(task.id) ||
             task.consumer === turn.turnId ||
             (!task.needsResult && task.origin === turn.turnId))
         )
@@ -128,9 +136,15 @@ export function evaluateImplementationCompletion(input: {
   for (const task of tasks) {
     if (passive.has(task.id) || (!required.has(task.id) && passiveTypes.has(task.phase ?? "")))
       continue;
-    if (processed.has(task.id)) continue;
+    if (processed.has(task.id)) {
+      if ((verified.get(task.id) ?? "completed") !== task.outcome && !resolved.has(task.id))
+        return error(
+          `Task ${task.item} has conflicting terminal results. Verify the work and retry.`,
+        );
+      if (!resolved.has(task.id)) continue;
+    }
     const retained = pending.get(task.id);
-    if (retained && retained !== "active" && retained !== task.outcome)
+    if (retained && retained !== "active" && retained !== task.outcome && !resolved.has(task.id))
       return error(
         `Task ${task.item} has conflicting terminal results. Check the implementation thread and retry.`,
       );
@@ -141,12 +155,18 @@ export function evaluateImplementationCompletion(input: {
     const delivered = task.consumer === turn.turnId || input.delivered.includes(task.id);
     if (resolved.has(task.id) || (task.outcome === "completed" && task.started && delivered)) {
       processed.add(task.id);
+      if (task.outcome !== "completed") verified.set(task.id, task.outcome);
       continue;
     }
     if (task.outcome === "completed" && task.started && !task.needsResult && !retained) continue;
-    if (delivered || !task.started || ["expired", "interrupted", "unknown"].includes(task.outcome))
+    if (
+      delivered ||
+      !task.started ||
+      (!task.needsResult && task.origin === turn.turnId) ||
+      ["expired", "interrupted", "unknown"].includes(task.outcome)
+    )
       return error(
-        `Task ${task.item} has no verified result (${task.outcome}). Inspect the output, repair the work and retry.`,
+        `Task ${task.item} has no verified result (${task.outcome}). Inspect and repair it in the implementation thread, acknowledge its ID with resolved, or retry.`,
       );
     outstanding.push(task);
   }
@@ -162,6 +182,10 @@ export function evaluateImplementationCompletion(input: {
     passive: [...passive],
     waiting: [...waiting],
     processed: [...processed],
+    ...(verified.size
+      ? { verifiedOutcomes: [...verified].map(([id, outcome]) => ({ id, outcome })) }
+      : {}),
+    ...(prior?.waitingSince ? { waitingSince: prior.waitingSince } : {}),
     pending: outstanding.map(({ id, outcome }) => ({ id, outcome })),
     ...(prior?.continuation && !input.delivered.length ? { continuation: prior.continuation } : {}),
   };

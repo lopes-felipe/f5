@@ -2905,7 +2905,20 @@ const make = Effect.gen(function* () {
                 cause: Cause.pretty(cause),
               }),
             ),
-            Effect.andThen(event.type === "task.progress" ? Effect.void : Effect.failCause(cause)),
+            Effect.andThen(
+              isProviderTerminalRuntimeEvent(event)
+                ? Effect.failCause(cause)
+                : event.type === "task.progress"
+                  ? Effect.void
+                  : (providerService.requireHistoryReconciliation?.(event) ?? Effect.void).pipe(
+                      Effect.catchCause((markCause) =>
+                        Effect.logError("could not persist incomplete background history marker", {
+                          eventId: event.eventId,
+                          cause: Cause.pretty(markCause),
+                        }),
+                      ),
+                    ),
+            ),
           ),
         ),
       );

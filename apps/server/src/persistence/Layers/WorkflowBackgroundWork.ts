@@ -45,6 +45,9 @@ export function workflowBackgroundWork(sql: SqlClient.SqlClient) {
         OR EXISTS (SELECT 1 FROM workflow_background_launches parent
           WHERE parent.thread_id = l.thread_id AND parent.consumer = l.origin
             AND parent.origin IN (SELECT value FROM json_each(stage,'$.completion.turns')))
+        OR EXISTS (SELECT 1 FROM workflow_background_turns child
+          WHERE child.thread_id = l.thread_id AND child.turn_id = l.origin
+            AND child.source_turn_id IN (SELECT value FROM json_each(stage,'$.completion.turns')))
         OR (json_extract(stage,'$.implementationDispatchCommandId') IS NULL
           AND json_extract(stage,'$.completion') IS NULL))`;
   // Native queued wakes can exist before a provider turn or delivery. Keep the
@@ -69,6 +72,7 @@ export function workflowBackgroundWork(sql: SqlClient.SqlClient) {
     tool_id AS tool, phase, handling, outcome, needs_result AS "needsResult", consumer, started`;
   const read = (threadId: ThreadId, origins: readonly TurnId[]) =>
     Effect.gen(function* () {
+      if (!origins.length) return { launches: [], continuations: [] };
       const launches =
         yield* sql<WorkflowLaunch>`SELECT ${columns} FROM workflow_background_launches
         WHERE thread_id = ${threadId} AND origin IN ${sql.in(origins)} ORDER BY rowid`;
@@ -97,6 +101,19 @@ export function workflowBackgroundWork(sql: SqlClient.SqlClient) {
       )
         return false;
       const generation = event.sessionGeneration ?? null;
+      const instance = event.providerInstanceId ?? null;
+      if ((event.type === "turn.started" || event.type === "turn.completed") && turnId) {
+        const results = event.payload.backgroundResults;
+        // Only the adapter can identify notifications delivered during a native turn.
+        if (results?.length)
+          yield* sql`UPDATE workflow_background_launches SET consumer = ${turnId}, needs_result = 1
+            WHERE rowid IN (SELECT MAX(rowid) FROM workflow_background_launches
+              WHERE thread_id = ${threadId} AND item_id IN ${sql.in(results)}
+                AND (generation IS ${generation} OR generation IS NULL)
+                AND (${instance} IS NULL OR instance IS ${instance}) AND handling = 'native'
+              GROUP BY item_id)
+            AND consumer IS NULL`;
+      }
       if (event.type === "session.exited") {
         const changed =
           yield* sql`UPDATE workflow_background_launches SET outcome = 'interrupted', needs_result = 1
@@ -106,9 +123,13 @@ export function workflowBackgroundWork(sql: SqlClient.SqlClient) {
       }
       if (event.type === "turn.started" && turnId) {
         const source = event.payload.continuationOf ?? null;
-        const instance = event.providerInstanceId ?? null;
-        yield* sql`INSERT INTO workflow_background_turns(thread_id, turn_id, source_turn_id,generation,instance)
-          VALUES (${threadId},${turnId},${source},${generation},${instance})
+        // Snapshot terminal results at admission, before later arrivals. A
+        // declaration can only acknowledge work visible at this boundary.
+        yield* sql`INSERT INTO workflow_background_turns(thread_id, turn_id, source_turn_id,generation,instance,available_results)
+          VALUES (${threadId},${turnId},${source},${generation},${instance},
+            (SELECT json_group_array(activation_id) FROM workflow_background_launches
+              WHERE thread_id = ${threadId} AND outcome <> 'active'
+                AND (needs_result = 1 OR outcome <> 'completed')))
           ON CONFLICT(thread_id, turn_id) DO UPDATE SET source_turn_id = COALESCE(source_turn_id,excluded.source_turn_id),
             generation = COALESCE(generation,excluded.generation), instance = COALESCE(instance,excluded.instance)`;
         const results = event.payload.backgroundResults ?? [];
@@ -117,15 +138,6 @@ export function workflowBackgroundWork(sql: SqlClient.SqlClient) {
             yield* sql`UPDATE workflow_background_launches SET consumer = ${turnId}
             WHERE thread_id = ${threadId} AND origin = ${source} AND handling = 'queued-native'
               AND item_id IN ${sql.in(results)} AND consumer IS NULL`;
-          // A repeated notification can only belong to the latest activation
-          // of the exact native run. It must never consume a previous attempt.
-          yield* sql`UPDATE workflow_background_launches SET consumer = ${turnId}, needs_result = 1
-            WHERE rowid IN (SELECT MAX(rowid) FROM workflow_background_launches
-              WHERE thread_id = ${threadId} AND item_id IN ${sql.in(results)}
-                AND (generation IS ${generation} OR generation IS NULL)
-                AND (${instance} IS NULL OR instance IS ${instance}) AND handling = 'native'
-              GROUP BY item_id)
-            AND consumer IS NULL AND origin IS NOT ${turnId}`;
         }
         return !!source || results.length > 0;
       }
@@ -150,7 +162,12 @@ export function workflowBackgroundWork(sql: SqlClient.SqlClient) {
           AND instance IS ${row.providerInstanceId}
         ORDER BY (origin IS ${row.turnId}) DESC, rowid DESC LIMIT 1`)[0];
       const reuse =
-        launch && prior?.started && row.turnId && prior.origin && prior.origin !== row.turnId;
+        launch &&
+        prior?.started &&
+        ((row.turnId && prior.origin && prior.origin !== row.turnId) ||
+          (event.type === "subagent.activity" &&
+            event.payload.kind === "interacted" &&
+            prior.outcome !== "active"));
       const previous = reuse ? undefined : prior;
       let origin = previous?.started
         ? (previous.origin ?? row.turnId)
@@ -186,7 +203,14 @@ export function workflowBackgroundWork(sql: SqlClient.SqlClient) {
             WHERE thread_id = ${threadId} AND activation_id = ${previous.id}`;
           return true;
         }
-        if (previous.started && row.active && previous.origin === origin) return false;
+        if (
+          previous.started &&
+          row.active &&
+          previous.origin === origin &&
+          previous.phase === phase &&
+          (!native?.toolUseId || previous.tool)
+        )
+          return false;
         const settled = previous.outcome !== "active";
         yield* sql`UPDATE workflow_background_launches SET origin = ${origin},
           started = MAX(started, ${launch ? 1 : 0}), phase = COALESCE(${phase}, phase),

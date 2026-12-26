@@ -2,7 +2,8 @@ import { settleListScroll } from "./settleListScroll";
 import { AttachmentImage } from "../AttachmentImage";
 import { ThreadFindContext } from "./threadFindContext";
 import { watchThreadFindHighlights } from "./threadFindHighlights";
-import { workflowStageBlock } from "@t3tools/shared/proposedPlan";
+import { workflowMessageText } from "@t3tools/shared/proposedPlan";
+import { useStore } from "../../store";
 import {
   HtmlRenderVersionsContext,
   newestHtmlRenderVersions,
@@ -1950,9 +1951,16 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     }),
     [chatDiffContext, fileChangeCountByTurnId, rowActions],
   );
+  const stageDeclarationMessageIds = useStore((state) =>
+    threadId
+      ? state.planningWorkflows.find((w) => w.implementation?.threadId === threadId)?.implementation
+          ?.stageDeclarationMessageIds
+      : undefined,
+  );
   const timelineRowContext = useMemo<TimelineRowContextValue>(
     () => ({
       approvalActions,
+      stageDeclarationMessageIds,
       threadId,
       nativeSessionCapabilities: nativeSessionCapabilities ?? null,
       expandMcpToolCalls: settings.expandMcpToolCalls,
@@ -2007,6 +2015,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       settings.expandMcpToolCalls,
       settings.showFileChangeDiffsInline,
       settings.showReasoningExpanded,
+      stageDeclarationMessageIds,
       threadId,
       timestampFormat,
       usesCustomImageContextMenu,
@@ -3580,13 +3589,14 @@ function AssistantMessageRowContent(props: {
     actions,
     canQuoteAssistantMessages,
     markdownCwd,
+    stageDeclarationMessageIds,
     showReasoningExpanded,
     timestampFormat,
   } = useTimelineRowContext();
-  const rawText = row.message.streaming
-    ? row.message.text
-    : workflowStageBlock(row.message.text).text;
-  const messageText = rawText || (row.message.streaming ? "" : "(empty response)");
+  const rawText = workflowMessageText(row.message, stageDeclarationMessageIds);
+  const declarationOnly = !rawText && row.message.text !== rawText;
+  const messageText =
+    rawText || (row.message.streaming || declarationOnly ? "" : "(empty response)");
   const settledText = !row.message.streaming && rawText.length > 0;
   const messageId = row.message.id;
   const reasoning = messageReasoningContent(row.message);
@@ -3694,25 +3704,27 @@ function AssistantMessageRowContent(props: {
           </>
         ) : (
           <>
-            <div
-              data-thread-find-text={rawText ? "" : undefined}
-              className={
-                /^★ Insight(?:\s|─)/mu.test(messageText)
-                  ? "[&_.chat-markdown_p]:whitespace-pre-line"
-                  : undefined
-              }
-            >
-              <ChatMarkdown
-                text={messageText}
-                textRevision={messageTextRevision(row.message)}
-                cwd={markdownCwd}
-                isStreaming={Boolean(row.message.streaming)}
-                // Blocks of the turn the user is reading stay open; they fold once
-                // the user starts a new turn.
-                foldCodeBlocks={!row.message.streaming && !externals.inLatestTurn}
-                showStreamingCaret
-              />
-            </div>
+            {!declarationOnly && (
+              <div
+                data-thread-find-text={rawText ? "" : undefined}
+                className={
+                  /^★ Insight(?:\s|─)/mu.test(messageText)
+                    ? "[&_.chat-markdown_p]:whitespace-pre-line"
+                    : undefined
+                }
+              >
+                <ChatMarkdown
+                  text={messageText}
+                  textRevision={messageTextRevision(row.message)}
+                  cwd={markdownCwd}
+                  isStreaming={Boolean(row.message.streaming)}
+                  // Blocks of the turn the user is reading stay open; they fold once
+                  // the user starts a new turn.
+                  foldCodeBlocks={!row.message.streaming && !externals.inLatestTurn}
+                  showStreamingCaret
+                />
+              </div>
+            )}
             <AssistantChangedFiles externals={externals} />
             <div
               data-assistant-quote-exclude

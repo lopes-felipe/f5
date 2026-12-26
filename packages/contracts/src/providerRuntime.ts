@@ -402,6 +402,7 @@ const TurnStartedPayload = Schema.Struct({
 export type TurnStartedPayload = typeof TurnStartedPayload.Type;
 
 const TurnCompletedPayload = Schema.Struct({
+  backgroundResults: Schema.optional(Schema.Array(TrimmedNonEmptyStringSchema)),
   usageLimit: Schema.optional(RuntimeUsageLimit),
   state: RuntimeTurnState,
   stopReason: Schema.optional(Schema.NullOr(TrimmedNonEmptyStringSchema)),

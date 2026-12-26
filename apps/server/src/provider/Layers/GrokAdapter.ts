@@ -834,10 +834,19 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
       return pending;
     };
 
-    const emitBackgroundTaskCompletions = (ctx: GrokSessionContext, turnId?: TurnId) =>
+    const emitBackgroundTaskEvents = (
+      ctx: GrokSessionContext,
+      phase: "before-terminal" | "settled",
+      turnId?: TurnId,
+    ) =>
       Effect.suspend(() =>
         Effect.forEach(
-          ctx.backgroundTaskCompletions.drain(ctx.backgroundTasks, turnId),
+          [
+            ...ctx.backgroundTaskCompletions.reserveUnacknowledged(ctx.backgroundTasks),
+            ...(phase === "settled"
+              ? ctx.backgroundTaskCompletions.drain(ctx.backgroundTasks, turnId)
+              : []),
+          ],
           (task) =>
             Effect.gen(function* () {
               yield* offerRuntimeEvent({
@@ -1332,9 +1341,13 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                         live.acpSessionId !== notification.sessionId
                       )
                         return;
-                      live.backgroundTaskCompletions.remember(notification);
+                      live.backgroundTaskCompletions.remember(
+                        notification,
+                        live.activeTurnId,
+                        live.backgroundTasks,
+                      );
                       if (live.promptsInFlight === 0 || live.completedTurnId === live.activeTurnId)
-                        yield* emitBackgroundTaskCompletions(live);
+                        yield* emitBackgroundTaskEvents(live, "settled");
                     }),
                   ),
                 { discard: true },
@@ -2292,7 +2305,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                       });
                     }
                     if (PROVIDER === "grok" && ctx.promptsInFlight === 0)
-                      yield* emitBackgroundTaskCompletions(ctx);
+                      yield* emitBackgroundTaskEvents(ctx, "settled");
                     yield* logNative(ctx.threadId, "session/update", event.rawPayload);
                     // Seen before sanitization, which trims the plan's text.
                     if (!computerCall && PROVIDER === "antigravity" && ctx.activeTurnId)
@@ -3041,13 +3054,14 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               nativeFailure = yield* readOutcome(result, resumeCheck);
             }
           }
+          const observedChildren = prepared.context.antigravityTasks.taskIds;
           const nativeChildren = nativeProfileDirectory
             ? yield* readAntigravityChildrenAtWork({
                 profileDirectory: nativeProfileDirectory,
                 rootSessionId: prepared.context.acpSessionId,
-                toolCallIds: prepared.context.antigravityTasks.taskIds,
+                toolCallIds: observedChildren,
               })
-            : [];
+            : new Map<string, "active" | "completed" | "stopped">();
 
           return yield* withThreadLock(
             input.threadId,
@@ -3081,11 +3095,11 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
 
               if (ctx.promptsInFlight === 1) {
                 yield* ctx.acp.awaitEventBarrier;
-                for (const eventData of nativeChildren.length
-                  ? ctx.antigravityTasks.settleDetached(nativeChildren)
-                  : ctx.antigravityTasks.finish(
-                      !nativeFailure && result.stopReason !== "cancelled",
-                    ))
+                for (const eventData of ctx.antigravityTasks.settleDetached(
+                  nativeChildren,
+                  observedChildren,
+                  !nativeFailure && result.stopReason !== "cancelled",
+                ))
                   yield* offerRuntimeEvent({
                     ...eventData,
                     ...(yield* makeEventStamp(ctx)),
@@ -3093,7 +3107,11 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                     threadId: ctx.threadId,
                     turnId: prepared.turnId,
                   } as ProviderRuntimeEvent);
-                if (nativeChildren.length && !ctx.nativeChildrenPolling && nativeProfileDirectory) {
+                if (
+                  ctx.antigravityTasks.taskIds.length &&
+                  !ctx.nativeChildrenPolling &&
+                  nativeProfileDirectory
+                ) {
                   ctx.nativeChildrenPolling = true;
                   const profileDirectory = nativeProfileDirectory;
                   yield* Effect.gen(function* () {
@@ -3104,7 +3122,6 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                         profileDirectory,
                         rootSessionId: ctx.acpSessionId,
                         toolCallIds: observed,
-                        previouslyActive: true,
                       });
                       for (const eventData of ctx.antigravityTasks.settleDetached(atWork, observed))
                         yield* offerRuntimeEvent({
@@ -3158,7 +3175,8 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                       payload: { path: planArtifact.path },
                     },
                   });
-                ctx.completedTurnId = prepared.turnId;
+                if (PROVIDER === "grok") yield* emitBackgroundTaskEvents(ctx, "before-terminal");
+                else ctx.completedTurnId = prepared.turnId;
                 const usageLimit =
                   nativeFailure?.class === "usage_limit"
                     ? {
@@ -3204,7 +3222,10 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                     stopReason: result.stopReason ?? null,
                   },
                 });
-                if (PROVIDER === "grok") yield* emitBackgroundTaskCompletions(ctx, prepared.turnId);
+                if (PROVIDER === "grok") {
+                  ctx.completedTurnId = prepared.turnId;
+                  yield* emitBackgroundTaskEvents(ctx, "settled", prepared.turnId);
+                }
               }
 
               return {
@@ -3227,7 +3248,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               liveCtx.promptsInFlight = Math.max(0, liveCtx.promptsInFlight - 1);
               // A failed prompt ends its turn too; the success path already closed the cards.
               if (liveCtx.promptsInFlight !== 0) return Effect.void;
-              return emitBackgroundTaskCompletions(liveCtx).pipe(
+              return emitBackgroundTaskEvents(liveCtx, "settled").pipe(
                 Effect.andThen(
                   settleInteractionQuestions(liveCtx.pendingUserInputs, prepared.turnId),
                 ),

@@ -9,13 +9,14 @@ import {
   EventId,
   MessageId,
   PlanningWorkflowId,
+  type OrchestrationEvent,
   OrchestrationProposedPlanId,
   TurnId,
   ProjectId,
   ThreadId,
 } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
-import { Effect, Option, Schema } from "effect";
+import { Effect, Option, Queue, Schema, Stream } from "effect";
 
 import type { TestTurnResponse } from "./TestProviderAdapter.integration.ts";
 import {
@@ -258,6 +259,18 @@ it.live(
             ],
           };
         };
+        // Subscribe before dispatch so even back-to-back commits are observed in order.
+        const events = yield* Queue.unbounded<OrchestrationEvent>();
+        yield* Stream.runForEach(harness.engine.streamDomainEvents, (event) =>
+          Queue.offer(events, event).pipe(Effect.asVoid),
+        ).pipe(Effect.forkChild({ startImmediately: true }));
+        const untilEvent = (matches: (event: OrchestrationEvent) => boolean) =>
+          Effect.gen(function* () {
+            for (;;) {
+              const event = yield* Queue.take(events);
+              if (matches(event)) return;
+            }
+          });
         yield* adapter.queueTurnResponseForNextSession(response("render"));
         yield* startTurn({
           harness,
@@ -265,7 +278,7 @@ it.live(
           messageId: "launch",
           text: "Render and verify.",
         });
-        yield* harness.waitForDomainEvent(
+        yield* untilEvent(
           (e) =>
             e.type === "project.workflow-upserted" &&
             e.payload.workflow.implementation?.waitingReason === "work",
@@ -275,22 +288,24 @@ it.live(
             .getReadModel()
             .pipe(Effect.map((model) => model.planningWorkflows[0]!.implementation!));
         assert.isNull((yield* stage()).implementationTurnId);
+        yield* adapter.queueTurnResponse(THREAD_ID, {
+          ...response("verify"),
+          mutateWorkspace: ({ cwd }) =>
+            Effect.sync(() => fs.writeFileSync(path.join(cwd, "render.txt"), "verified render\n")),
+        });
         yield* adapter.emitBackgroundEvent({
           ...runtimeBase("settled", nowIso()),
           threadId: THREAD_ID,
           type: "task.completed",
           payload: { taskId: "shell", status: "completed" },
         });
-        const command = yield* harness.takeQueuedTurn.pipe(Effect.timeout("5 seconds"));
-        assert.equal(command.commandId, (yield* stage()).completion?.continuation?.commandId);
-        assert.isEmpty((yield* stage()).codeReviews);
-        yield* adapter.queueTurnResponse(THREAD_ID, {
-          ...response("verify"),
-          mutateWorkspace: ({ cwd }) =>
-            Effect.sync(() => fs.writeFileSync(path.join(cwd, "render.txt"), "verified render\n")),
-        });
-        yield* harness.engine.dispatch(command);
-        yield* harness.waitForDomainEvent(
+        yield* untilEvent(
+          (e) =>
+            e.type === "thread.turn-start-requested" &&
+            e.payload.threadId === THREAD_ID &&
+            !!e.commandId?.startsWith("workflow:results:"),
+        );
+        yield* untilEvent(
           (e) =>
             e.type === "project.workflow-upserted" &&
             (!!e.payload.workflow.implementation?.reviewArtifact ||

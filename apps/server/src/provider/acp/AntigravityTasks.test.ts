@@ -16,7 +16,7 @@ describe("Antigravity subagent tasks", () => {
     tasks.update(launch, {});
     const observed = tasks.taskIds;
     tasks.update({ ...launch, toolCallId: "batch-2" }, {});
-    expect(tasks.settleDetached([], observed)).toMatchObject([
+    expect(tasks.settleDetached(new Map(), observed)).toMatchObject([
       { type: "task.completed", payload: { taskId: "batch-1" } },
     ]);
     expect(tasks.taskIds).toEqual(["batch-2"]);
@@ -31,9 +31,9 @@ describe("Antigravity subagent tasks", () => {
     expect(tasks.update(native, {})[0]).toMatchObject({
       payload: { description: "Research", prompt: "Read the code" },
     });
-    expect(tasks.settleDetached(["batch-1"])).toEqual([]);
+    expect(tasks.settleDetached(new Map([["batch-1", "active"]]))).toEqual([]);
     expect(tasks.taskIds).toEqual(["batch-1"]);
-    expect(tasks.settleDetached([])).toMatchObject([
+    expect(tasks.settleDetached(new Map([["batch-1", "completed"]]))).toMatchObject([
       { type: "task.completed", payload: { status: "completed" } },
     ]);
     expect(tasks.taskIds).toEqual([]);
@@ -49,6 +49,17 @@ describe("Antigravity subagent tasks", () => {
       { type: "task.completed", payload: { taskId: "batch-1", status: "stopped" } },
     ]);
     expect(tasks.finish()).toEqual([]);
+  });
+  it("distinguishes parent closure, stopped and uninspectable detached children", () => {
+    const tasks = new AntigravityTasks();
+    tasks.update(launch, {});
+    for (const id of ["stopped", "unavailable"])
+      tasks.update({ ...launch, toolCallId: id, title: "Running invoke_subagent" }, {});
+    expect(tasks.settleDetached(new Map([["stopped", "stopped"]])).map((e) => e.payload)).toEqual([
+      expect.objectContaining({ taskId: "batch-1", disposition: "parent" }),
+      { taskId: "stopped", status: "stopped", summary: expect.any(String) },
+      expect.objectContaining({ taskId: "unavailable", disposition: "unknown" }),
+    ]);
   });
   it("reports launch failure once and bounds output", () => {
     const tasks = new AntigravityTasks();

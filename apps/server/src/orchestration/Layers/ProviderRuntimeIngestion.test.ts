@@ -92,6 +92,7 @@ import {
 import { UsageFactRepositoryLive } from "../../persistence/Layers/UsageFacts.ts";
 import { UsageFactRepository } from "../../persistence/Services/UsageFacts.ts";
 import { ThreadBackgroundWorkLive } from "./ThreadBackgroundWork.ts";
+import { ThreadBackgroundWork } from "../Services/ThreadBackgroundWork.ts";
 import { buildClaudeFileChangeStructuredChanges } from "../../provider/Layers/claudeFileChangePatch.ts";
 import { ThreadCommandExecutionQueryLive } from "./ThreadCommandExecutionQuery.ts";
 import { ThreadFileChangeQueryLive } from "./ThreadFileChangeQuery.ts";
@@ -279,6 +280,7 @@ describe("ProviderRuntimeIngestion", () => {
     | OrchestrationEngineService
     | ProviderRuntimeIngestionService
     | ProviderSessionDirectory
+    | ThreadBackgroundWork
     | ThreadCommandExecutionQuery
     | ThreadFileChangeQuery
     | UsageFactRepository
@@ -527,6 +529,7 @@ describe("ProviderRuntimeIngestion", () => {
     return {
       engine,
       providerService: provider.service,
+      backgroundWork: await runtime.runPromise(Effect.service(ThreadBackgroundWork)),
       startingIdentities: provider.startingIdentities,
       emit: provider.emit,
       providerSessionDirectory,
@@ -6301,6 +6304,35 @@ describe("ProviderRuntimeIngestion", () => {
     );
     expect(message?.text).toBe("hello");
     expect(message?.streaming).toBe(false);
+  });
+
+  it("fences incomplete background history without losing the chat turn start", async () => {
+    const harness = await createHarness();
+    const fenced: string[] = [];
+    Object.assign(harness.providerService, {
+      requireHistoryReconciliation: (event: ProviderRuntimeEvent) =>
+        Effect.sync(() => {
+          fenced.push(event.eventId);
+        }),
+    });
+    vi.spyOn(harness.backgroundWork, "recordProviderEvent").mockReturnValueOnce(
+      Effect.die("unavailable"),
+    );
+    const turnId = asTurnId("background-history");
+    const base = {
+      provider: "codex" as const,
+      createdAt: new Date().toISOString(),
+      threadId: asThreadId("thread-1"),
+      turnId,
+    };
+    harness.emit({
+      ...base,
+      type: "turn.started",
+      eventId: asEventId("start-ordinary"),
+      payload: {},
+    });
+    await waitForThread(harness.engine, (thread) => thread.session?.activeTurnId === turnId);
+    expect(fenced).toEqual(["start-ordinary"]);
   });
 
   it("finalizing an already completed message never fences history", async () => {

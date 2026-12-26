@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { timeOrderedUuid } from "@t3tools/shared/ids";
+import { workflowStageBlock } from "@t3tools/shared/proposedPlan";
 import { holdsAutomaticResume } from "@t3tools/shared/pendingUserInputs";
 import { WorkflowCompletionRuntime } from "./WorkflowCompletionRuntime.ts";
 import { evaluateImplementationCompletion } from "../workflowEngine/WorkflowImplementationCompletion.ts";
@@ -2821,6 +2822,70 @@ export const makeWorkflowService = Effect.gen(function* () {
       return nextWorkflow;
     });
 
+  const verifiedWorktreeRename = (
+    implementation: NonNullable<PlanningWorkflow["implementation"]>,
+    snapshot: OrchestrationReadModel,
+    thread: OrchestrationThread,
+  ) =>
+    Effect.gen(function* () {
+      const threadId = thread.id;
+      const branchChanged = implementation.branch !== thread.branch;
+      const project = snapshot.projects.find(
+        (entry) => entry.id === thread.projectId && entry.deletedAt === null,
+      );
+      const sameWorktreeRename =
+        branchChanged &&
+        implementation.worktreePath != null &&
+        implementation.worktreePath === thread.worktreePath &&
+        implementation.branch != null &&
+        isPlaceholderBranch(
+          implementation.branch,
+          Option.isSome(serverSettings)
+            ? yield* readBranchNamePrefix(serverSettings.value.getSettings, project ?? null)
+            : "",
+        ) &&
+        thread.branch != null &&
+        (yield* orchestrationEngine
+          .readEvents(0, { threadId, eventTypes: ["thread.meta-updated"] })
+          .pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "thread.meta-updated" &&
+                event.payload.threadId === threadId &&
+                (event.payload.branch !== undefined || event.payload.worktreePath !== undefined),
+            ),
+            Stream.runLast,
+            Effect.map(Option.getOrNull),
+          ));
+      let verifiedRename = false;
+      if (
+        sameWorktreeRename &&
+        sameWorktreeRename.type === "thread.meta-updated" &&
+        sameWorktreeRename.payload.branch === thread.branch
+      ) {
+        if (sameWorktreeRename.commandId?.startsWith("server:worktree-branch-rename:")) {
+          verifiedRename = sameWorktreeRename.payload.worktreePath === thread.worktreePath;
+        } else if (
+          sameWorktreeRename.commandId?.startsWith("server:workspace-branch:") &&
+          (sameWorktreeRename.payload.worktreePath === undefined ||
+            sameWorktreeRename.payload.worktreePath === thread.worktreePath) &&
+          thread.worktreePath !== null &&
+          thread.branch !== null &&
+          implementation.branch != null &&
+          gitCore.wasWorktreeBranchRenamed
+        ) {
+          verifiedRename = yield* gitCore
+            .wasWorktreeBranchRenamed({
+              cwd: thread.worktreePath,
+              previousBranch: implementation.branch,
+              branch: thread.branch,
+            })
+            .pipe(Effect.orElseSucceed(() => false));
+        }
+      }
+      return verifiedRename;
+    });
+
   const checkStageCheckout = (
     workflow: PlanningWorkflow,
     snapshot: OrchestrationReadModel,
@@ -2892,7 +2957,9 @@ export const makeWorkflowService = Effect.gen(function* () {
         const finalTurn = TurnId.makeUnsafe(stage.implementationTurnId);
         const inspect = completionRuntime.inspect(
           source.id,
-          stage.completion?.turns ?? [finalTurn],
+          stage.completion?.turns.length ? stage.completion.turns : [finalTurn],
+          undefined,
+          source.latestTurn?.turnId,
         );
         const evidence = yield* inspect;
         if (
@@ -2904,6 +2971,20 @@ export const makeWorkflowService = Effect.gen(function* () {
         )
           return;
         const guard = stageGuard(workflow, source, inspect, evidence);
+        if (yield* verifiedWorktreeRename(stage, snapshot, source)) {
+          yield* withWorkflowGate(
+            workflow.id,
+            writeWorkflow(
+              {
+                ...workflow,
+                implementation: { ...stage, branch: source.branch, updatedAt },
+                updatedAt,
+              },
+              guard,
+            ),
+          );
+          return yield* scheduleCompletion(source.id);
+        }
         const turn = yield* readStageTurn(source, finalTurn);
         if (turn && !turn.processingQuiescedAt) return;
         if (
@@ -2913,13 +2994,12 @@ export const makeWorkflowService = Effect.gen(function* () {
           evidence.incomplete ||
           !stage.codeReviewEnabled
         ) {
-          const finished = getFinishedConsumableTurn(source, turn);
           const decision = evaluateImplementationCompletion({
             stage: "implementation",
             root: stage.implementationDispatchCommandId ?? null,
             previous: stage.completion,
             turn,
-            output: source.messages.find((m) => m.id === finished?.assistantMessageId),
+            output: stageOutput(source, turn, stage.completion),
             settled: true,
             blocked: evidence.blocked,
             incomplete: evidence.incomplete,
@@ -2992,33 +3072,46 @@ export const makeWorkflowService = Effect.gen(function* () {
         });
         let reviewWorkflow = workflow;
         let reviewArtifact = workflow.implementation.reviewArtifact;
-        if (behavior.checkpointBackedImplementationReview && !reviewArtifact) {
-          const implementationThreadId = workflow.implementation.threadId;
-          const implementationTurnId = workflow.implementation.implementationTurnId;
-          const implementationThread = snapshot.threads.find(
-            (thread) => thread.id === implementationThreadId,
-          );
-          const checkpoint = implementationThread?.checkpoints.find(
-            (candidate) => candidate.turnId === implementationTurnId,
-          );
-          if (!implementationThreadId || !implementationTurnId || !implementationThread) {
-            yield* upsertWorkflow(
+        // A queued human follow-up can change the checkout before reconciliation.
+        // Include its settled edits without granting the reply completion authority.
+        const head = source.latestTurn;
+        const followUp =
+          head &&
+          head.turnId !== finalTurn &&
+          evidence.resumes.some((delivery) => delivery.human && delivery.turnId === head.turnId);
+        if (followUp && !head.processingQuiescedAt) return;
+        const reviewTurn = followUp ? head.turnId : finalTurn;
+        const checkpoint = source.checkpoints.find((candidate) => candidate.turnId === reviewTurn);
+        if (
+          followUp &&
+          (head.state !== "completed" ||
+            (reviewArtifact &&
+              checkpoint &&
+              checkpoint.checkpointTurnCount > reviewArtifact.sourceTurnCount))
+        ) {
+          yield* withWorkflowGate(
+            workflow.id,
+            writeWorkflow(
               markImplementationError(
                 workflow,
-                "Implementation review setup could not resolve the completed implementation turn.",
+                "The implementation changed after review preparation. Inspect the follow-up before retrying review setup.",
                 updatedAt,
                 "review-setup",
               ),
-            );
-            return;
-          }
+              guard,
+            ),
+          );
+          return;
+        }
+        if (behavior.checkpointBackedImplementationReview && !reviewArtifact) {
+          const implementationThreadId = source.id;
           // Assistant completion can arrive before checkpoint capture. The
           // thread.turn-diff-completed event re-enters this state machine. At
           // processing quiescence, absence is definitive. Some valid workspaces,
           // such as roots spanning multiple Git repositories, cannot produce a
           // single checkpoint, so continue with read-only workspace inspection.
           if (!checkpoint) {
-            if (!implementationThread.latestTurn?.processingQuiescedAt) {
+            if (!turn?.processingQuiescedAt) {
               return;
             }
           } else {
@@ -3129,14 +3222,14 @@ export const makeWorkflowService = Effect.gen(function* () {
           workflow.id,
           Effect.gen(function* () {
             const fresh = yield* orchestrationEngine.getReadModel();
-            if (!guard(fresh)) return false;
+            if (!guard(fresh)) return "stale" as const;
             const current = fresh.planningWorkflows.find((w) => w.id === workflow.id)!;
             const live = fresh.threads.find((t) => t.id === source.id)!;
             if (
-              live.checkpoints.find((c) => c.turnId === finalTurn)?.checkpointTurnCount !==
-              source.checkpoints.find((c) => c.turnId === finalTurn)?.checkpointTurnCount
+              live.checkpoints.find((c) => c.turnId === reviewTurn)?.checkpointTurnCount !==
+              checkpoint?.checkpointTurnCount
             )
-              return false;
+              return "stale" as const;
             const error = yield* checkStageCheckout(current, fresh, live);
             if (error) {
               yield* writeWorkflow(
@@ -3152,8 +3245,15 @@ export const makeWorkflowService = Effect.gen(function* () {
             return true;
           }),
         );
+        if (reserved === "stale") return yield* scheduleCompletion(source.id);
         if (!reserved) return;
-        const admission = stageGuard(pendingWorkflow, source, inspect, evidence);
+        const cycle = stageGuard(pendingWorkflow, source, inspect, evidence, true);
+        const admission = Object.assign(
+          (model: OrchestrationReadModel) =>
+            cycle(model) &&
+            !workflowBudgetError(model.planningWorkflows.find((w) => w.id === workflow.id)!),
+          { inTransaction: cycle.inTransaction! },
+        );
 
         const setupResult = yield* Effect.gen(function* () {
           // Validate every undelivered review before creating threads or starting either turn.
@@ -3219,6 +3319,12 @@ export const makeWorkflowService = Effect.gen(function* () {
                 );
                 if (deliveryError) return yield* Effect.fail(deliveryError);
                 if (!reviewThread?.latestTurn && !existingDelivery) {
+                  const live = yield* orchestrationEngine.getReadModel();
+                  if (!cycle(live)) return;
+                  const budget = workflowBudgetError(
+                    live.planningWorkflows.find((w) => w.id === workflow.id)!,
+                  );
+                  if (budget) return yield* Effect.fail(budget);
                   yield* startCodeReviewTurn({
                     orchestrationEngine,
                     guard: admission,
@@ -3240,25 +3346,30 @@ export const makeWorkflowService = Effect.gen(function* () {
           Effect.map(() => ({ ok: true as const })),
           Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
         );
-        if (!setupResult.ok) {
-          yield* upsertWorkflow(
-            markImplementationError(
-              pendingWorkflow,
-              `Implementation review setup failed: ${String(setupResult.error)}`,
-              updatedAt,
-              "review-setup",
-            ),
-          );
-          return;
-        }
+        if (
+          !setupResult.ok &&
+          Schema.is(OrchestrationCommandInvariantError)(setupResult.error) &&
+          setupResult.error.detail === "The action is no longer current."
+        )
+          return yield* scheduleCompletion(source.id);
 
         yield* withWorkflowGate(
           workflow.id,
           Effect.gen(function* () {
             const live = yield* orchestrationEngine.getReadModel();
-            if (!admission(live)) return;
+            if (!cycle(live)) return yield* scheduleCompletion(source.id);
             const current = live.planningWorkflows.find((w) => w.id === workflow.id)!;
-            yield* writeWorkflow(markCodeReviewsRunning(current, updatedAt), admission);
+            yield* writeWorkflow(
+              setupResult.ok
+                ? markCodeReviewsRunning(current, updatedAt)
+                : markImplementationError(
+                    current,
+                    `Implementation review setup failed: ${String(setupResult.error)}`,
+                    updatedAt,
+                    "review-setup",
+                  ),
+              stageGuard(current, source, inspect, evidence),
+            );
           }),
         );
       }).pipe(
@@ -3281,6 +3392,32 @@ export const makeWorkflowService = Effect.gen(function* () {
           .getByTurnId({ threadId: thread.id, turnId })
           .pipe(Effect.map(Option.getOrNull))
       : Effect.succeed(null);
+  };
+
+  const stageOutput = (
+    thread: OrchestrationThread,
+    turn: Effect.Success<ReturnType<typeof readStageTurn>>,
+    previous: WorkflowStageCompletion | undefined,
+  ) => {
+    const finished = getFinishedConsumableTurn(thread, turn);
+    if (finished)
+      return thread.messages.find(
+        (m) =>
+          m.id === finished.assistantMessageId &&
+          m.turnId === turn?.turnId &&
+          m.role === "assistant" &&
+          !m.streaming,
+      );
+    // Only the exact previously verified pin survives eviction. Its
+    // declarations are already reflected in the completion record.
+    if (
+      turn?.assistantMessageId &&
+      previous?.assistantMessageId === turn.assistantMessageId &&
+      previous.turns.at(-1) === turn.turnId &&
+      !thread.messages.some((m) => m.id === turn.assistantMessageId)
+    )
+      return { id: turn.assistantMessageId, text: "" };
+    return undefined;
   };
 
   const prepareImplementationRevision = (
@@ -3372,7 +3509,25 @@ export const makeWorkflowService = Effect.gen(function* () {
     thread: OrchestrationThread,
     inspect: ReturnType<typeof completionRuntime.inspect>,
     evidence: Effect.Success<typeof inspect>,
+    reviewAdmission = false,
   ): OrchestrationCommandGuard => {
+    const cycle = (stage: PlanningWorkflow["implementation"]) =>
+      stage && {
+        status: stage.status,
+        thread: stage.threadId,
+        branch: stage.branch,
+        path: stage.worktreePath,
+        root: stage.implementationDispatchCommandId,
+        turn: stage.implementationTurnId,
+        completion: stage.completion,
+        artifact: stage.reviewArtifact,
+        enabled: stage.codeReviewEnabled,
+        roster: stage.codeReviews.map(({ threadId, reviewerSlot, retryCount }) => ({
+          threadId,
+          reviewerSlot,
+          retryCount,
+        })),
+      };
     const check = (model: OrchestrationReadModel) => {
       const current = model.planningWorkflows.find((w) => w.id === workflow.id);
       const live = model.threads.find((t) => t.id === thread.id);
@@ -3380,8 +3535,10 @@ export const makeWorkflowService = Effect.gen(function* () {
         !!current &&
         !current.deletedAt &&
         current.archivedAt === workflow.archivedAt &&
-        isDeepStrictEqual(current.implementation, workflow.implementation) &&
-        current.totalCostUsd === workflow.totalCostUsd &&
+        (reviewAdmission
+          ? isDeepStrictEqual(cycle(current.implementation), cycle(workflow.implementation))
+          : isDeepStrictEqual(current.implementation, workflow.implementation) &&
+            current.totalCostUsd === workflow.totalCostUsd) &&
         !!live &&
         !live.deletedAt &&
         live.archivedAt === thread.archivedAt &&
@@ -3412,7 +3569,7 @@ export const makeWorkflowService = Effect.gen(function* () {
     updatedAt: string,
   ) =>
     Effect.gen(function* () {
-      const implementation = workflow.implementation!;
+      let implementation = workflow.implementation!;
       const revision = stage === "apply-feedback";
       const root =
         (revision
@@ -3420,10 +3577,21 @@ export const makeWorkflowService = Effect.gen(function* () {
           : implementation.implementationDispatchCommandId) ?? null;
       const saved = implementation.completion;
       let previous = saved?.stage === stage && saved.root === root ? saved : undefined;
-      const fail = (detail: string) =>
+      const fail = (detail: string, completion = previous) =>
         Effect.gen(function* () {
-          const failed = markImplementationError(workflow, detail, updatedAt, stage);
-          if (implementation.status !== "error" || implementation.error !== detail)
+          const failed = markImplementationError(
+            completion
+              ? { ...workflow, implementation: { ...implementation, completion } }
+              : workflow,
+            detail,
+            updatedAt,
+            stage,
+          );
+          if (
+            implementation.status !== "error" ||
+            implementation.error !== detail ||
+            !isDeepStrictEqual(completion, saved)
+          )
             yield* writeWorkflow(failed);
           return failed;
         });
@@ -3442,13 +3610,29 @@ export const makeWorkflowService = Effect.gen(function* () {
         !isSessionSettledForAutoRetry(thread)
       )
         return workflow;
+      // The session error handler owns retry backoff, including the interval
+      // before its domain event reaches this subscriber.
+      if (
+        !revision &&
+        implementation.status === "implementing" &&
+        thread.session?.status === "error" &&
+        isRetryableSessionError(thread.session)
+      )
+        return workflow;
+      if (yield* verifiedWorktreeRename(implementation, snapshot, thread)) {
+        implementation = { ...implementation, branch: thread.branch };
+        workflow = { ...workflow, implementation, updatedAt };
+        yield* writeWorkflow(workflow);
+      }
       const boundary =
-        implementation.waitingReason || implementation.status === "error"
+        previous?.waitingSince ??
+        (implementation.waitingReason || implementation.status === "error"
           ? implementation.updatedAt
-          : undefined;
+          : undefined);
       let candidate = previous?.turns.at(-1) ?? rootTurn;
       let delivered: readonly string[] = [];
-      const intent = previous?.continuation;
+      let available: readonly string[] = [];
+      let intent = previous?.continuation;
       if (intent) {
         const delivery = yield* getStageDelivery(intent.commandId);
         if (delivery?.state === "pending" || delivery?.state === "sending") return workflow;
@@ -3465,6 +3649,7 @@ export const makeWorkflowService = Effect.gen(function* () {
         if (delivery?.providerTurnId) {
           candidate = delivery.providerTurnId;
           delivered = intent.results;
+          intent = undefined;
         } else if (yield* completionRuntime.canceled(intent.commandId))
           return yield* fail(
             "Result processing was cancelled or failed. Check the queue and retry.",
@@ -3472,30 +3657,35 @@ export const makeWorkflowService = Effect.gen(function* () {
       }
       // Drain already projected continuations too. Each pass adds one distinct
       // owned turn, so a restart cannot skip intermediate verification launches.
+      const visited = new Set<TurnId>();
       for (;;) {
+        if (visited.has(candidate))
+          return yield* fail(
+            "Conflicting continuation history. Inspect the implementation thread and retry.",
+          );
+        visited.add(candidate);
         const origins = [...new Set([...(previous?.turns ?? []), candidate])];
         const inspect = completionRuntime.inspect(thread.id, origins, boundary);
         const evidence = yield* inspect;
         if (evidence.blocked && !evidence.incomplete) return workflow;
         const guard = stageGuard(workflow, thread, inspect, evidence);
         const turn = yield* readStageTurn(thread, candidate);
-        const finished = getFinishedConsumableTurn(thread, turn);
-        const output =
-          finished &&
-          thread.messages.find(
-            (m) =>
-              m.id === finished.assistantMessageId &&
-              m.role === "assistant" &&
-              m.turnId === candidate &&
-              !m.streaming,
-          );
+        const output = stageOutput(thread, turn, previous);
         const streaming = thread.messages.some(
           (m) => m.turnId === candidate && m.role === "assistant" && m.streaming,
         );
         const resume = evidence.resumes.find(
           (r) =>
             !origins.includes(r.turnId) &&
-            (r.human ||
+            ((r.human &&
+              boundary &&
+              thread.messages.some(
+                (m) =>
+                  m.turnId === r.turnId &&
+                  m.role === "assistant" &&
+                  !m.streaming &&
+                  workflowStageBlock(m.text).intent?.resolved?.length,
+              )) ||
               r.commandId === `resume:${thread.id}:${candidate}` ||
               (r.commandId.startsWith(`usage-resume:${thread.id}:instance:`) &&
                 r.commandId.endsWith(`:turn:${candidate}`))),
@@ -3513,16 +3703,11 @@ export const makeWorkflowService = Effect.gen(function* () {
             resume?.turnId
           );
         };
-        const receivedBy = (next: TurnId) =>
-          evidence.launches
-            .filter(
-              (l) =>
-                l.consumer === next ||
-                (resume?.turnId === next &&
-                  l.outcome !== "active" &&
-                  saved?.pending.some((p) => p.id === l.id && p.outcome !== "active")),
-            )
-            .map((l) => l.id);
+        const advance = (next: TurnId) => {
+          delivered = evidence.launches.filter((l) => l.consumer === next).map((l) => l.id);
+          available = resume?.turnId === next ? resume.available : [];
+          candidate = next;
+        };
         const successor = successorOf(previous);
         if (
           previous?.turns.at(-1) === candidate &&
@@ -3531,10 +3716,11 @@ export const makeWorkflowService = Effect.gen(function* () {
           successor &&
           !evidence.incomplete
         ) {
-          delivered = receivedBy(successor);
-          if (intent && resume?.turnId === successor)
+          if (intent && resume?.turnId === successor) {
             previous = { ...previous, continuation: undefined };
-          candidate = successor;
+            intent = undefined;
+          }
+          advance(successor);
           continue;
         }
         const decision = evaluateImplementationCompletion({
@@ -3542,32 +3728,64 @@ export const makeWorkflowService = Effect.gen(function* () {
           root,
           previous,
           turn,
-          output: output ?? undefined,
+          output,
           settled: !streaming,
           blocked: evidence.blocked,
           incomplete: evidence.incomplete,
           launches: evidence.launches,
           delivered,
+          available,
         });
         if (decision.kind === "await-turn") return workflow;
-        if (decision.kind === "recoverable-error" && (!resume || evidence.incomplete))
-          return yield* fail(decision.detail);
+        if (decision.kind === "recoverable-error" && (!resume || evidence.incomplete)) {
+          const pending = evidence.launches
+            .filter(
+              (t) =>
+                t.phase !== "parent" &&
+                !previous?.passive.includes(t.id) &&
+                !previous?.processed.includes(t.id) &&
+                (t.needsResult || t.outcome !== "completed"),
+            )
+            .map(({ id, outcome }) => ({ id, outcome }));
+          if (!pending.length || evidence.incomplete) return yield* fail(decision.detail);
+          const retained: WorkflowStageCompletion = {
+            stage,
+            root,
+            revision: previous?.revision ?? 0,
+            passive: [],
+            required: [],
+            waiting: [],
+            processed: [],
+            ...previous,
+            turns: origins,
+            pending,
+            waitingSince: boundary ?? updatedAt,
+            ...(delivered.length ? { continuation: undefined } : {}),
+          };
+          return yield* fail(
+            decision.detail,
+            isDeepStrictEqual(retained, saved)
+              ? retained
+              : { ...retained, revision: retained.revision + 1 },
+          );
+        }
         const state = decision.kind === "recoverable-error" ? previous : decision.completion;
         const next = successorOf(state);
         if (next && (!intent || delivered.length)) {
-          previous = state ?? {
-            stage,
-            root,
-            turns: origins,
-            revision: 0,
-            waiting: [],
-            passive: [],
-            required: [],
-            processed: [],
-            pending: [],
-          };
-          delivered = receivedBy(next);
-          candidate = next;
+          previous = state
+            ? { ...state, turns: origins }
+            : {
+                stage,
+                root,
+                turns: origins,
+                revision: 0,
+                waiting: [],
+                passive: [],
+                required: [],
+                processed: [],
+                pending: [],
+              };
+          advance(next);
           continue;
         }
         if (decision.kind === "recoverable-error") return yield* fail(decision.detail);
@@ -3588,6 +3806,8 @@ export const makeWorkflowService = Effect.gen(function* () {
                 ? "implementation"
                 : "results";
         const resumeTasks = decision.kind === "await-results" ? decision.resume : [];
+        if (waitingReason && !completion.waitingSince)
+          completion = { ...completion, waitingSince: boundary ?? updatedAt };
         if (decision.kind === "ready" || resumeTasks.length) {
           const error = yield* checkStageCheckout(workflow, snapshot, thread);
           if (error) return yield* fail(error);
@@ -3607,6 +3827,10 @@ export const makeWorkflowService = Effect.gen(function* () {
             continuation: { commandId, createdAt: updatedAt, results },
           };
         }
+        const declarations =
+          output && workflowStageBlock(output.text).intent
+            ? [...new Set([...(implementation.stageDeclarationMessageIds ?? []), output.id])]
+            : implementation.stageDeclarationMessageIds;
         const changed =
           !isDeepStrictEqual(completion, saved) || waitingReason !== implementation.waitingReason;
         if (changed) completion = { ...completion, revision: (saved?.revision ?? 0) + 1 };
@@ -3616,6 +3840,8 @@ export const makeWorkflowService = Effect.gen(function* () {
           implementation: {
             ...implementation,
             completion,
+            retryDispatch: undefined,
+            ...(declarations ? { stageDeclarationMessageIds: declarations } : {}),
             waitingReason,
             status: revision ? "applying_reviews" : "implementing",
             error: null,
@@ -4205,9 +4431,7 @@ export const makeWorkflowService = Effect.gen(function* () {
           const branchChanged =
             implementation.branch !== undefined && implementation.branch !== thread.branch;
           const local = implementation.worktreePath === null && thread.worktreePath === null;
-          const project = snapshot.projects.find(
-            (entry) => entry.id === thread.projectId && entry.deletedAt === null,
-          );
+
           if (local && implementation.branch !== undefined) {
             const branch = implementation.branch;
             const error = yield* implementationWorkspaceRoot(
@@ -4235,57 +4459,7 @@ export const makeWorkflowService = Effect.gen(function* () {
                 threadId,
               );
           }
-          const sameWorktreeRename =
-            branchChanged &&
-            implementation.worktreePath != null &&
-            implementation.worktreePath === thread.worktreePath &&
-            implementation.branch != null &&
-            isPlaceholderBranch(
-              implementation.branch,
-              Option.isSome(serverSettings)
-                ? yield* readBranchNamePrefix(serverSettings.value.getSettings, project ?? null)
-                : "",
-            ) &&
-            thread.branch != null &&
-            (yield* orchestrationEngine
-              .readEvents(0, { threadId, eventTypes: ["thread.meta-updated"] })
-              .pipe(
-                Stream.filter(
-                  (event) =>
-                    event.type === "thread.meta-updated" &&
-                    event.payload.threadId === threadId &&
-                    (event.payload.branch !== undefined ||
-                      event.payload.worktreePath !== undefined),
-                ),
-                Stream.runLast,
-                Effect.map(Option.getOrNull),
-              ));
-          let verifiedRename = false;
-          if (
-            sameWorktreeRename &&
-            sameWorktreeRename.type === "thread.meta-updated" &&
-            sameWorktreeRename.payload.branch === thread.branch
-          ) {
-            if (sameWorktreeRename.commandId?.startsWith("server:worktree-branch-rename:")) {
-              verifiedRename = sameWorktreeRename.payload.worktreePath === thread.worktreePath;
-            } else if (
-              sameWorktreeRename.commandId?.startsWith("server:workspace-branch:") &&
-              (sameWorktreeRename.payload.worktreePath === undefined ||
-                sameWorktreeRename.payload.worktreePath === thread.worktreePath) &&
-              thread.worktreePath !== null &&
-              thread.branch !== null &&
-              implementation.branch != null &&
-              gitCore.wasWorktreeBranchRenamed
-            ) {
-              verifiedRename = yield* gitCore
-                .wasWorktreeBranchRenamed({
-                  cwd: thread.worktreePath,
-                  previousBranch: implementation.branch,
-                  branch: thread.branch,
-                })
-                .pipe(Effect.orElseSucceed(() => false));
-            }
-          }
+          const verifiedRename = yield* verifiedWorktreeRename(implementation, snapshot, thread);
           if (
             (implementation.worktreePath !== undefined &&
               implementation.worktreePath !== thread.worktreePath) ||
@@ -4374,9 +4548,8 @@ export const makeWorkflowService = Effect.gen(function* () {
                 ...(repairOnly ? { revisionTurnId: null } : {}),
                 revisionAttempt: attempt,
                 revisionDispatchCommandId: dispatchId,
-                ...(newAttempt
-                  ? { revisionCompaction: null, completion: undefined, waitingReason: undefined }
-                  : {}),
+                ...(newAttempt || marker ? { revisionCompaction: null } : {}),
+                ...(newAttempt ? { completion: undefined, waitingReason: undefined } : {}),
                 ...(options.retry === "manual" ? { retryCount: 0, lastRetryAt: null } : {}),
               },
             },
@@ -4448,7 +4621,7 @@ export const makeWorkflowService = Effect.gen(function* () {
               );
             return result;
           }
-          if (newAttempt || implementation.status !== "applying_reviews") {
+          if (newAttempt || marker || implementation.status !== "applying_reviews") {
             yield* writeWorkflow(applyingWorkflow);
           }
 
@@ -4886,6 +5059,7 @@ export const makeWorkflowService = Effect.gen(function* () {
     readonly thread: OrchestrationReadModel["threads"][number];
     readonly createdAt: string;
     readonly manual?: boolean;
+    readonly replay?: boolean;
   }) =>
     Effect.gen(function* () {
       const implementation = input.workflow.implementation;
@@ -4899,8 +5073,10 @@ export const makeWorkflowService = Effect.gen(function* () {
         ? yield* getStageDelivery(implementation.implementationDispatchCommandId)
         : null;
       const users = input.thread.messages.filter((m) => m.role === "user" && !m.streaming);
-      const request =
-        original?.threadId === input.thread.id
+      const replay = input.replay ? implementation.retryDispatch : undefined;
+      const request = replay
+        ? users.find((m) => m.id === replay.messageId)
+        : original?.threadId === input.thread.id
           ? users.find((m) => m.id === original.messageId)
           : users.length === 1 && !implementation.completion
             ? users[0]
@@ -4922,13 +5098,19 @@ export const makeWorkflowService = Effect.gen(function* () {
           ),
         );
 
-      const commandId = CommandId.makeUnsafe(timeOrderedUuid());
+      const commandId = replay
+        ? implementation.implementationDispatchCommandId!
+        : CommandId.makeUnsafe(timeOrderedUuid());
       const next: PlanningWorkflow = {
         ...input.workflow,
         updatedAt: input.createdAt,
         implementation: {
           ...implementation,
           implementationDispatchCommandId: commandId,
+          retryDispatch: replay ?? {
+            createdAt: input.createdAt,
+            ...(request ? { messageId: request.id } : {}),
+          },
           implementationTurnId: null,
           completion: undefined,
           waitingReason: undefined,
@@ -4940,52 +5122,69 @@ export const makeWorkflowService = Effect.gen(function* () {
           ...(input.manual ? { retryCount: 0, lastRetryAt: null } : {}),
         },
       };
-      yield* withWorkflowGate(
-        next.id,
-        Effect.gen(function* () {
-          const current = yield* readWorkflow(orchestrationEngine, next.id);
-          if (
-            !current ||
-            current.deletedAt ||
-            current.archivedAt ||
-            !current.implementation ||
-            current.implementation.status !== (input.manual ? "error" : "implementing") ||
-            current.implementation.implementationDispatchCommandId !==
-              implementation.implementationDispatchCommandId ||
-            current.implementation.completion?.revision !== implementation.completion?.revision
-          )
-            return yield* Effect.fail(
-              new Error("The implementation changed before retry. Refresh the workflow."),
-            );
-          yield* writeWorkflow({
-            ...current,
-            implementation: next.implementation,
-            updatedAt: next.updatedAt,
-          });
-        }),
-      );
+      if (!replay)
+        yield* withWorkflowGate(
+          next.id,
+          Effect.gen(function* () {
+            const current = yield* readWorkflow(orchestrationEngine, next.id);
+            if (
+              !current ||
+              current.deletedAt ||
+              current.archivedAt ||
+              !current.implementation ||
+              current.implementation.status !== (input.manual ? "error" : "implementing") ||
+              current.implementation.implementationDispatchCommandId !==
+                implementation.implementationDispatchCommandId ||
+              current.implementation.completion?.revision !== implementation.completion?.revision
+            )
+              return yield* Effect.fail(
+                new Error("The implementation changed before retry. Refresh the workflow."),
+              );
+            yield* writeWorkflow({
+              ...current,
+              implementation: next.implementation,
+              updatedAt: next.updatedAt,
+            });
+          }),
+        );
       return yield* Effect.gen(function* () {
-        yield* orchestrationEngine.dispatch({
-          type: "thread.turn.start",
-          commandId,
-          threadId: input.thread.id,
-          ...(yield* implementationCheckoutFields(
-            input.workflow,
-            input.snapshot,
-            orchestrationEngine,
-          )),
-          message: {
-            messageId: MessageId.makeUnsafe(crypto.randomUUID()),
-            role: "user",
-            text: prompt,
-            attachments: request?.attachments ?? [],
+        yield* orchestrationEngine.dispatch(
+          {
+            type: "thread.turn.start",
+            commandId,
+            threadId: input.thread.id,
+            ...(yield* implementationCheckoutFields(
+              input.workflow,
+              input.snapshot,
+              orchestrationEngine,
+            )),
+            message: {
+              messageId: MessageId.makeUnsafe(
+                stableWorkflowUuid("implementation-retry", next.id, commandId),
+              ),
+              role: "user",
+              text: prompt,
+              attachments: request?.attachments ?? [],
+            },
+            ...workflowTurnProviderFields(implementation.implementationSlot),
+            titleSourceText: input.workflow.title,
+            runtimeMode: implementation.runtimeMode ?? input.thread.runtimeMode,
+            interactionMode: input.thread.interactionMode,
+            createdAt: input.createdAt,
           },
-          ...workflowTurnProviderFields(implementation.implementationSlot),
-          titleSourceText: input.workflow.title,
-          runtimeMode: implementation.runtimeMode ?? input.thread.runtimeMode,
-          interactionMode: input.thread.interactionMode,
-          createdAt: input.createdAt,
-        });
+          (model) => {
+            const live = model.planningWorkflows.find((w) => w.id === next.id);
+            return (
+              !!live &&
+              !live.deletedAt &&
+              !live.archivedAt &&
+              live.implementation?.status === "implementing" &&
+              live.implementation.threadId === input.thread.id &&
+              live.implementation.implementationDispatchCommandId === commandId &&
+              live.implementation.retryDispatch?.createdAt === input.createdAt
+            );
+          },
+        );
         yield* reconcileImplementationDelivery(next.id, commandId);
         return next;
       }).pipe(
@@ -5006,6 +5205,64 @@ export const makeWorkflowService = Effect.gen(function* () {
       }
 
       const updatedAt = new Date().toISOString();
+      const stage = workflow.implementation;
+      if (
+        stage.status === "implementing" &&
+        stage.retryDispatch &&
+        stage.implementationDispatchCommandId &&
+        !(yield* getStageDelivery(stage.implementationDispatchCommandId))
+      ) {
+        const thread = snapshot.threads.find((t) => t.id === stage.threadId);
+        if (
+          !thread ||
+          thread.archivedAt ||
+          thread.deletedAt ||
+          thread.settledAt ||
+          thread.session?.activeTurnId ||
+          thread.pendingUserInputs?.some(holdsAutomaticResume)
+        )
+          return;
+        const evidence = yield* completionRuntime.inspect(thread.id, []);
+        if (evidence.blocked) return;
+        const receipt =
+          commandReceipts._tag === "Some"
+            ? yield* commandReceipts.value.getByCommandId({
+                commandId: stage.implementationDispatchCommandId,
+              })
+            : Option.none();
+        if (
+          Option.isSome(receipt) ||
+          evidence.incomplete ||
+          (stage.retryDispatch.messageId &&
+            !thread.messages.some(
+              (m) => m.id === stage.retryDispatch?.messageId && m.role === "user",
+            ))
+        ) {
+          yield* upsertWorkflow(
+            markImplementationError(
+              workflow,
+              "Cannot verify the previous implementation retry. Inspect the delivery and original request before retrying.",
+              updatedAt,
+              "implementation",
+            ),
+          );
+          return;
+        }
+        yield* retryImplementationTurn({
+          workflow,
+          snapshot,
+          thread,
+          createdAt: stage.retryDispatch.createdAt,
+          replay: true,
+        }).pipe(
+          Effect.catch((error) =>
+            upsertWorkflow(
+              markImplementationError(workflow, error.message, updatedAt, "implementation"),
+            ),
+          ),
+        );
+        return;
+      }
       let reconciledWorkflow = workflow.implementation.threadId
         ? yield* maybeAdvanceImplementationLifecycle(
             workflow,
@@ -5383,6 +5640,21 @@ export const makeWorkflowService = Effect.gen(function* () {
               (thread) => thread.id === reconciledWorkflow.implementation?.threadId,
             )
           : null;
+        const completion = reconciledWorkflow.implementation.completion;
+        if (
+          implementationThread &&
+          (completion?.continuation ||
+            (reconciledWorkflow.implementation.retryDispatch && !delivery))
+        )
+          return;
+        if (
+          implementationThread &&
+          (yield* completionRuntime.inspect(
+            implementationThread.id,
+            completion?.turns ?? (delivery?.providerTurnId ? [delivery.providerTurnId] : []),
+          )).blocked
+        )
+          return;
         if (
           delivery?.state !== "pending" &&
           delivery?.state !== "sending" &&
@@ -6028,7 +6300,8 @@ export const makeWorkflowService = Effect.gen(function* () {
           if (event.payload.session.status !== "error") {
             if (
               implementationMatch?.workflow.implementation &&
-              event.payload.session.status === "ready"
+              (event.payload.session.status === "ready" ||
+                event.payload.session.status === "stopped")
             ) {
               const workflowWithCost = yield* applyTurnCost(implementationMatch.workflow);
               const nextWorkflow = yield* maybeAdvanceImplementationLifecycle(

@@ -146,6 +146,13 @@ export function WorkflowStepCard(props: {
       telemetry.contextTokens !== null ||
       telemetry.isBottleneck);
 
+  const recoveryHint =
+    step.waiting && step.threadId ? (
+      <span className={cn("block text-2xs text-muted-foreground", variant === "card" && "ps-6")}>
+        Open the thread to check progress or ask the agent to verify a missing result by task ID.
+      </span>
+    ) : null;
+
   const content =
     variant === "card" ? (
       <>
@@ -162,6 +169,7 @@ export function WorkflowStepCard(props: {
           </span>
         </span>
         {modelChip ? <span className="flex min-w-0 ps-6">{modelChip}</span> : null}
+        {recoveryHint}
         {memoizedActivity ? (
           <span
             data-slot="workflow-step-activity"
@@ -205,6 +213,7 @@ export function WorkflowStepCard(props: {
           )}
         >
           {model.label}
+          {recoveryHint}
         </span>
         {modelChip}
       </>

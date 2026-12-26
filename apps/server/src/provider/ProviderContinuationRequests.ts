@@ -94,6 +94,7 @@ const makeRequests = (record?: ReturnType<typeof workflowBackgroundWork>["native
                 ),
               );
             }
+            if (pending.get(request.threadId) !== request) return;
             pending.delete(request.threadId);
             yield* PubSub.publish(changes, request.threadId);
           }

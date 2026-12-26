@@ -10,7 +10,7 @@ export default Effect.gen(function* () {
     WHERE deleted_at IS NULL`;
   yield* sql`CREATE TABLE IF NOT EXISTS workflow_background_turns (
     thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, source_turn_id TEXT,
-    generation INTEGER, instance TEXT,
+    generation INTEGER, instance TEXT, available_results TEXT,
     ended INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(thread_id, turn_id)
   )`;
   yield* sql`CREATE TABLE IF NOT EXISTS workflow_background_launches (
@@ -25,8 +25,13 @@ export default Effect.gen(function* () {
     ON workflow_background_launches(thread_id, item_id, instance, generation)`;
   yield* sql`INSERT OR IGNORE INTO workflow_background_launches
     SELECT thread_id, 'legacy:' || rowid, provider_work_item_id, turn_id, provider_instance_id,
-      NULL, NULL, phase, 'native', CASE WHEN active THEN 'active' ELSE status END,
-      1, NULL, 1 FROM projection_thread_background_work
+      NULL, NULL, phase,
+      CASE WHEN active AND provider_name = 'claudeAgent' THEN 'native' ELSE 'workflow' END,
+      CASE WHEN active THEN 'active' ELSE status END,
+      CASE WHEN active OR status <> 'completed' OR EXISTS (
+        SELECT 1 FROM projection_turns t WHERE t.thread_id = b.thread_id
+          AND t.turn_id = b.turn_id AND t.completed_at < b.completed_at
+      ) THEN 1 ELSE 0 END, NULL, 1 FROM projection_thread_background_work b
     WHERE thread_id IN (
       SELECT json_extract(summary_json, '$.implementation.threadId') FROM projection_planning_workflows
       WHERE deleted_at IS NULL AND json_extract(summary_json, '$.implementation.status') <> 'completed')

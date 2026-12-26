@@ -98,6 +98,8 @@ export interface ClaudeThinkingTokenAccount {
  */
 
 export interface ClaudeTurnState {
+  observedTaskResults?: Set<string>;
+  unobservedTaskResults?: Set<string>;
   goalChecked?: boolean;
   userMessageUuids?: Set<string>;
   readonly synthetic?: boolean;

@@ -23,6 +23,7 @@ function outerDelimiterIndexes(
       if (closingFence.test(trimmed)) fence = null;
       continue;
     }
+    if (opening === "<workflow_stage>" && /^(?: {4}|\t)/.test(line)) continue;
     const openingFence = /^(?<marker>`{3,}|~{3,})/.exec(trimmed)?.groups?.marker;
     if (openingFence) {
       fence = {
@@ -42,6 +43,15 @@ export type WorkflowIntent = Partial<
   Record<"required" | "passive" | "waiting" | "resolved", readonly string[]>
 >;
 
+export function workflowMessageText(
+  message: { id: string; text: string; role: string; streaming?: boolean | undefined },
+  recognized?: readonly string[],
+): string {
+  return message.role === "assistant" && !message.streaming && recognized?.includes(message.id)
+    ? workflowStageBlock(message.text).text
+    : message.text;
+}
+
 /** Only a standalone, final assistant block carries intent. Examples remain ordinary Markdown. */
 export function workflowStageBlock(text: string): {
   text: string;
@@ -56,7 +66,7 @@ export function workflowStageBlock(text: string): {
     "</workflow_stage>",
   );
   const start = openings[0];
-  if (start === undefined || /^(?: {4}|\t)/.test(lines[start]!)) return { text };
+  if (start === undefined) return { text };
   if (openings.length !== 1 || closings.length !== 1 || closings[0] !== lines.length - 1)
     return { text, invalid: true };
   try {

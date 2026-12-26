@@ -46,6 +46,26 @@ function source(messages: OrchestrationMessage[], summary: string | null = null)
 }
 
 describe("selectHandoffSource", () => {
+  it("only removes workflow metadata from the acknowledged assistant message", () => {
+    const example = 'Example\n<workflow_stage>\n{"waiting":["render"]}\n</workflow_stage>';
+    const parent = thread([
+      message("question", "user", example, 1),
+      message("ordinary", "assistant", example, 2),
+      message("owned", "assistant", example, 3),
+    ]);
+    expect(captureSideChatContext(parent).messages.map((m) => m.text)).toEqual([
+      example,
+      example,
+      example,
+    ]);
+    expect(captureSideChatContext(parent, ["owned"]).messages.map((m) => m.text)).toEqual([
+      example,
+      example,
+      "Example",
+    ]);
+    expect(parent.messages[2]?.text).toBe(example);
+  });
+
   it("captures a bounded side-chat snapshot without unfinished output", () => {
     const rows = [
       message("question", "user", "Original request", 1),

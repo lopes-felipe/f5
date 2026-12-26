@@ -600,6 +600,9 @@ describe("WorkflowView steps", () => {
         expect(stepByLabel("Waiting for background tasks")?.tagName).toBe("A"),
       );
       expect(stepByLabel("Waiting for background tasks")?.dataset.stepState).toBe("active");
+      await expect
+        .element(page.getByText("Open the thread to check progress", { exact: false }))
+        .toBeVisible();
       useStore.setState({
         planningWorkflows: [
           {

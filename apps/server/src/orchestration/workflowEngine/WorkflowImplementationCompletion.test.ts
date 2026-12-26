@@ -93,6 +93,45 @@ describe("implementation and Apply Reviews completion", () => {
       "recoverable-error",
     );
   });
+  it.each(["native", "workflow"] as const)(
+    "does not await a nonexistent in-turn wake for %s failures",
+    (handling) => {
+      for (const outcome of ["stopped", "failed", "interrupted"]) {
+        const launches = [{ ...shell, outcome, handling, needsResult: 0 }];
+        expect(evaluate({ launches }).kind).toBe("recoverable-error");
+        expect(evaluate({ launches, output: output({ resolved: ["render"] }) }).kind).toBe("ready");
+      }
+    },
+  );
+  it("invalidates consumption when a late contradictory result arrives", () => {
+    const settled = { ...shell, outcome: "completed", consumer: origin };
+    const other = { ...shell, item: "export", id: "other", tool: null };
+    const first = evaluate({ launches: [settled, other] });
+    if (first.kind !== "await-work") throw new Error("expected pending export");
+    expect(first.completion.processed).toEqual([shell.id]);
+    expect(
+      evaluate({
+        previous: first.completion,
+        launches: [
+          { ...settled, outcome: "unknown" },
+          { ...other, outcome: "completed", consumer: origin },
+        ],
+      }).kind,
+    ).toBe("recoverable-error");
+  });
+  it("only permits explicit recovery of results present at admission", () => {
+    const failure = { ...shell, outcome: "interrupted" };
+    const pending = evaluate({ launches: [shell] });
+    if (pending.kind !== "await-work") throw new Error("expected outstanding work");
+    const next = {
+      previous: pending.completion,
+      turn: { ...turn, turnId: consumer },
+      output: output({ resolved: ["render"] }, "repaired"),
+      launches: [failure],
+    };
+    expect(evaluate(next).kind).toBe("recoverable-error");
+    expect(evaluate({ ...next, available: [shell.id] }).kind).toBe("ready");
+  });
   it("binds declarations to launches, including aliases and explicit monitor intent", () => {
     const monitor = { ...shell, phase: "monitor" };
     expect(evaluate({ launches: [monitor], output: output({ required: ["tool"] }) }).kind).toBe(

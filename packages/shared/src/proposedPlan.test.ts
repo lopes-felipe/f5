@@ -5,9 +5,22 @@ import {
   stripProposedPlanBlockTags,
   validateProposedPlanOutput,
   workflowStageBlock,
+  workflowMessageText,
 } from "./proposedPlan";
 
 describe("workflowStageBlock", () => {
+  it("keeps ordinary examples and strips only the recognized final declaration", () => {
+    const tag = '<workflow_stage>\n{"waiting":["render"]}\n</workflow_stage>';
+    const example = tag
+      .split("\n")
+      .map((line) => "    " + line)
+      .join("\n");
+    const message = { role: "assistant", id: "recognized", text: example + "\n\n" + tag };
+    expect(workflowMessageText(message)).toBe(message.text);
+    expect(workflowMessageText(message, ["other"])).toBe(message.text);
+    expect(workflowMessageText(message, [message.id])).toBe(example);
+    expect(workflowMessageText({ ...message, role: "user" }, [message.id])).toBe(message.text);
+  });
   const block = '<workflow_stage>\n{"passive":["dev"]}\n</workflow_stage>';
   it("strips only a standalone trailing declaration", () => {
     expect(workflowStageBlock("Done\n\n" + block)).toEqual({

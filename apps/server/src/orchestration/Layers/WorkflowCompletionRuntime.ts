@@ -63,7 +63,7 @@ const make = Effect.gen(function* () {
   const dispatcher = yield* NextTurnQueueDispatcher;
   const engine = yield* OrchestrationEngineService;
 
-  const inspect = (id: ThreadId, origins: readonly TurnId[], after?: string) =>
+  const inspect = (id: ThreadId, origins: readonly TurnId[], after?: string, reviewHead?: TurnId) =>
     Effect.gen(function* () {
       const evidence = yield* work.readWorkflowWork(id, origins);
       const fences = (yield* sql<{
@@ -86,18 +86,25 @@ const make = Effect.gen(function* () {
         turnId: TurnId;
         commandId: string;
         human: number;
+        available: string | null;
       }>`SELECT d.provider_turn_id AS "turnId",
+      wt.available_results AS available,
       d.command_id AS "commandId", CASE WHEN p.source = 'human' THEN 1 ELSE 0 END AS human
       FROM provider_turn_deliveries d LEFT JOIN provider_submission_provenance p
       ON d.command_id = p.command_id AND d.thread_id = p.thread_id
+      LEFT JOIN workflow_background_turns wt ON wt.thread_id=d.thread_id AND wt.turn_id=d.provider_turn_id
       WHERE d.thread_id = ${id} AND d.state = 'accepted' AND d.provider_turn_id IS NOT NULL
         AND (d.command_id LIKE 'resume:%' OR d.command_id LIKE 'usage-resume:%'
-          OR (p.source = 'human' AND d.created_at > ${after ?? null}))
+          OR (p.source = 'human' AND (d.created_at > ${after ?? null}
+            OR d.provider_turn_id = ${reviewHead ?? null})))
       ORDER BY d.rowid`;
       const pending = native.pendingFor(id);
       return {
         ...evidence,
-        resumes,
+        resumes: resumes.map(({ available, ...resume }) => ({
+          ...resume,
+          available: available ? (JSON.parse(available) as string[]) : [],
+        })),
         incomplete: !!(fences.history || fences.exhausted || providers.hasIncompleteHistory?.(id)),
         blocked: !!(
           fences.blocked ||

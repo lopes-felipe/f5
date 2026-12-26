@@ -30,6 +30,26 @@ function mapper() {
 }
 
 describe("Grok background tasks", () => {
+  it("reserves an unmatched completion against its active turn before the ACK arrives", () => {
+    const { tasks, update } = mapper();
+    const completions = new GrokBackgroundTaskCompletions();
+    const notification = { sessionId: "session", update: { task_id: "shell-1" } };
+    completions.remember(notification, turnId, tasks);
+    expect(completions.reserveUnacknowledged(tasks)[0]).toMatchObject({
+      type: "task.started",
+      turnId,
+      payload: { taskId: "shell-1" },
+    });
+    completions.remember(notification, turnId, tasks);
+    expect(completions.reserveUnacknowledged(tasks)).toEqual([]);
+    expect(completions.drain(tasks, turnId)).toEqual([]);
+    expect(update(shell, { completions, turnId: undefined })[0]?.turnId).toBe(turnId);
+    expect(completions.drain(tasks)[0]).toMatchObject({
+      type: "task.completed",
+      turnId,
+      payload: { disposition: "unobserved" },
+    });
+  });
   it("keeps an unmatched completion through settlement until a late ACK arrives", () => {
     const { tasks, update } = mapper();
     const completions = new GrokBackgroundTaskCompletions();
@@ -55,13 +75,14 @@ describe("Grok background tasks", () => {
           task_snapshot: { exit_code: 2, output: "failed\nmore" },
         },
       };
-      if (early) completions.remember(failure);
+      if (early) completions.remember(failure, turnId, tasks);
       expect(update(shell, { completions, toolCallStatus: "inProgress" })[0]?.type).toBe(
         "task.started",
       );
       if (!early) completions.remember(failure);
       completions.remember({ sessionId: "session", update: { task_id: "shell-1" } });
       expect(tasks.has("shell-1")).toBe(true);
+      expect(completions.reserveUnacknowledged(tasks)).toEqual([]);
       expect(completions.drain(tasks, turnId)).toEqual([
         {
           type: "task.completed",
