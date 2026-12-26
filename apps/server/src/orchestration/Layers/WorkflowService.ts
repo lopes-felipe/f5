@@ -15,6 +15,7 @@ import {
   OrchestrationProposedPlanId,
   PlanningWorkflowId,
   type PlanningWorkflow,
+  type ThreadCompaction,
   ThreadId,
   type ThreadTurnStartCommand,
   TurnId,
@@ -117,6 +118,7 @@ import {
   buildImplementationPrompt,
   buildImplementationRevisionPrompt,
   buildReviewPrompt,
+  buildPreReviewCondensePrompt,
   buildRevisionPrompt,
 } from "../workflowPrompts.ts";
 import {
@@ -132,6 +134,7 @@ import {
   WORKFLOW_MIN_PLAN_CHAR_BUDGET,
   WORKFLOW_RENDERED_MESSAGE_CHAR_LIMIT,
   workflowContextTarget,
+  workflowArtifactFit,
   workflowPromptFit,
 } from "../workflowSharedUtils.ts";
 import { applyWorkflowTurnCost, workflowBudgetError } from "../workflowBudget.ts";
@@ -351,6 +354,26 @@ export const makeWorkflowService = Effect.gen(function* () {
       }),
     );
 
+  // Delivery checks and dispatch can outlive a sibling's recovery. Commit only
+  // the branch that advanced and return the merged state to the next retry step.
+  const savePlanningBranch = (workflow: PlanningWorkflow, branchId: WorkflowBranchId) =>
+    withWorkflowGate(
+      workflow.id,
+      Effect.gen(function* () {
+        const current = yield* readWorkflow(orchestrationEngine, workflow.id);
+        if (!current || isArchivedWorkflow(current) || isDeletedWorkflow(current))
+          return current ?? workflow;
+        const branch = requirePlanningBranch(workflow, branchId);
+        const next = {
+          ...updatePlanningBranch(current, branchId, () => branch),
+          updatedAt:
+            current.updatedAt > workflow.updatedAt ? current.updatedAt : workflow.updatedAt,
+        };
+        yield* writeWorkflow(next);
+        return next;
+      }),
+    );
+
   /**
    * Fail one branch's revision visibly (error with Retry), unless the branch moved
    * on since `input.workflow` was read. The sibling branch is left alone.
@@ -369,6 +392,7 @@ export const makeWorkflowService = Effect.gen(function* () {
         if (
           isArchivedWorkflow(current) ||
           branch.status !== expected.status ||
+          branch.revisionCompactionId !== expected.revisionCompactionId ||
           branch.updatedAt !== expected.updatedAt ||
           branch.planTurnId !== expected.planTurnId
         ) {
@@ -400,8 +424,29 @@ export const makeWorkflowService = Effect.gen(function* () {
         input.branch.authorSlot,
         yield* getWorkflowProviders,
       );
-      const prepared = prepareRevisionTurn({ ...input, branch: { ...input.branch, authorSlot } });
+      const resolved = { ...input, branch: { ...input.branch, authorSlot } };
+      const prepared = prepareRevisionTurn(resolved);
       if ("rejection" in prepared) {
+        if (
+          prepared.canCompact &&
+          compactionService._tag === "Some" &&
+          !input.branch.revisionCompactionId &&
+          !priorFailure &&
+          input.originalPlanCreatedAt &&
+          !isDocumentWorkflow(input.workflow) &&
+          input.reviews.length === input.branch.reviews.length
+        ) {
+          // Check the actual resend, including the pinned plan, before spending a
+          // compaction on a prompt that cannot fit even in an empty conversation.
+          const at = new Date().toISOString();
+          const resend = prepareRevisionTurn({
+            ...resolved,
+            thread: { ...input.thread, estimatedContextTokens: 0, compaction: { createdAt: at } },
+          });
+          if ("command" in resend) {
+            return yield* startRevisionCompaction(input, at);
+          }
+        }
         const workflow = yield* rejectRevision(
           input,
           priorFailure ? `${priorFailure} ${prepared.rejection}` : prepared.rejection,
@@ -414,6 +459,56 @@ export const makeWorkflowService = Effect.gen(function* () {
       yield* baseOrchestrationEngine.dispatch(prepared.command);
       return { workflow: input.workflow, started: true };
     });
+
+  const startRevisionCompaction = (input: Parameters<typeof prepareRevisionTurn>[0], at: string) =>
+    withWorkflowGate(
+      input.workflow.id,
+      Effect.gen(function* () {
+        const current = yield* readWorkflow(orchestrationEngine, input.workflow.id);
+        const unchanged = { workflow: current ?? input.workflow, started: false };
+        if (!current || isArchivedWorkflow(current) || workflowBudgetError(current))
+          return unchanged;
+        const branch = requirePlanningBranch(current, input.branch.branchId);
+        if (
+          branch.status !== input.branch.status ||
+          branch.updatedAt !== input.branch.updatedAt ||
+          branch.planTurnId !== input.branch.planTurnId ||
+          branch.revisionCompactionId
+        )
+          return unchanged;
+        const requestId = stableWorkflowCommandId(
+          "compact-plan-revision",
+          current.id,
+          branch.branchId,
+          at,
+        );
+        const recovering = updatePlanningBranch(
+          markBranchRevising(current, branch.branchId, at),
+          branch.branchId,
+          (entry) => ({ ...entry, revisionCompactionId: requestId }),
+        );
+        yield* writeWorkflow(recovering);
+        const result = yield* baseOrchestrationEngine
+          .dispatch({
+            type: "thread.compact.request",
+            threadId: branch.authorThreadId,
+            commandId: requestId,
+            trigger: "automatic",
+            createdAt: at,
+          })
+          .pipe(Effect.result);
+        if (result._tag === "Failure") {
+          const failed = markBranchError(recovering, branch.branchId, {
+            stage: "revision",
+            updatedAt: at,
+            error: errorMessage(result.failure),
+          });
+          yield* writeWorkflow(failed);
+          return { workflow: failed, started: false };
+        }
+        return { workflow: recovering, started: true, compacting: true as const };
+      }),
+    );
 
   /**
    * Sends a condensing branch its condense turn, or fails the branch visibly (with Retry) when
@@ -704,7 +799,11 @@ export const makeWorkflowService = Effect.gen(function* () {
             detail: squashed instanceof Error ? squashed.message : Cause.pretty(cause),
             failedAt: new Date().toISOString(),
           });
-          if (failed) yield* upsertWorkflow(failed);
+          if (!failed) return;
+          const author =
+            input.kind === "authoring" && workflowForAuthorThread([failed], input.threadId);
+          if (author) yield* savePlanningBranch(failed, author.branchId);
+          else yield* upsertWorkflow(failed);
         }).pipe(
           Effect.catchCause((markCause) =>
             Effect.logError("WorkflowService.autoRetryDispatch failure could not be recorded", {
@@ -810,7 +909,7 @@ export const makeWorkflowService = Effect.gen(function* () {
             return;
           }
           const failedAt = new Date().toISOString();
-          yield* upsertWorkflow(
+          yield* savePlanningBranch(
             markPlanningReviewError(
               workflow,
               input.branchId,
@@ -818,6 +917,7 @@ export const makeWorkflowService = Effect.gen(function* () {
               `${input.originalError} | Automatic retry failed: ${Cause.pretty(cause)}`,
               failedAt,
             ),
+            input.branchId,
           );
           // The failed retry frees its slot; nothing else would admit the next queued review.
           const launchSnapshot = yield* orchestrationEngine.getReadModel();
@@ -1106,6 +1206,7 @@ export const makeWorkflowService = Effect.gen(function* () {
     readonly createdAt: string;
     /** Why the turn was rejected, when the caller already knows (the record itself is valid). */
     readonly validationError?: string;
+    readonly condenseBeforeReview?: boolean;
   }) =>
     Effect.gen(function* () {
       let workflow = input.workflow;
@@ -1150,6 +1251,10 @@ export const makeWorkflowService = Effect.gen(function* () {
       // time, so the record lands before any event the dispatch itself causes.
       const deferRejection = !isDocumentWorkflow(workflow);
       const beforeRejection = { workflow, branch };
+      const saveRepairError = (failed: PlanningWorkflow) =>
+        input.branchId
+          ? savePlanningBranch(failed, input.branchId).pipe(Effect.asVoid)
+          : upsertWorkflow(failed);
       // A repair turn that cannot be dispatched fails its stage visibly (with Retry) instead
       // of leaving it running with no turn. Returns whether the turn was dispatched.
       const dispatchRepair = <A, E, R>(
@@ -1166,7 +1271,7 @@ export const makeWorkflowService = Effect.gen(function* () {
                   cause: Cause.pretty(cause),
                 }).pipe(
                   Effect.andThen(
-                    upsertWorkflow(failed("The format repair turn could not be started.")),
+                    saveRepairError(failed("The format repair turn could not be started.")),
                   ),
                   Effect.as(Option.none()),
                 ),
@@ -1194,7 +1299,7 @@ export const makeWorkflowService = Effect.gen(function* () {
             : (branch.authorFormatRepairAttempts ?? 0)
           : (workflow.merge.formatRepairAttempts ?? 0)) < 1
       ) {
-        yield* upsertWorkflow(
+        yield* saveRepairError(
           branch && input.branchId
             ? markBranchError(workflow, input.branchId, {
                 error: budgetError.message,
@@ -1212,7 +1317,7 @@ export const makeWorkflowService = Effect.gen(function* () {
             ? (branch.revisionFormatRepairAttempts ?? 0)
             : (branch.authorFormatRepairAttempts ?? 0);
         if (formatRepairAttempts >= 1) {
-          yield* upsertWorkflow(
+          yield* saveRepairError(
             markBranchError(workflow, input.branchId, {
               error,
               stage,
@@ -1227,7 +1332,10 @@ export const makeWorkflowService = Effect.gen(function* () {
           ...retryBase.branch!,
           ...(stage === "revision"
             ? { revisionFormatRepairAttempts: formatRepairAttempts + 1 }
-            : { authorFormatRepairAttempts: formatRepairAttempts + 1 }),
+            : {
+                authorFormatRepairAttempts: formatRepairAttempts + 1,
+                condenseBeforeReview: input.condenseBeforeReview ?? false,
+              }),
           // A condense repair is a new command, saved with the branch so a restart before its
           // dispatch resends the repair rather than the original condense turn.
           ...(retryBase.branch!.condenseTargetChars != null
@@ -1237,12 +1345,14 @@ export const makeWorkflowService = Effect.gen(function* () {
             : {}),
           updatedAt: input.createdAt,
         };
-        const retryWorkflow: PlanningWorkflow = {
-          ...updatePlanningBranch(retryBase.workflow, input.branchId, () => repairedBranch),
-          updatedAt: input.createdAt,
-        };
+        const retryWorkflow = yield* savePlanningBranch(
+          {
+            ...updatePlanningBranch(retryBase.workflow, input.branchId, () => repairedBranch),
+            updatedAt: input.createdAt,
+          },
+          input.branchId,
+        );
         const retryBranch = requirePlanningBranch(retryWorkflow, input.branchId);
-        yield* upsertWorkflow(retryWorkflow);
         const retry: WorkflowRetryContext = {
           kind: "retry",
           formatRepair: true,
@@ -1298,7 +1408,7 @@ export const makeWorkflowService = Effect.gen(function* () {
         )?.planMarkdown;
         const reviews = yield* reviewFeedbackForBranch(workflow, branch, input.snapshot);
         if (!originalPlan || reviews.length === 0) {
-          yield* upsertWorkflow(
+          yield* saveRepairError(
             markBranchError(retryWorkflow, input.branchId, {
               error: `${error} Revision inputs could not be reconstructed.`,
               stage,
@@ -1891,6 +2001,80 @@ export const makeWorkflowService = Effect.gen(function* () {
       return dispatched;
     });
 
+  const finishRevisionCompaction = (
+    workflow: PlanningWorkflow,
+    branch: WorkflowBranch,
+    snapshot: OrchestrationReadModel,
+    failure?: string,
+  ) =>
+    Effect.gen(function* () {
+      const thread = snapshot.threads.find((entry) => entry.id === branch.authorThreadId);
+      const at = new Date().toISOString();
+      const fail = (error: string) => rejectRevision({ workflow, branch, createdAt: at }, error);
+      if (failure) return yield* fail(failure);
+      // The native record can precede the terminal turn and session events.
+      // Only a completion from our own request can release the revision.
+      if (
+        !thread?.compaction ||
+        !thread.activities.some(
+          ({ kind, payload }) =>
+            kind === "thread.compaction.completed" &&
+            !!payload &&
+            typeof payload === "object" &&
+            "requestId" in payload &&
+            payload.requestId === branch.revisionCompactionId,
+        ) ||
+        thread.latestTurn?.state === "running" ||
+        hasRunningSessionTurn(thread) ||
+        thread.session?.status === "starting"
+      )
+        return workflow;
+      const plan = thread.proposedPlans.find((entry) => entry.turnId === branch.planTurnId);
+      const reviews = yield* reviewFeedbackForBranch(workflow, branch, snapshot);
+      if (!plan || !reviews.length || reviews.length !== branch.reviews.length)
+        return yield* fail(
+          "The saved plan or reviews are missing after compaction. Retry the revision.",
+        );
+      const next = yield* withWorkflowGate(
+        workflow.id,
+        Effect.gen(function* () {
+          const current = yield* readWorkflow(orchestrationEngine, workflow.id);
+          if (!current || isArchivedWorkflow(current)) return null;
+          const latest = requirePlanningBranch(current, branch.branchId);
+          if (
+            latest.revisionCompactionId !== branch.revisionCompactionId ||
+            latest.status !== "revising" ||
+            latest.planTurnId !== branch.planTurnId
+          )
+            return null;
+          const resumed = {
+            ...updatePlanningBranch(current, branch.branchId, (entry) => ({
+              ...entry,
+              revisionCompactionId: null,
+              updatedAt: at,
+            })),
+            updatedAt: at,
+          };
+          yield* writeWorkflow(resumed);
+          return resumed;
+        }),
+      );
+      if (!next) return workflow;
+      const input = {
+        workflow: next,
+        branch: requirePlanningBranch(next, branch.branchId),
+        createdAt: at,
+        thread,
+        reviews,
+        originalPlanMarkdown: plan.planMarkdown,
+        originalPlanCreatedAt: plan.createdAt,
+      };
+      return yield* dispatchRevisionTurn(input).pipe(
+        Effect.map((result) => result.workflow),
+        Effect.catch((error) => rejectRevision(input, errorMessage(error))),
+      );
+    });
+
   const maybeStartRevisions = (
     workflow: PlanningWorkflow,
     snapshot: OrchestrationReadModel,
@@ -1930,9 +2114,10 @@ export const makeWorkflowService = Effect.gen(function* () {
           // A condensing branch resumes its condense turn, which needs no reviews.
           if (branch.condenseTargetChars != null)
             return { branch, thread, condense: true as const };
-          const originalPlanMarkdown = thread?.proposedPlans.find(
+          const originalPlan = thread?.proposedPlans.find(
             (plan) => plan.turnId === branch.planTurnId,
-          )?.planMarkdown;
+          );
+          const originalPlanMarkdown = originalPlan?.planMarkdown;
           const reviews = yield* reviewFeedbackForBranch(workflow, branch, snapshot);
           if (!reviews.length || (behavior.templateVersion === 2 && !originalPlanMarkdown)) {
             return null;
@@ -1940,6 +2125,7 @@ export const makeWorkflowService = Effect.gen(function* () {
           return {
             branch,
             thread,
+            originalPlanCreatedAt: originalPlan?.createdAt,
             originalPlanMarkdown:
               originalPlanMarkdown ?? "# Original plan unavailable (legacy workflow)",
             reviews,
@@ -1961,6 +2147,7 @@ export const makeWorkflowService = Effect.gen(function* () {
           Effect.gen(function* () {
             if (!input) return;
             const { branch, thread } = input;
+            if (branch.revisionCompactionId) return;
             const existingDelivery = behavior.idempotentStageSetup
               ? yield* deliveryForStage(branch.authorThreadId, branch.updatedAt)
               : null;
@@ -2505,6 +2692,7 @@ export const makeWorkflowService = Effect.gen(function* () {
         null;
       if (authorBranchId) {
         const branch = requirePlanningBranch(workflow, authorBranchId);
+        if (branch.revisionCompactionId) return workflow;
         if (branch.status === "plan_saved" || branch.status === "revised") {
           const pinnedTurnId =
             branch.status === "revised" ? branch.revisionTurnId : branch.planTurnId;
@@ -2552,10 +2740,9 @@ export const makeWorkflowService = Effect.gen(function* () {
                   turnId: replacementTurnId,
                   updatedAt,
                 });
-          if (nextWorkflow !== workflow) {
-            yield* upsertWorkflow(nextWorkflow);
-          }
-          return nextWorkflow;
+          return nextWorkflow === workflow
+            ? workflow
+            : yield* savePlanningBranch(nextWorkflow, authorBranchId);
         }
 
         const turnId = getFinishedLatestTurnId(thread);
@@ -2648,7 +2835,21 @@ export const makeWorkflowService = Effect.gen(function* () {
             planMarkdown === undefined
               ? null
               : planReviewFitError(workflow, authorBranchId, planMarkdown, turnId);
-          if (reviewFitError) {
+          // Ask once, before paying for reviews, when even the draft alone
+          // exceeds this author's remaining revision budget. A long plan that
+          // still fits is left alone, as is a valid replacement draft.
+          const condenseBeforeReview =
+            !!planMarkdown &&
+            !isDocumentWorkflow(workflow) &&
+            workflow.templateVersion === 2 &&
+            !branch.authorFormatRepairAttempts &&
+            planMarkdown.length > workflowPlanEvenShare(workflow) &&
+            !workflowArtifactFit({
+              artifacts: [planMarkdown],
+              targetSlot: branch.authorSlot,
+              thread,
+            }).fits;
+          if (reviewFitError || condenseBeforeReview) {
             if (branch.status === "error") return workflow;
             yield* retryOrFailInvalidPlanCapture({
               workflow,
@@ -2657,7 +2858,9 @@ export const makeWorkflowService = Effect.gen(function* () {
               turnId,
               branchId: authorBranchId,
               createdAt: updatedAt,
-              validationError: reviewFitError,
+              validationError:
+                reviewFitError ?? "The draft exceeds the author's remaining revision budget.",
+              condenseBeforeReview,
             });
             return workflow;
           }
@@ -2672,10 +2875,9 @@ export const makeWorkflowService = Effect.gen(function* () {
               turnId,
               updatedAt,
             });
-        if (nextWorkflow !== workflow) {
-          yield* upsertWorkflow(nextWorkflow);
-        }
-        return nextWorkflow;
+        return nextWorkflow === workflow
+          ? workflow
+          : yield* savePlanningBranch(nextWorkflow, authorBranchId);
       }
 
       const reviewMatch = workflowForReviewThread([workflow], threadId);
@@ -2704,10 +2906,9 @@ export const makeWorkflowService = Effect.gen(function* () {
           finishedTurn.turnId,
           finishedTurn.assistantMessageId,
         );
-        if (nextWorkflow !== workflow) {
-          yield* upsertWorkflow(nextWorkflow);
-        }
-        return nextWorkflow;
+        return nextWorkflow === workflow
+          ? workflow
+          : yield* savePlanningBranch(nextWorkflow, reviewMatch.branchId);
       }
 
       if (
@@ -4373,6 +4574,16 @@ export const makeWorkflowService = Effect.gen(function* () {
       let latestSnapshot = snapshot;
       const legacyReviewErrors = new Map<WorkflowBranchId, string>();
 
+      // Recovery jobs are local to the old server. Leave interrupted attempts
+      // retryable rather than starting a second native mutation on boot.
+      for (const branch of planningBranches(workflow)) {
+        if (!branch.revisionCompactionId) continue;
+        reconciledWorkflow = yield* rejectRevision(
+          { workflow: reconciledWorkflow, branch, createdAt: updatedAt },
+          "Context recovery was interrupted by a restart. Retry the revision.",
+        );
+      }
+
       for (const branchId of planningBranchIds(workflow)) {
         const branch = requirePlanningBranch(reconciledWorkflow, branchId);
         if (branch.status !== "error" || branch.errorStage !== null) {
@@ -4755,6 +4966,30 @@ export const makeWorkflowService = Effect.gen(function* () {
 
   const handleDomainEvent = (event: OrchestrationEvent) =>
     Effect.gen(function* () {
+      if (
+        event.type === "thread.activity-appended" &&
+        (event.payload.activity.kind === "thread.compaction.failed" ||
+          event.payload.activity.kind === "thread.compaction.completed")
+      ) {
+        const payload = event.payload.activity.payload;
+        if (!payload || typeof payload !== "object" || !("requestId" in payload)) return;
+        const snapshot = yield* orchestrationEngine.getReadModel();
+        const match = workflowForAuthorThread(snapshot.planningWorkflows, event.payload.threadId);
+        if (!match) return;
+        const branch = requirePlanningBranch(match.workflow, match.branchId);
+        if (branch.revisionCompactionId && branch.revisionCompactionId === payload.requestId)
+          yield* finishRevisionCompaction(
+            match.workflow,
+            branch,
+            snapshot,
+            event.payload.activity.kind === "thread.compaction.completed"
+              ? undefined
+              : "detail" in payload
+                ? String(payload.detail)
+                : "Context recovery failed. Retry the revision.",
+          );
+        return;
+      }
       // Partial messages cannot complete a stage. Avoid snapshot and delivery reads
       // for token deltas across all threads, including unrelated workflows.
       if (
@@ -4775,6 +5010,22 @@ export const makeWorkflowService = Effect.gen(function* () {
       ) {
         const snapshot = yield* orchestrationEngine.getReadModel();
         const threadId = event.payload.threadId as ThreadId;
+        const author = workflowForAuthorThread(snapshot.planningWorkflows, threadId);
+        if (author) {
+          const branch = requirePlanningBranch(author.workflow, author.branchId);
+          if (branch.revisionCompactionId) {
+            const current =
+              event.type === "thread.session-set"
+                ? yield* recordWorkflowTurnCost(
+                    author.workflow,
+                    event.payload.session.turnCostUsd,
+                    event.occurredAt,
+                  )
+                : author.workflow;
+            yield* finishRevisionCompaction(current, branch, snapshot);
+            return;
+          }
+        }
         const applying = workflowForImplementationThread(
           snapshot.planningWorkflows,
           threadId,
@@ -5379,7 +5630,7 @@ export const makeWorkflowService = Effect.gen(function* () {
                 requirePlanningBranch(retryWorkflow, reviewMatch.branchId).reviews.find(
                   (entry) => entry.threadId === event.payload.threadId,
                 )?.retryCount ?? 0;
-              yield* upsertWorkflow(retryWorkflow);
+              yield* savePlanningBranch(retryWorkflow, reviewMatch.branchId);
               yield* forkPlanningReviewAutoRetry({
                 workflowId: retryWorkflow.id,
                 branchId: reviewMatch.branchId,
@@ -5397,7 +5648,7 @@ export const makeWorkflowService = Effect.gen(function* () {
               formatSessionError(event.payload.session, "Review failed."),
               event.occurredAt,
             );
-            yield* upsertWorkflow(failedReviewWorkflow);
+            yield* savePlanningBranch(failedReviewWorkflow, reviewMatch.branchId);
             if (failedReviewWorkflow !== baseWorkflow) {
               // A failed review frees a slot: admit the next pending review of the mesh.
               const launchSnapshot = yield* orchestrationEngine.getReadModel();
@@ -5432,7 +5683,7 @@ export const makeWorkflowService = Effect.gen(function* () {
                 retryWorkflow,
                 authorMatch.branchId,
               ).retryCount;
-              yield* upsertWorkflow(retryWorkflow);
+              yield* savePlanningBranch(retryWorkflow, authorMatch.branchId);
               yield* forkAutoRetry({
                 kind: "authoring",
                 workflowId: retryWorkflow.id,
@@ -5483,12 +5734,13 @@ export const makeWorkflowService = Effect.gen(function* () {
               return;
             }
 
-            yield* upsertWorkflow(
+            yield* savePlanningBranch(
               markBranchError(baseWorkflow, authorMatch.branchId, {
                 error: formatSessionError(event.payload.session, "Authoring failed."),
                 stage: branch.status === "revising" ? "revision" : "authoring",
                 updatedAt: event.occurredAt,
               }),
+              authorMatch.branchId,
             );
             return;
           }
@@ -6414,6 +6666,18 @@ export const makeWorkflowService = Effect.gen(function* () {
           continue;
         }
         const plan = revisionPlanByThread.get(threadId);
+        // The last accepted send can be an ordinary message that woke an idle
+        // author before compaction. It cannot stand in for a revision delivery.
+        if (plan && delivery.state === "accepted" && !delivery.commandId.startsWith("workflow:")) {
+          const thread = snapshot.threads.find((entry) => entry.id === threadId);
+          if (
+            thread?.compaction &&
+            thread.compaction.createdAt > delivery.createdAt &&
+            !hasRunningSessionTurn(thread) &&
+            thread.latestTurn?.state !== "running"
+          )
+            continue;
+        }
         // A delivery that produced or predates the reviewed plan belongs to authoring.
         if (
           plan &&
@@ -6594,7 +6858,7 @@ export const makeWorkflowService = Effect.gen(function* () {
           );
           if (completedWorkflow === retriedWorkflow) {
             retriedWorkflow = setReviewRunning(retriedWorkflow, branchId, review.threadId);
-            yield* upsertWorkflow(retriedWorkflow);
+            retriedWorkflow = yield* savePlanningBranch(retriedWorkflow, branchId);
           } else {
             retriedWorkflow = completedWorkflow;
           }
@@ -6630,7 +6894,7 @@ export const makeWorkflowService = Effect.gen(function* () {
               ...updatePlanningBranch(retriedWorkflow, branchId, () => nextBranch),
               updatedAt,
             };
-            yield* upsertWorkflow(retriedWorkflow);
+            retriedWorkflow = yield* savePlanningBranch(retriedWorkflow, branchId);
           } else {
             retriedWorkflow = completedWorkflow;
           }
@@ -7055,6 +7319,7 @@ export const makeWorkflowService = Effect.gen(function* () {
             ...updatePlanningBranch(retriedWorkflow, branchId, () => repairedBranch),
             updatedAt,
           };
+          retriedWorkflow = yield* savePlanningBranch(retriedWorkflow, branchId);
         }
         for (const review of originalBranch.reviews) {
           if (
@@ -7076,7 +7341,7 @@ export const makeWorkflowService = Effect.gen(function* () {
               allowPossibleDuplicate: input.allowPossibleDuplicate ?? false,
             });
             retriedWorkflow = setReviewPending(retriedWorkflow, branchId, review.threadId);
-            yield* upsertWorkflow(retriedWorkflow);
+            retriedWorkflow = yield* savePlanningBranch(retriedWorkflow, branchId);
             continue;
           }
           if (mode === "queued" || mode === "retry") {
@@ -7087,7 +7352,7 @@ export const makeWorkflowService = Effect.gen(function* () {
                 review.threadId,
                 originalBranch.error,
               );
-              yield* upsertWorkflow(retriedWorkflow);
+              retriedWorkflow = yield* savePlanningBranch(retriedWorkflow, branchId);
             }
             continue;
           }
@@ -7103,7 +7368,7 @@ export const makeWorkflowService = Effect.gen(function* () {
               continue;
             }
             retriedWorkflow = setReviewRunning(retriedWorkflow, branchId, review.threadId);
-            yield* upsertWorkflow(retriedWorkflow);
+            retriedWorkflow = yield* savePlanningBranch(retriedWorkflow, branchId);
             continue;
           }
           // Requeue rather than dispatch: the launcher keeps the running-review cap and
@@ -7114,7 +7379,7 @@ export const makeWorkflowService = Effect.gen(function* () {
             priorFailure: review.error ?? undefined,
           });
           retriedWorkflow = setReviewPending(retriedWorkflow, branchId, review.threadId);
-          yield* upsertWorkflow(retriedWorkflow);
+          retriedWorkflow = yield* savePlanningBranch(retriedWorkflow, branchId);
         }
 
         if (originalStage !== "authoring" && originalStage !== "revision") {
@@ -7158,7 +7423,7 @@ export const makeWorkflowService = Effect.gen(function* () {
             })),
             updatedAt,
           };
-          yield* upsertWorkflow(retriedWorkflow);
+          retriedWorkflow = yield* savePlanningBranch(retriedWorkflow, branchId);
           condenseRetried = true;
           continue;
         }
@@ -7193,7 +7458,7 @@ export const makeWorkflowService = Effect.gen(function* () {
             ...updatePlanningBranch(retriedWorkflow, branchId, () => nextBranch),
             updatedAt,
           };
-          yield* upsertWorkflow(retriedWorkflow);
+          retriedWorkflow = yield* savePlanningBranch(retriedWorkflow, branchId);
           continue;
         }
         if (originalStage === "authoring") {
@@ -7253,8 +7518,9 @@ export const makeWorkflowService = Effect.gen(function* () {
               priorFailure: originalBranch.error ?? undefined,
             },
           });
-          if (!revisionOutcome.started) {
+          if (!revisionOutcome.started || "compacting" in revisionOutcome) {
             retriedWorkflow = revisionOutcome.workflow;
+            if (revisionOutcome.started) handledRevisionThreads.add(originalBranch.authorThreadId);
             continue;
           }
           handledRevisionThreads.add(originalBranch.authorThreadId);
@@ -7263,23 +7529,10 @@ export const makeWorkflowService = Effect.gen(function* () {
           ...updatePlanningBranch(retriedWorkflow, branchId, () => nextBranch),
           updatedAt,
         };
-        yield* upsertWorkflow(retriedWorkflow);
+        retriedWorkflow = yield* savePlanningBranch(retriedWorkflow, branchId);
       }
 
-      if (
-        (reviewRetries.size > 0 || requeuedReviewDeliveries.size > 0) &&
-        !retriesLegacyReviewSetup
-      ) {
-        yield* maybeStartReviews(retriedWorkflow, snapshot, updatedAt, reviewRetries);
-        const refreshed = yield* orchestrationEngine.getReadModel();
-        retriedWorkflow =
-          refreshed.planningWorkflows.find((entry) => entry.id === retriedWorkflow.id) ??
-          retriedWorkflow;
-      }
-
-      if (retriesLegacyReviewSetup) {
-        // The launcher reads the stored record, so the repaired branches are saved first.
-        yield* upsertWorkflow(retriedWorkflow);
+      if (reviewRetries.size > 0 || requeuedReviewDeliveries.size > 0 || retriesLegacyReviewSetup) {
         yield* maybeStartReviews(retriedWorkflow, snapshot, updatedAt, reviewRetries);
         const refreshed = yield* orchestrationEngine.getReadModel();
         retriedWorkflow =
@@ -7728,13 +7981,15 @@ function startAuthoringTurn({
 }) {
   const budgetError = workflowBudgetError(workflow);
   if (budgetError) return Effect.fail(budgetError);
-  const prompt = (isDocumentWorkflow(workflow) ? buildDocumentAuthorPrompt : buildAuthorPrompt)({
-    workflow,
-    branch,
-    authorSlot: branch.authorSlot,
-    retry,
-    targetPlanChars: workflowPlanSoftTarget(workflow),
-  });
+  const prompt = branch.condenseBeforeReview
+    ? buildPreReviewCondensePrompt(workflowPlanSoftTarget(workflow))
+    : (isDocumentWorkflow(workflow) ? buildDocumentAuthorPrompt : buildAuthorPrompt)({
+        workflow,
+        branch,
+        authorSlot: branch.authorSlot,
+        retry,
+        targetPlanChars: workflowPlanSoftTarget(workflow),
+      });
   const promptError = workflowPromptInvariant({
     workflow,
     prompt,
@@ -7892,24 +8147,28 @@ export function prepareRevisionTurn({
   }>;
   thread?:
     | (WorkflowFitThread & {
-        readonly compaction?: { readonly createdAt: string } | null;
+        readonly compaction?: Pick<ThreadCompaction, "createdAt" | "kind"> | null;
       })
     | undefined;
   createdAt: string;
   retry?: WorkflowRetryContext;
   /** When the reviewed plan was produced; a retry resends it only after a later compaction. */
   originalPlanCreatedAt?: string | undefined;
-}): { readonly command: ThreadTurnStartCommand } | { readonly rejection: string } {
+}):
+  | { readonly command: ThreadTurnStartCommand }
+  | { readonly rejection: string; readonly canCompact?: boolean } {
   const budgetError = workflowBudgetError(workflow);
   if (budgetError) return { rejection: budgetError.detail };
-  // Only a manual retry passes the pinned plan's time, and the plan travels again
-  // only when the author thread was compacted past it, format retries included.
-  // Automatic format repair runs in a thread that still holds the plan.
+  // A compacted conversation may no longer contain the plan the reviewers saw.
   const includeOriginalPlan =
-    retry?.kind === "retry" &&
     originalPlanCreatedAt !== undefined &&
     !!thread?.compaction &&
     thread.compaction.createdAt > originalPlanCreatedAt;
+  if (includeOriginalPlan && thread.compaction.kind === "native" && !thread.estimatedContextTokens)
+    return {
+      rejection:
+        "Context usage is unknown after native compaction. Retry when the author reports usage.",
+    };
   const documentType = planningWorkflowDocumentType(workflow);
   const renderRevisionPrompt = (promptReviews: typeof reviews) =>
     (documentType ? buildDocumentRevisionPrompt : buildRevisionPrompt)({
@@ -7959,20 +8218,34 @@ export function prepareRevisionTurn({
       rejection: `The reviewed ${documentType ? "draft" : "plan"} and its reviews (${prompt.length.toLocaleString("en-US")} characters) no longer fit in one message now that the Branch ${branch.branchId.toUpperCase()} author conversation was compacted. Revise it manually in that thread, or restart the workflow with shorter reviews.`,
     };
   }
+  const artifacts = [
+    originalPlanMarkdown,
+    ...renderedReviews.map((review) => review.reviewMarkdown),
+  ];
   const promptError = workflowPromptInvariant({
     workflow,
     prompt,
-    artifacts: [originalPlanMarkdown, ...renderedReviews.map((review) => review.reviewMarkdown)],
+    artifacts,
     targetSlot: branch.authorSlot,
     artifactLabel: "Revision inputs",
     artifactBudgetRecovery: `Compact the Branch ${branch.branchId.toUpperCase()} author conversation, then retry.`,
     ...(thread ? { thread } : {}),
   });
-  if (promptError) return { rejection: promptError.detail };
+  if (promptError)
+    return {
+      rejection: promptError.detail,
+      canCompact:
+        !includeOriginalPlan &&
+        prompt.length <= WORKFLOW_RENDERED_MESSAGE_CHAR_LIMIT &&
+        !!thread &&
+        !workflowArtifactFit({ artifacts, targetSlot: branch.authorSlot, thread }).fits,
+    };
   const attemptKey =
     retry?.kind === "retry"
       ? `retry:${branch.retryCount}:${branch.revisionFormatRepairAttempts ?? 0}:${createdAt}`
-      : "initial";
+      : includeOriginalPlan
+        ? `compacted:${thread.compaction.createdAt}`
+        : "initial";
   const command: ThreadTurnStartCommand = {
     type: "thread.turn.start",
     commandId: stableWorkflowCommandId(

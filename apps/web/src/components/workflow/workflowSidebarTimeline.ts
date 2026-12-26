@@ -263,9 +263,11 @@ function deriveRevisionPhase(workflow: PlanningWorkflow): TimelinePhase {
     steps: branches.map((branch) => ({
       key: `revision-${branch.branchId}`,
       label:
-        branch.status === "revising" && branch.condenseTargetChars != null
-          ? `Branch ${workflowParticipantLabel(branch.branchId)} (condensing for merge)`
-          : `Branch ${workflowParticipantLabel(branch.branchId)}`,
+        branch.status === "revising" && branch.revisionCompactionId
+          ? `Branch ${workflowParticipantLabel(branch.branchId)} (compacting)`
+          : branch.status === "revising" && branch.condenseTargetChars != null
+            ? `Branch ${workflowParticipantLabel(branch.branchId)} (condensing for merge)`
+            : `Branch ${workflowParticipantLabel(branch.branchId)}`,
       threadId: branch.authorThreadId,
       turnId: branch.revisionTurnId,
       state: branchRevisionStepState(branch),

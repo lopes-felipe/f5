@@ -45,6 +45,14 @@ Aim to keep the complete ${artifact} under ${targetPlanChars} characters (about 
 const PLAN_SUBMISSION_REQUIREMENT =
   "Submit the complete final plan in exactly one nonempty <proposed_plan> block, with each delimiter on its own line and no text outside the block. Claude may instead submit it through ExitPlanMode. Waiting messages and progress updates are not plan submissions. Wait for delegated work and incorporate its results before submitting.";
 
+export function buildPreReviewCondensePrompt(targetChars: number): string {
+  return joinPromptSections([
+    "Condense the plan you just submitted before it goes to review. Keep all decisions, constraints, file references, and verification steps. Remove repetition and long examples. Do not repeat the investigation or modify any files.",
+    planLengthLimitSection(targetChars),
+    PLAN_SUBMISSION_REQUIREMENT,
+  ]);
+}
+
 export function buildAuthorPromptSections(input: {
   readonly workflow: PlanningWorkflow;
   readonly branch: WorkflowBranch;

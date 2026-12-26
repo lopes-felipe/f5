@@ -2746,6 +2746,29 @@ routing.layer("ProviderServiceLive routing", (it) => {
     }),
   );
 
+  it.effect("resumes an idle Codex cursor for compaction without a wake-up turn", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService;
+      const threadId = asThreadId("thread-resume-compact");
+      const session = yield* provider.startSession(threadId, {
+        provider: "codex",
+        threadId,
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+      });
+      yield* routing.codex.stopAll();
+      routing.codex.startSession.mockClear();
+      routing.codex.sendTurn.mockClear();
+      yield* provider.resumeForCompaction!(threadId);
+      assert.equal(routing.codex.startSession.mock.calls.length, 1);
+      assert.deepEqual(
+        routing.codex.startSession.mock.calls[0]?.[0].resumeCursor,
+        session.resumeCursor,
+      );
+      assert.equal(routing.codex.sendTurn.mock.calls.length, 0);
+    }),
+  );
+
   it.effect("routes provider thread reads and recovers stale sessions before reading", () =>
     Effect.gen(function* () {
       const provider = yield* ProviderService;
@@ -4194,6 +4217,67 @@ it.effect("does not mark an accepted running usage recovery for another restart 
     );
   }).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it.effect("only admits trusted planning compaction on a resumed read-only Codex author", () => {
+  const codex = makeFakeCodexAdapter();
+  const dispatch = vi.fn(() => Effect.succeed({ native: true }));
+  const adapter = {
+    ...codex.adapter,
+    capabilities: { ...codex.adapter.capabilities, enforcesReadOnlyWorkflow: true },
+    executeNativeOperation: dispatch,
+    getSessionDiscovery: () =>
+      Effect.succeed({
+        outcome: "discovered" as const,
+        executableVersion: "0.166.0",
+      }),
+  };
+  const layer = makeProviderServiceLayerForAdapters(new Map([["codex", adapter]])).pipe(
+    Layer.provideMerge(SqlitePersistenceMemory),
+  );
+  return Effect.gen(function* () {
+    const provider = yield* ProviderService;
+    const threadId = asThreadId("revision-compact");
+    yield* provider.startSession(threadId, {
+      threadId,
+      provider: "codex",
+      runtimeMode: "full-access",
+      cwd: process.cwd(),
+      workflowExecutionProfile: "attended-readonly",
+    });
+    yield* codex.stopAll();
+    const capabilities = yield* provider.resumeForCompaction!(threadId);
+    const input = {
+      threadId,
+      generation: capabilities!.generation,
+      operationId: "manual",
+      command: { kind: "compact" as const },
+    };
+    const execute = provider.nativeOperations!.executeWithApply!;
+    const refused = yield* Effect.flip(execute(input, () => Effect.void));
+    assert.match(refused.message, /unavailable during a workflow stage/);
+    const other = yield* Effect.flip(
+      execute(
+        {
+          ...input,
+          operationId: "other",
+          command: { kind: "fork", targetThreadId: asThreadId("target"), cwd: process.cwd() },
+        },
+        () => Effect.void,
+        undefined,
+        { planningRevision: true },
+      ),
+    );
+    assert.match(other.message, /unavailable during a workflow stage/);
+    const record = yield* execute(
+      { ...input, operationId: "revision" },
+      () => Effect.void,
+      undefined,
+      { planningRevision: true },
+    );
+    assert.equal(record.state, "completed");
+    assert.equal(dispatch.mock.calls.length, 1);
+  }).pipe(Effect.provide(layer));
+});
 
 it.effect(
   "returns durable admission before native settlement and keeps list polling read-only",
