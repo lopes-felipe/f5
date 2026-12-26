@@ -400,6 +400,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         threadId,
       );
       const appServerCommand = buildCodexAppServerCommand({
+        cliVersion,
         ...(codexOptions.modelProvider ? { modelProvider: codexOptions.modelProvider } : {}),
         ...(codexOptions.launchArgs ? { providerLaunchArgs: codexOptions.launchArgs } : {}),
         environment: childEnvironment,
@@ -409,14 +410,11 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         ...(input.disablePlugins ? { disablePlugins: true } : {}),
         // File credentials and pinned project markers keep the home's sign-in and the project
         // rules guard exact (CodexReadOnlyHome.ts).
-        ...(readOnlySourceHome
-          ? {
-              extraConfigArgs: await codexReadOnlyStageConfigArgs(
-                readOnlySourceHome,
-                childEnvironment,
-              ),
-            }
-          : {}),
+        extraConfigArgs: [
+          ...(readOnlySourceHome
+            ? await codexReadOnlyStageConfigArgs(readOnlySourceHome, childEnvironment)
+            : []),
+        ],
       });
       if (appServerCommand.dropped.length > 0) {
         await this.runPromise(

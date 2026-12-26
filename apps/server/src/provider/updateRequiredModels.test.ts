@@ -21,7 +21,15 @@ describe("model update notices", () => {
     expect(
       withUpdateRequiredModels(snapshot("codex", "0.152.0")).updateRequiredModels,
     ).toContainEqual({ slug: "gpt-6.1-sol", name: "GPT-6.1 Sol", minVersion: "0.153.0" });
-    expect(withUpdateRequiredModels(snapshot("codex", "0.155.0")).updateRequiredModels).toEqual([]);
+    expect(
+      withUpdateRequiredModels(snapshot("codex", "0.170.0")).updateRequiredModels,
+    ).toHaveLength(4);
+    expect(
+      withUpdateRequiredModels(snapshot("codex", "0.171.0")).updateRequiredModels?.map(
+        (m) => m.slug,
+      ),
+    ).toEqual(["gpt-6.3-astra"]);
+    expect(withUpdateRequiredModels(snapshot("codex", "0.177.0")).updateRequiredModels).toEqual([]);
     expect(withUpdateRequiredModels(snapshot("codex", null)).updateRequiredModels).toEqual([]);
     expect(
       withUpdateRequiredModels(snapshot("claudeAgent", "2.1.1")).updateRequiredModels?.length,

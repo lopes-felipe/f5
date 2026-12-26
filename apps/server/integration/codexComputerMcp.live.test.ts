@@ -60,16 +60,20 @@ it.skipIf(process.env.F5_CODEX_LIVE_TEST !== "1")(
             );
             const session = server.createSessionConfig({ threadId, catalog: "computer" });
             yield* Effect.promise(async () => {
+              const mcpServers = translateMcpForCodex(
+                { [session.serverName]: session.serverDefinition },
+                { ownBearerEnvVars: new Set(Object.keys(session.env)) },
+              );
+              expect(mcpServers?.[session.serverName]?.bearer_token_env_var).toBe(
+                session.serverDefinition.bearerTokenEnvVar,
+              );
               await manager.startSession({
                 threadId,
                 cwd,
                 runtimeMode: "full-access",
                 disablePlugins: true,
                 providerOptions: { codex: { binaryPath: binary, homePath: home } },
-                mcpServers:
-                  translateMcpForCodex({
-                    [session.serverName]: session.serverDefinition,
-                  }) ?? {},
+                mcpServers: mcpServers ?? {},
                 mcpEnvironment: session.env,
               });
               await manager.sendTurn({
@@ -92,9 +96,20 @@ it.skipIf(process.env.F5_CODEX_LIVE_TEST !== "1")(
               } finally {
                 if (timer) clearTimeout(timer);
               }
-              expect(fixture.seen.map((request) => request.op)).toEqual(
-                expect.arrayContaining(["resolveApps", "screenshot", "click"]),
-              );
+              // Only expose method names and operation kinds if the live gate fails.
+              const observed = {
+                approvals: approvalMethods,
+                methods: [...new Set(events.map((event) => event.method))],
+                tools: events.flatMap((event) => {
+                  if (event.method !== "item/completed") return [];
+                  const { item } = event.payload as { item?: { tool?: string; status?: string } };
+                  return item?.tool ? [[item.tool, item.status]] : [];
+                }),
+              };
+              expect(
+                fixture.seen.map((request) => request.op),
+                JSON.stringify(observed),
+              ).toEqual(expect.arrayContaining(["resolveApps", "screenshot", "click"]));
               expect(fixture.consentCount()).toBeGreaterThan(0);
               fixture.broker.setPaused(threadId, true);
               expect(fixture.seen.some((request) => request.op === "type")).toBe(false);

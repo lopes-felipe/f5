@@ -157,6 +157,30 @@ describe("Codex native configuration", () => {
       await service.close();
     }
   });
+  it.each(["0.170.0", "0.178.0"])(
+    "writes and checks the provider default on %s",
+    async (version) => {
+      const { service, client } = setup();
+      client.cliVersion = version;
+      try {
+        await service.execute({ type: "setDefault", providerId: "team" });
+        const calls = client.configurationRequest.mock.calls.map(([method]) => method);
+        expect(calls.filter((method) => method === "modelProvider/list")).toHaveLength(2);
+        if (version === "0.178.0") {
+          expect(client.configurationRequest).toHaveBeenCalledWith("modelProvider/default/set", {
+            providerId: "team",
+          });
+          expect(client.batchWriteConfig).not.toHaveBeenCalled();
+        } else {
+          expect(client.batchWriteConfig).toHaveBeenCalledOnce();
+          expect(calls).not.toContain("modelProvider/default/set");
+        }
+      } finally {
+        await service.close();
+      }
+    },
+  );
+
   it("rejects read-only writes and defaults before dispatch", async () => {
     const { service, client } = setup();
     client.configurationRequest.mockImplementation(async (method) => {

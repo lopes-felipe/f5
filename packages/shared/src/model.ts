@@ -159,6 +159,26 @@ const CODEX_MODEL_METADATA: Record<string, CodexModelMetadata> = {
     contextWindowTokens: 1_050_000,
     effortOptions: ["max", "xhigh", "high", "medium", "low"],
   },
+  "gpt-6.3-astra": {
+    contextWindowTokens: 272000,
+    effortOptions: CODEX_REASONING_EFFORT_OPTIONS,
+    defaultEffort: "low",
+  },
+  "gpt-6.2-sol": {
+    contextWindowTokens: 500000,
+    effortOptions: CODEX_REASONING_EFFORT_OPTIONS,
+    defaultEffort: "low",
+  },
+  "gpt-6.2-astra": {
+    contextWindowTokens: 272000,
+    effortOptions: CODEX_REASONING_EFFORT_OPTIONS,
+    defaultEffort: "low",
+  },
+  "gpt-6.1-terra": {
+    contextWindowTokens: 500000,
+    effortOptions: CODEX_REASONING_EFFORT_OPTIONS,
+    defaultEffort: "low",
+  },
   "gpt-6.1-sol": { contextWindowTokens: 1_050_000 },
   "gpt-6-astra": {
     contextWindowTokens: 1_050_000,
