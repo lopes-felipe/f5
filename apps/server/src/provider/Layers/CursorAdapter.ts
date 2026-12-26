@@ -229,6 +229,7 @@ interface CursorTurnExtensionState {
    * while the next one starts cannot close or drop the other's.
    */
   readonly tasks: Map<string, TurnId | undefined>;
+  readonly taskRuns: Map<string, string>;
   /** Subagent task cards already closed; session-scoped, so late updates are ignored. */
   readonly closedTasks: Set<string>;
   /**
@@ -805,6 +806,9 @@ export function makeCursorAdapter(
             ...(taskTurnId ? { turnId: taskTurnId } : {}),
             payload: {
               taskId: RuntimeTaskId.make(taskId),
+              ...(ctx.turnState.taskRuns.has(taskId)
+                ? { runId: ctx.turnState.taskRuns.get(taskId)! }
+                : {}),
               status,
               summary:
                 status === "completed"
@@ -966,6 +970,7 @@ export function makeCursorAdapter(
             questionRequests: new Map(),
             todos: [],
             tasks: new Map(),
+            taskRuns: new Map(),
             closedTasks: new Set(),
             openTools: new CursorOpenToolCalls<TurnId>(),
           };
@@ -1238,6 +1243,8 @@ export function makeCursorAdapter(
               if (turnState.closedTasks.has(params.toolCallId)) return;
               if (!turnState.tasks.has(params.toolCallId)) {
                 turnState.tasks.set(params.toolCallId, ctx?.activeTurnId);
+                if (params.agentId?.trim())
+                  turnState.taskRuns.set(params.toolCallId, params.agentId.trim());
                 const description = params.description?.trim();
                 const subagentType = cursorSubagentTypeLabel(params.subagentType);
                 yield* emitTaskEvent(
@@ -1266,7 +1273,13 @@ export function makeCursorAdapter(
                 yield* emitTaskEvent(
                   {
                     type: "task.completed",
-                    payload: { taskId, status: "completed" },
+                    payload: {
+                      taskId,
+                      status: "completed",
+                      ...(turnState.taskRuns.has(taskId)
+                        ? { runId: turnState.taskRuns.get(taskId)! }
+                        : {}),
+                    },
                   },
                   params,
                   "cursor/task",

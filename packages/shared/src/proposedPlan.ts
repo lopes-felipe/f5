@@ -5,7 +5,11 @@ function normalizedDelimiter(line: string): string {
   return line.trim().toLowerCase();
 }
 
-function outerDelimiterIndexes(lines: ReadonlyArray<string>): {
+function outerDelimiterIndexes(
+  lines: ReadonlyArray<string>,
+  opening = OPENING_TAG,
+  closing = CLOSING_TAG,
+): {
   readonly openings: ReadonlyArray<number>;
   readonly closings: ReadonlyArray<number>;
 } {
@@ -19,6 +23,7 @@ function outerDelimiterIndexes(lines: ReadonlyArray<string>): {
       if (closingFence.test(trimmed)) fence = null;
       continue;
     }
+    if (opening === "<workflow_stage>" && /^(?: {4}|\t)/.test(line)) continue;
     const openingFence = /^(?<marker>`{3,}|~{3,})/.exec(trimmed)?.groups?.marker;
     if (openingFence) {
       fence = {
@@ -28,10 +33,71 @@ function outerDelimiterIndexes(lines: ReadonlyArray<string>): {
       continue;
     }
     const delimiter = normalizedDelimiter(line);
-    if (delimiter === OPENING_TAG) openings.push(index);
-    if (delimiter === CLOSING_TAG) closings.push(index);
+    if (delimiter === opening) openings.push(index);
+    if (delimiter === closing) closings.push(index);
   }
   return { openings, closings };
+}
+
+export type WorkflowIntent = Partial<
+  Record<"required" | "passive" | "waiting" | "resolved", readonly string[]>
+>;
+
+export function workflowMessageText(
+  message: { id: string; text: string; role: string; streaming?: boolean | undefined },
+  recognized?: readonly string[],
+): string {
+  return message.role === "assistant" && !message.streaming && recognized?.includes(message.id)
+    ? workflowStageBlock(message.text).text
+    : message.text;
+}
+
+/** Only a standalone, final assistant block carries intent. Examples remain ordinary Markdown. */
+export function workflowStageBlock(text: string): {
+  text: string;
+  intent?: WorkflowIntent;
+  invalid?: true;
+} {
+  if (!text.toLowerCase().includes("<workflow_stage>")) return { text };
+  const lines = text.trimEnd().split(/\r?\n/);
+  const { openings, closings } = outerDelimiterIndexes(
+    lines,
+    "<workflow_stage>",
+    "</workflow_stage>",
+  );
+  const start = openings[0];
+  if (start === undefined) return { text };
+  if (openings.length !== 1 || closings.length !== 1 || closings[0] !== lines.length - 1)
+    return { text, invalid: true };
+  try {
+    const parsed: unknown = JSON.parse(lines.slice(start + 1, -1).join("\n"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      return { text, invalid: true };
+    const seen = new Set<string>();
+    for (const [key, refs] of Object.entries(parsed)) {
+      if (
+        !["required", "passive", "waiting", "resolved"].includes(key) ||
+        !Array.isArray(refs) ||
+        !refs.length
+      )
+        return { text, invalid: true };
+      for (const ref of refs) {
+        if (
+          typeof ref !== "string" ||
+          !ref ||
+          ref.length > 256 ||
+          /[\s*?<>]/.test(ref) ||
+          seen.has(ref)
+        )
+          return { text, invalid: true };
+        seen.add(ref);
+      }
+    }
+    if (!seen.size || seen.size > 128) return { text, invalid: true };
+    return { text: lines.slice(0, start).join("\n").trimEnd(), intent: parsed };
+  } catch {
+    return { text, invalid: true };
+  }
 }
 
 /**

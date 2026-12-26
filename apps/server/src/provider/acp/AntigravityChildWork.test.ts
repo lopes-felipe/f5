@@ -726,7 +726,12 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
           rootSessionId: ROOT,
           toolCallIds: ["call_alive", "call_killed"],
         }),
-      ).toEqual(["call_alive"]);
+      ).toEqual(
+        new Map([
+          ["call_alive", "active"],
+          ["call_killed", "stopped"],
+        ]),
+      );
 
       // The runtime reports an idle child in the parent's inbox while its record stays ALIVE.
       yield* writeJson([ROOT, ".system_generated", "messages", "idle.json"], {
@@ -743,7 +748,12 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
           rootSessionId: ROOT,
           toolCallIds: ["call_alive", "call_killed"],
         }),
-      ).toEqual([]);
+      ).toEqual(
+        new Map([
+          ["call_alive", "completed"],
+          ["call_killed", "stopped"],
+        ]),
+      );
     }),
   );
 

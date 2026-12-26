@@ -23,6 +23,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { ServerConfig } from "../../config.ts";
 import { OrchestrationEngineService } from "../../orchestration/Services/OrchestrationEngine.ts";
+import { OrchestrationCommandInvariantError } from "../../orchestration/Errors.ts";
 import { ProviderTurnDeliveryRepository } from "../../orchestration/Services/ProviderTurnDeliveryRepository.ts";
 import { RuntimeReceiptBus } from "../../orchestration/Services/RuntimeReceiptBus.ts";
 import { OrchestrationCommandReceiptRepository } from "../../persistence/Services/OrchestrationCommandReceipts.ts";
@@ -298,6 +299,77 @@ const insert = (index: number, threadId: ThreadId) =>
       },
     });
   });
+
+it.effect("retires a superseded workflow result after claim without holding the human queue", () =>
+  Effect.gen(function* () {
+    const dispatcher = yield* NextTurnQueueDispatcher;
+    const store = yield* NextTurnQueueStore;
+    const engine = yield* OrchestrationEngineService;
+    const threadId = ThreadId.makeUnsafe("late-cancellation");
+    const turnId = TurnId.makeUnsafe("render");
+    const commandId = CommandId.makeUnsafe("workflow:results:cancelled");
+    yield* seedThread(threadId);
+    const model = yield* engine.getReadModel();
+    const owned = {
+      ...model,
+      threads: [{ id: threadId, latestTurn: { turnId, state: "completed" } }],
+      planningWorkflows: [
+        {
+          implementation: {
+            threadId,
+            status: "implementing",
+            completion: {
+              stage: "implementation",
+              root: null,
+              turns: [turnId],
+              continuation: { commandId },
+            },
+          },
+        },
+      ],
+    } as unknown as typeof model;
+    vi.spyOn(engine, "getReadModel").mockReturnValue(Effect.succeed(owned));
+    let checked = false;
+    vi.spyOn(engine, "dispatch").mockImplementation((command, guard) =>
+      Effect.gen(function* () {
+        assert.isDefined(guard?.inTransaction);
+        assert.isTrue(yield* guard!.inTransaction!);
+        assert.isFalse(guard!({ ...owned, planningWorkflows: [] }));
+        checked = true;
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "The action is no longer current.",
+        });
+      }),
+    );
+    yield* store.insertSubmission({
+      submissionId: commandId,
+      requestHash: "cancelled",
+      itemId: commandId,
+      atHead: false,
+      submissionSource: "automation",
+      command: {
+        type: "thread.turn.start",
+        threadId,
+        commandId,
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        message: {
+          role: "user",
+          text: "Verify",
+          messageId: MessageId.makeUnsafe("result-message"),
+          attachments: [],
+        },
+        createdAt: new Date().toISOString(),
+      },
+    });
+    yield* dispatcher.notify(threadId);
+    yield* dispatcher.drain;
+    assert.isTrue(checked);
+    assert.equal((yield* store.getBySubmissionId(commandId))?.disposition, "canceled");
+    assert.isFalse((yield* store.listByThread(threadId)).state.paused);
+  }).pipe(Effect.provide(makeTestLayer())),
+);
 
 layer("Queue diagnostics", (it) => {
   it.effect("reports queue metadata without prompts or provider error details", () =>

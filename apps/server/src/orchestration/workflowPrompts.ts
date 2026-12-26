@@ -256,11 +256,19 @@ export function buildMergePrompt(input: Parameters<typeof buildMergePromptSectio
   return joinPromptSections(buildMergePromptSections(input));
 }
 
+export const workflowBackgroundGuidance = `Finish production and verification, inspect the results and repair failures before concluding. Keep required operations in the foreground when background tracking or resumption is unavailable.
+For exceptional background work only, end your final message with a standalone block like
+<workflow_stage>
+{"passive":["detached-service-task-id"]}
+</workflow_stage>
+Use arrays of exact task or tool IDs. "passive" means intentionally detached services or watchers only. Use "required" for required monitors, "waiting" with a unique short ID for unfinished untracked work, and "resolved" for IDs you verified after failure, interruption or an earlier "waiting" declaration. Never exempt required work.`;
+
 export function buildImplementationPromptSections(input: {
   readonly workflow: PlanningWorkflow;
   readonly mergedPlanMarkdown: string;
   readonly implementationSlot: WorkflowModelSlot;
   readonly retry?: WorkflowRetryContext | undefined;
+  readonly legacyFormatting?: boolean;
 }): ReadonlyArray<string | null | undefined> {
   return [
     "Please implement the following plan. The plan was produced by a multi-model planning workflow and has been reviewed, revised, and merged. Implement it thoroughly.",
@@ -277,6 +285,7 @@ ${input.mergedPlanMarkdown}`,
 - Prefer simple, direct changes over clever abstractions or speculative refactors.
 - Keep the implementation scoped to the approved plan and the requested behavior. Do not add extra features or unrelated cleanup.
 - Verify before you claim the work is done: run the most relevant tests or checks, inspect the output, and report the real result.`,
+    input.legacyFormatting ? null : workflowBackgroundGuidance,
     "Implement this plan completely. Follow the plan closely, create any necessary files, and make the described changes directly in the codebase.",
   ];
 }
@@ -374,6 +383,10 @@ Make the code changes directly: edit the files, do not just describe what you wo
 
 export function buildImplementationRevisionPrompt(
   input: Parameters<typeof buildImplementationRevisionPromptSections>[0],
+  legacy = false,
 ): string {
-  return joinPromptSections(buildImplementationRevisionPromptSections(input));
+  return joinPromptSections([
+    ...buildImplementationRevisionPromptSections(input),
+    legacy ? null : workflowBackgroundGuidance,
+  ]);
 }

@@ -4699,6 +4699,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
 
     return {
       requireHistoryReconciliation,
+      hasIncompleteHistory: (threadId: ThreadId) => incompleteHistoryFallbacks.has(threadId),
       acknowledgeHistoryReconciliation,
       getStartingSessionIdentity: (threadId) => {
         const starting = startingSessions.get(threadId);

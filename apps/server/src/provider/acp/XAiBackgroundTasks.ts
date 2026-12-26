@@ -24,14 +24,37 @@ export interface GrokBackgroundTaskRecord {
 
 /** The extension notification and tool ACK can reach the adapter in either order. */
 export class GrokBackgroundTaskCompletions {
-  private readonly pending = new Map<string, { failed: boolean; output: string | undefined }>();
+  private readonly pending = new Map<
+    string,
+    {
+      failed: boolean;
+      output: string | undefined;
+      origin: TurnId | undefined;
+      toolId: string | undefined;
+      reserved: boolean;
+    }
+  >();
+  private readonly tools = new Map<string, TurnId>();
   private readonly completed = new Set<string>();
 
   has(taskId: string) {
     return this.completed.has(taskId);
   }
 
-  remember(notification: XAiTaskCompletion) {
+  observeTool(id: string, turnId?: TurnId) {
+    if (turnId && !this.tools.has(id)) this.tools.set(id, turnId);
+    if (this.tools.size > 512) this.tools.delete(this.tools.keys().next().value!);
+  }
+
+  origin(taskId: string, toolId: string) {
+    return this.pending.get(taskId)?.origin ?? this.tools.get(toolId);
+  }
+
+  remember(
+    notification: XAiTaskCompletion,
+    turnId?: TurnId,
+    tasks?: Map<string, GrokBackgroundTaskRecord>,
+  ): void {
     const {
       task_snapshot: snapshot,
       task_id: taskId,
@@ -40,12 +63,39 @@ export class GrokBackgroundTaskCompletions {
     const id = text(snapshot?.task_id) ?? text(taskId) ?? text(toolCallId);
     if (!id || this.completed.has(id)) return;
     const previous = this.pending.get(id);
+    const origin =
+      previous?.origin ??
+      tasks?.get(id)?.turnId ??
+      ((toolCallId && this.tools.get(toolCallId)) || turnId);
     this.pending.set(id, {
+      origin,
+      toolId: previous?.toolId ?? text(toolCallId),
+      reserved: previous?.reserved ?? false,
       failed:
         previous?.failed === true || (snapshot?.exit_code != null && snapshot.exit_code !== 0),
       output: text(snapshot?.output) ?? previous?.output,
     });
     if (this.pending.size > 256) this.pending.delete(this.pending.keys().next().value!);
+  }
+
+  // Extension notifications and tool updates travel on separate streams.
+  // Let the ACP barrier drain already-received ACKs before reserving only
+  // the launches that are still missing at the terminal boundary.
+  reserveUnacknowledged(tasks: ReadonlyMap<string, GrokBackgroundTaskRecord>): TaskEvent[] {
+    const events: TaskEvent[] = [];
+    for (const [id, result] of this.pending) {
+      if (!result.origin || result.reserved || tasks.has(id)) continue;
+      result.reserved = true;
+      events.push({
+        type: "task.started",
+        turnId: result.origin,
+        payload: {
+          taskId: RuntimeTaskId.make(id),
+          ...(result.toolId ? { toolUseId: result.toolId } : {}),
+        },
+      });
+    }
+    return events;
   }
 
   markCompleted(id: string) {
@@ -63,9 +113,12 @@ export class GrokBackgroundTaskCompletions {
       this.markCompleted(id);
       events.push({
         type: "task.completed",
-        ...(task.turnId !== undefined && task.turnId === turnId ? { turnId } : {}),
+        ...(task.turnId !== undefined && (task.turnId === turnId || result.origin === task.turnId)
+          ? { turnId: task.turnId }
+          : {}),
         payload: {
           taskId: task.payload.taskId,
+          disposition: "unobserved",
           status: result.failed ? "failed" : "completed",
           ...(result.output ? { summary: result.output.split("\n")[0]!.slice(0, 1000) } : {}),
         },
@@ -122,6 +175,7 @@ export function buildGrokBackgroundTaskEvents(input: {
   readonly turnId?: TurnId | undefined;
 }): TaskEvent[] {
   const { tasks, completions, toolCallId, toolCallStatus, turnId } = input;
+  completions?.observeTool(toolCallId, turnId);
   const output = record(input.rawOutput);
   const events: TaskEvent[] = [];
   if (
@@ -150,13 +204,18 @@ export function buildGrokBackgroundTaskEvents(input: {
         ...(toolUseId ? { toolUseId } : {}),
       },
       // Polls can rediscover older tasks without establishing their originating turn.
-      turnId: toolUseId ? turnId : undefined,
+      turnId: toolUseId ? (completions?.origin(id, toolUseId) ?? turnId) : undefined,
     };
     tasks.set(id, task);
     events.push({
       type: "task.started",
-      payload: { taskId: task.payload.taskId, taskType, description },
-      ...attribution(task),
+      payload: {
+        taskId: task.payload.taskId,
+        taskType,
+        description,
+        ...(toolUseId ? { toolUseId } : {}),
+      },
+      ...(task.turnId ? { turnId: task.turnId } : {}),
     });
     return task;
   };

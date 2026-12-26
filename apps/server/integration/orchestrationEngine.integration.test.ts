@@ -8,11 +8,15 @@ import {
   DEFAULT_PROVIDER_INTERACTION_MODE,
   EventId,
   MessageId,
+  PlanningWorkflowId,
+  type OrchestrationEvent,
+  OrchestrationProposedPlanId,
+  TurnId,
   ProjectId,
   ThreadId,
 } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
-import { Effect, Option, Schema } from "effect";
+import { Effect, Option, Queue, Schema, Stream } from "effect";
 
 import type { TestTurnResponse } from "./TestProviderAdapter.integration.ts";
 import {
@@ -128,6 +132,193 @@ const startTurn = (input: {
     runtimeMode: "approval-required",
     createdAt: nowIso(),
   });
+
+it.live(
+  "queues a background result through SQLite ingestion and reviews the continuation checkpoint",
+  () =>
+    withHarness((harness) =>
+      Effect.gen(function* () {
+        yield* seedProjectAndThread(harness, "feature/test");
+        const createdAt = nowIso();
+        const merge = ThreadId.makeUnsafe("merge");
+        const slot = { provider: "codex" as const, model: "gpt-5-codex" };
+        const rootCommand = CommandId.makeUnsafe("render");
+        const plan = OrchestrationProposedPlanId.makeUnsafe("plan");
+        const branch = (branchId: "a" | "b") => ({
+          branchId,
+          authorSlot: slot,
+          authorThreadId: ThreadId.makeUnsafe(`author-${branchId}`),
+          planFilePath: null,
+          planTurnId: null,
+          revisionTurnId: null,
+          reviews: [],
+          status: "revised" as const,
+          error: null,
+          errorStage: null,
+          retryCount: 0,
+          lastRetryAt: null,
+          updatedAt: createdAt,
+        });
+        yield* harness.engine.dispatch({
+          type: "thread.create",
+          threadId: merge,
+          projectId: PROJECT_ID,
+          commandId: CommandId.makeUnsafe("create-merge"),
+          title: "Merged plan",
+          model: slot.model,
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdAt,
+        });
+        yield* harness.engine.dispatch({
+          type: "thread.proposed-plan.upsert",
+          threadId: merge,
+          commandId: CommandId.makeUnsafe("approve-plan"),
+          createdAt,
+          proposedPlan: {
+            id: plan,
+            turnId: TurnId.makeUnsafe("merge-turn"),
+            planMarkdown: "# Render",
+            implementedAt: null,
+            implementationThreadId: null,
+            createdAt,
+            updatedAt: createdAt,
+          },
+        });
+        yield* harness.engine.dispatch({
+          type: "project.workflow.upsert",
+          projectId: PROJECT_ID,
+          commandId: CommandId.makeUnsafe("seed-workflow"),
+          createdAt,
+          workflow: {
+            id: PlanningWorkflowId.makeUnsafe("background-workflow"),
+            projectId: PROJECT_ID,
+            title: "Render",
+            slug: "render",
+            templateVersion: 2,
+            templateId: "builtin.planning.dual",
+            requirementPrompt: "Render",
+            plansDirectory: "plans",
+            selfReviewEnabled: false,
+            branchA: branch("a"),
+            branchB: branch("b"),
+            merge: {
+              threadId: merge,
+              mergeSlot: slot,
+              outputFilePath: "plans/render.md",
+              turnId: "merge-turn",
+              approvedPlanId: plan,
+              status: "manual_review",
+              error: null,
+              updatedAt: createdAt,
+            },
+            implementation: {
+              threadId: THREAD_ID,
+              implementationSlot: slot,
+              implementationDispatchCommandId: rootCommand,
+              runtimeMode: "approval-required",
+              branch: "feature/test",
+              worktreePath: null,
+              implementationTurnId: null,
+              revisionTurnId: null,
+              codeReviewEnabled: true,
+              codeReviews: [],
+              status: "implementing",
+              retryCount: 0,
+              lastRetryAt: null,
+              error: null,
+              updatedAt: createdAt,
+            },
+            totalCostUsd: 0,
+            createdAt,
+            updatedAt: createdAt,
+            archivedAt: null,
+            deletedAt: null,
+          },
+        });
+        const adapter = harness.adapterHarness!;
+        const response = (id: string): TestTurnResponse => {
+          const base = { ...runtimeBase(id, createdAt), threadId: THREAD_ID, turnId: id };
+          return {
+            turnId: TurnId.makeUnsafe(id),
+            events: [
+              { ...base, type: "turn.started" },
+              ...(id === "render"
+                ? [
+                    {
+                      ...base,
+                      type: "task.started",
+                      payload: { taskId: "shell", taskType: "shell" },
+                    },
+                  ]
+                : []),
+              { ...base, type: "message.delta", delta: `${id} output` },
+              { ...base, type: "turn.completed", status: "completed" },
+            ],
+          };
+        };
+        // Subscribe before dispatch so even back-to-back commits are observed in order.
+        const events = yield* Queue.unbounded<OrchestrationEvent>();
+        yield* Stream.runForEach(harness.engine.streamDomainEvents, (event) =>
+          Queue.offer(events, event).pipe(Effect.asVoid),
+        ).pipe(Effect.forkChild({ startImmediately: true }));
+        const untilEvent = (matches: (event: OrchestrationEvent) => boolean) =>
+          Effect.gen(function* () {
+            for (;;) {
+              const event = yield* Queue.take(events);
+              if (matches(event)) return;
+            }
+          });
+        yield* adapter.queueTurnResponseForNextSession(response("render"));
+        yield* startTurn({
+          harness,
+          commandId: rootCommand,
+          messageId: "launch",
+          text: "Render and verify.",
+        });
+        yield* untilEvent(
+          (e) =>
+            e.type === "project.workflow-upserted" &&
+            e.payload.workflow.implementation?.waitingReason === "work",
+        );
+        const stage = () =>
+          harness.engine
+            .getReadModel()
+            .pipe(Effect.map((model) => model.planningWorkflows[0]!.implementation!));
+        assert.isNull((yield* stage()).implementationTurnId);
+        yield* adapter.queueTurnResponse(THREAD_ID, {
+          ...response("verify"),
+          mutateWorkspace: ({ cwd }) =>
+            Effect.sync(() => fs.writeFileSync(path.join(cwd, "render.txt"), "verified render\n")),
+        });
+        yield* adapter.emitBackgroundEvent({
+          ...runtimeBase("settled", nowIso()),
+          threadId: THREAD_ID,
+          type: "task.completed",
+          payload: { taskId: "shell", status: "completed" },
+        });
+        yield* untilEvent(
+          (e) =>
+            e.type === "thread.turn-start-requested" &&
+            e.payload.threadId === THREAD_ID &&
+            !!e.commandId?.startsWith("workflow:results:"),
+        );
+        yield* untilEvent(
+          (e) =>
+            e.type === "project.workflow-upserted" &&
+            (!!e.payload.workflow.implementation?.reviewArtifact ||
+              e.payload.workflow.implementation?.status === "error"),
+        );
+        const implementation = yield* stage();
+        assert.isNull(implementation.error);
+        assert.equal(implementation.implementationTurnId, "verify");
+        assert.equal(implementation.reviewArtifact?.sourceTurnCount, 2);
+        assert.include(implementation.reviewArtifact!.patchText, "verified render");
+      }),
+    ),
+);
 
 it.live("runs a single turn end-to-end and persists checkpoint state in sqlite + git", () =>
   withHarness((harness) =>

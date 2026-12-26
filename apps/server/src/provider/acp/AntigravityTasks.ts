@@ -12,24 +12,42 @@ type TaskEvent = Pick<
 /** start_subagent completes when the batch launches, not when its agents finish. */
 export class AntigravityTasks {
   private readonly active = new Set<string>();
+  private readonly detached = new Set<string>();
   private readonly awaitingParent = new Set<string>();
   private generation = 0;
   get taskIds(): readonly string[] {
     return [...this.active];
   }
-  settleDetached(atWork: readonly string[], observed = this.taskIds): TaskEvent[] {
-    const live = new Set(atWork);
+  settleDetached(
+    outcomes: ReadonlyMap<string, "active" | "completed" | "stopped">,
+    observed = this.taskIds,
+    parentCompleted = true,
+  ): TaskEvent[] {
     return observed.flatMap((id): TaskEvent[] => {
-      if (!this.active.has(id) || live.has(id)) return [];
+      if (!this.active.has(id)) return [];
+      const detached = this.detached.has(id);
+      const outcome = outcomes.get(id);
+      if (outcome === "active") return [];
       this.active.delete(id);
+      this.detached.delete(id);
       this.awaitingParent.delete(id);
       return [
         {
           type: "task.completed",
           payload: {
             taskId: RuntimeTaskId.make(id),
-            status: "completed",
-            summary: "Native child finished or stopped.",
+            status: outcome ?? "stopped",
+            ...(!outcome && detached
+              ? { disposition: "unknown" as const }
+              : !outcome && parentCompleted
+                ? { disposition: "parent" as const }
+                : {}),
+            summary:
+              outcome === "completed"
+                ? "Native child reported back."
+                : outcome === "stopped"
+                  ? "Native child was stopped."
+                  : "Turn ended. Individual agent status is unavailable.",
           },
         },
       ];
@@ -62,6 +80,8 @@ export class AntigravityTasks {
     )
       return [];
     const taskId = RuntimeTaskId.make(tool.toolCallId);
+    if (tool.title === "Running invoke_subagent" || tool.title === "Run invoke_subagent?")
+      this.detached.add(tool.toolCallId);
     const events: TaskEvent[] = [];
     if (!this.active.has(tool.toolCallId)) {
       this.active.add(tool.toolCallId);
@@ -87,6 +107,7 @@ export class AntigravityTasks {
       typeof tool.data.rawOutput === "string" ? tool.data.rawOutput.trim().slice(-8000) : "";
     if (tool.status === "failed") {
       this.active.delete(tool.toolCallId);
+      this.detached.delete(tool.toolCallId);
       this.awaitingParent.delete(tool.toolCallId);
       events.push({
         type: "task.completed",
@@ -102,17 +123,7 @@ export class AntigravityTasks {
       });
     return events;
   }
-  finish(): TaskEvent[] {
-    const events = [...this.active].map((id) => ({
-      type: "task.completed" as const,
-      payload: {
-        taskId: RuntimeTaskId.make(id),
-        status: "stopped" as const,
-        summary: "Turn ended. Individual agent status is unavailable.",
-      },
-    }));
-    this.active.clear();
-    this.awaitingParent.clear();
-    return events;
+  finish(parentCompleted = false): TaskEvent[] {
+    return this.settleDetached(new Map(), this.taskIds, parentCompleted);
   }
 }

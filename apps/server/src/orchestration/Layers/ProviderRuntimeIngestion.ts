@@ -2906,7 +2906,18 @@ const make = Effect.gen(function* () {
               }),
             ),
             Effect.andThen(
-              isProviderTerminalRuntimeEvent(event) ? Effect.failCause(cause) : Effect.void,
+              isProviderTerminalRuntimeEvent(event)
+                ? Effect.failCause(cause)
+                : event.type === "task.progress"
+                  ? Effect.void
+                  : (providerService.requireHistoryReconciliation?.(event) ?? Effect.void).pipe(
+                      Effect.catchCause((markCause) =>
+                        Effect.logError("could not persist incomplete background history marker", {
+                          eventId: event.eventId,
+                          cause: Cause.pretty(markCause),
+                        }),
+                      ),
+                    ),
             ),
           ),
         ),
@@ -4955,6 +4966,7 @@ const make = Effect.gen(function* () {
       }
       if (isProviderTerminalRuntimeEvent(event)) {
         yield* providerTerminalEventRepository.markApplied(event.eventId);
+        yield* threadBackgroundWork.terminalApplied(event.threadId);
       }
       if (
         (event.type === "runtime.error" || event.type === "turn.completed") &&
@@ -5162,9 +5174,17 @@ const make = Effect.gen(function* () {
                   ? Effect.void
                   : // A launch can need an elicitation queued behind this event. Never
                     // wait on its lock in the shared worker; retry the durable receipt.
-                    providerTerminalEventRepository.record(
-                      input.event as import("../../persistence/Services/ProviderTerminalEvents.ts").ProviderTerminalRuntimeEvent,
-                    ),
+                    providerTerminalEventRepository
+                      .record(
+                        input.event as import("../../persistence/Services/ProviderTerminalEvents.ts").ProviderTerminalRuntimeEvent,
+                      )
+                      .pipe(
+                        Effect.andThen(
+                          input.event.type === "turn.completed"
+                            ? threadBackgroundWork.recordProviderEvent(input.event)
+                            : Effect.void,
+                        ),
+                      ),
               ),
             )
           : processInput(input),

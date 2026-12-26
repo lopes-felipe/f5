@@ -748,6 +748,11 @@ const makeOrchestrationEngine = Effect.gen(function* () {
           .withTransaction(
             Effect.gen(function* () {
               yield* checkWorkspaceBarrier;
+              if (envelope.guard?.inTransaction && !(yield* envelope.guard.inTransaction))
+                return yield* new OrchestrationCommandInvariantError({
+                  commandType: envelope.command.type,
+                  detail: "The action is no longer current.",
+                });
               yield* envelope.workspaceWrite?.commitObservation ?? Effect.void;
               if (
                 envelope.command.type === "thread.compacted.record" &&
@@ -1136,6 +1141,9 @@ const makeOrchestrationEngine = Effect.gen(function* () {
 
           if (
             Schema.is(OrchestrationCommandInvariantError)(error) &&
+            !(
+              envelope.guard?.inTransaction && error.detail === "The action is no longer current."
+            ) &&
             envelope.command.type !== "thread.turn.steer"
           ) {
             yield* commandReceiptRepository

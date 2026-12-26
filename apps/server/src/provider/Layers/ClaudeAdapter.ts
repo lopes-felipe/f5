@@ -1,5 +1,6 @@
 import { normalizeUserInputOptions } from "../userInputOptions.ts";
 import { CLAUDE_ONE_OFF_PROMPT_TIMEOUT_MS } from "../oneOffPromptTimeouts.ts";
+import { nativeTaskWorkItemId } from "@t3tools/shared/nativeTaskIdentity";
 import {
   resolveClaudeBypassAvailability,
   type ClaudeBypassResolution,
@@ -2143,6 +2144,8 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             taskId: RuntimeTaskId.makeUnsafe(input.state.taskId),
             ...nativeTaskRunReference(context, input.state.taskId),
             status: input.status ?? "completed",
+            // An SDK status patch is not a result notification to the model.
+            disposition: "unobserved",
             ...(input.state.description ? { summary: input.state.description } : {}),
           },
         });
@@ -2210,7 +2213,13 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             if (inFlightEntry || context.pendingBackgroundToolResults.has(tool.itemId)) {
               rememberClaudeToolResultCorrelation(context.pendingBackgroundToolResults, tool);
             }
-          } else if (asUnknownRecord(message)?.subtype !== "task_notification") {
+          }
+          if (asUnknownRecord(message)?.subtype !== "task_notification") {
+            if (context.turnState && context.turnState.turnId === state.turnId) {
+              (context.turnState.unobservedTaskResults ??= new Set()).add(
+                nativeTaskWorkItemId(state.taskId, context.nativeTaskRuns.get(state.taskId)),
+              );
+            }
             yield* emitTaskUpdatedFallback(context, {
               eventType: "task.completed",
               state,
@@ -2481,8 +2490,9 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         if (cacheWrites) context.latestCacheWrites = cacheWrites;
         // Close admission before publishing the terminal event: its consumers
         // may immediately try to dispatch a queued prompt.
-        if (status !== "completed") context.retiring = true;
-        else context.rejectedUsageLimits?.clear();
+        if (status === "completed") context.rejectedUsageLimits?.clear();
+        // A competing send closes a synthetic turn without retiring its session.
+        else if (!(turnState.synthetic && status === "cancelled")) context.retiring = true;
         reduceClaudeTurnLifecycle(context.lifecycle, { type: "turn-boundary" });
         if (context.settlementWatchdog) {
           yield* Deferred.succeed(context.settlementWatchdog.cancel, undefined);
@@ -2617,6 +2627,9 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             : {}),
           payload: {
             state: status,
+            ...(turnState.observedTaskResults?.size
+              ? { backgroundResults: [...turnState.observedTaskResults] }
+              : {}),
             ...(result?.stop_reason !== undefined ? { stopReason: result.stop_reason } : {}),
             ...(usage ? { usage } : {}),
             ...(modelUsage ? { modelUsage } : {}),
@@ -3226,6 +3239,23 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               launchResult: toolResult.block,
               backgrounded: true,
             });
+            // The SDK can return a background handle without task_started.
+            if (!taskEntry && !context.completedTaskNotifications.has(backgroundTaskId)) {
+              yield* offerRuntimeEvent({
+                ...(yield* makeEventStamp(context)),
+                provider: PROVIDER,
+                threadId: context.session.threadId,
+                ...(taskState.turnId ? { turnId: taskState.turnId } : {}),
+                type: "task.started",
+                payload: {
+                  taskId: RuntimeTaskId.makeUnsafe(backgroundTaskId),
+                  ...nativeTaskRunReference(context, backgroundTaskId),
+                  toolUseId: tool.itemId,
+                  resultHandling: "native",
+                  ...(tool.itemType === "command_execution" ? { taskType: "local_bash" } : {}),
+                },
+              });
+            }
             const result = backgroundTaskResult({
               result: toolResult.block,
               backgroundTaskId,
@@ -3543,7 +3573,11 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             createdAt: turnStartedStamp.createdAt,
             threadId: context.session.threadId,
             turnId,
-            payload: {},
+            payload: {
+              ...(context.pendingTaskResults.size
+                ? { backgroundResults: [...context.pendingTaskResults] }
+                : {}),
+            },
             providerRefs: {
               ...nativeProviderRefs(context),
               providerTurnId: turnId,
@@ -3554,6 +3588,13 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               payload: {},
             },
           });
+          context.pendingTaskResults.clear();
+        } else if (context.pendingTaskResults.size) {
+          // A notification can arrive after the last assistant output but before
+          // the result frame. Only subsequent parent output can consume it.
+          const observed = (context.turnState.observedTaskResults ??= new Set());
+          for (const id of context.pendingTaskResults) observed.add(id);
+          context.pendingTaskResults.clear();
         }
 
         reduceClaudeTurnLifecycle(context.lifecycle, { type: "parent-activity" });
@@ -4271,6 +4312,10 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               resumeCursor: context.session.resumeCursor,
               type: "task.started",
               payload: {
+                resultHandling: "native",
+                ...(context.taskStates.get(message.task_id)?.toolUseId
+                  ? { toolUseId: context.taskStates.get(message.task_id)!.toolUseId! }
+                  : {}),
                 ...(context.resumeSessionId
                   ? { nativeParentSessionId: context.resumeSessionId }
                   : {}),
@@ -4331,7 +4376,24 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                 context.nativeTaskRuns.get(message.task_id)!
             )
               return;
-            const completedTaskTurnId = context.taskStates.get(message.task_id)?.turnId;
+            const resultId = nativeTaskWorkItemId(
+              message.task_id,
+              context.nativeTaskRuns.get(message.task_id),
+            );
+            const completedTaskTurnId =
+              context.taskStates.get(message.task_id)?.turnId ??
+              (context.turnState?.unobservedTaskResults?.delete(resultId)
+                ? context.turnState.turnId
+                : undefined);
+            const orphaned =
+              message.reason === "worker_restart" || message.reason === "unfinished_at_resume";
+            if (
+              !orphaned &&
+              (!context.turnState ||
+                context.turnState.synthetic ||
+                completedTaskTurnId === context.turnState.turnId)
+            )
+              context.pendingTaskResults.add(resultId);
             yield* resolvePendingInteractions(context, message.task_id);
             // Either terminal notification can arrive first. Close the tool
             // while its launch metadata still exists, then publish the task edge.
@@ -4367,6 +4429,12 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                   taskId: RuntimeTaskId.makeUnsafe(message.task_id),
                   ...nativeTaskRunReference(context, message.task_id, message),
                   status: message.status,
+                  // Restart bookkeeping never schedules a native wake.
+                  ...(orphaned
+                    ? { disposition: "unknown" as const }
+                    : message.status === "completed"
+                      ? { disposition: "unobserved" as const }
+                      : {}),
                   ...(message.summary ? { summary: message.summary } : {}),
                   ...(message.usage ? { usage: message.usage } : {}),
                 },
@@ -7457,6 +7525,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           inFlightTools,
           pendingBackgroundToolResults: new Map(),
           completedTaskNotifications: new Map(),
+          pendingTaskResults: new Set(),
           taskStates,
           taskModelsByTool: new Map(),
           taskLaunchesByTool: new Map(),
@@ -7843,7 +7912,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         if (context.turnState?.synthetic) {
           // Auto-close a stale synthetic turn (from background agent responses
           // between user prompts) to prevent blocking the user's next turn.
-          yield* completeTurn(context, "completed");
+          yield* completeTurn(context, "cancelled");
           yield* ensureLive;
         }
 
@@ -8029,7 +8098,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           if (context.turnState?.synthetic) {
             // Background replies can arrive during preparation. Settle them
             // before capturing the start timestamp and claiming the query.
-            yield* completeTurn(context, "completed");
+            yield* completeTurn(context, "cancelled");
           }
           const turnStarted = yield* prepareRuntimeEvent({
             ...(yield* makeEventStamp(context)),
@@ -8059,6 +8128,8 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               // Claim the live query and enqueue the start without suspending between
               // the check and the claim. From here the stream owns turn settlement.
               context.interruptedTurnIds.clear();
+              // Only a successful explicit claim supersedes an idle wake.
+              context.pendingTaskResults.clear();
               reduceClaudeTurnLifecycle(context.lifecycle, { type: "turn-boundary" });
               context.turnState = turnState;
               context.chromeActivity?.turnStarted();

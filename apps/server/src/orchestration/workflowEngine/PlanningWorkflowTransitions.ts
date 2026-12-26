@@ -910,6 +910,7 @@ export function markImplementationError(
       ? {
           ...workflow.implementation,
           status: "error",
+          waitingReason: undefined,
           error,
           errorStage,
           updatedAt,

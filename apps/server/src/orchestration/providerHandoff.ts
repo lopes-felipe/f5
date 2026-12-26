@@ -4,6 +4,7 @@
  * ahead of the user's request. No model call is made; the selection is a pure
  * function of the thread, the budget and the request.
  */
+import { workflowMessageText } from "@t3tools/shared/proposedPlan";
 import {
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type OrchestrationMessage,
@@ -52,9 +53,11 @@ export interface HandoffSource {
 /** Capture a portable fork without replaying live/unfinished output or unbounded history. */
 export function captureSideChatContext(
   thread: Pick<OrchestrationThread, "messages" | "compaction">,
+  stageDeclarationMessageIds?: readonly string[],
 ): HandoffSource & { effectiveMode: "full" } {
   const source = selectHandoffSource({
     thread,
+    stageDeclarationMessageIds,
     mode: "full",
     sinceMessageId: null,
     excludeMessageId: null,
@@ -86,6 +89,7 @@ export function captureSideChatContext(
  * rewind removed it) degrades to the full conversation.
  */
 export function selectHandoffSource(input: {
+  readonly stageDeclarationMessageIds?: readonly string[] | undefined;
   readonly thread: Pick<OrchestrationThread, "messages" | "compaction">;
   readonly mode: ProviderHandoffMode;
   readonly sinceMessageId: string | null;
@@ -94,7 +98,10 @@ export function selectHandoffSource(input: {
   /** The thread's first user message when the read model evicted it. */
   readonly evictedFirstUserMessage?: HandoffMessage | null;
 }): HandoffSource {
-  const all = handoffableMessages(input.thread.messages, input.excludeMessageId);
+  const all = handoffableMessages(input.thread.messages, input.excludeMessageId).map((message) => {
+    const text = workflowMessageText(message, input.stageDeclarationMessageIds);
+    return text === message.text ? message : { ...message, text };
+  });
   if (input.mode === "delta" && input.sinceMessageId !== null) {
     const ordered = [...input.thread.messages].toSorted(
       (left, right) =>

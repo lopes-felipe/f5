@@ -1810,6 +1810,10 @@ const make = Effect.gen(function* () {
               deltaChars: handoffMessageChars(
                 selectHandoffSource({
                   thread,
+                  stageDeclarationMessageIds:
+                    (yield* orchestrationEngine.getReadModel()).planningWorkflows.find(
+                      (w) => w.implementation?.threadId === thread.id,
+                    )?.implementation?.stageDeclarationMessageIds,
                   mode: "delta",
                   sinceMessageId: candidate.lastSeenMessageId,
                   excludeMessageId: input.messageId,
@@ -2549,6 +2553,10 @@ const make = Effect.gen(function* () {
         pending.sourceContext ??
         selectHandoffSource({
           thread,
+          stageDeclarationMessageIds:
+            (yield* orchestrationEngine.getReadModel()).planningWorkflows.find(
+              (w) => w.implementation?.threadId === thread.id,
+            )?.implementation?.stageDeclarationMessageIds,
           mode: requestedMode,
           sinceMessageId: pending.sinceMessageId,
           excludeMessageId: input.messageId,

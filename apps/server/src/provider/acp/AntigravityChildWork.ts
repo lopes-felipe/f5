@@ -719,8 +719,7 @@ async function findDetachedInvokeRecord(
 /**
  * agy 1.5 children outlive their `invoke_subagent` call and the agent reports no end for them:
  * a child is done, or waits for guidance, once its message or idle notice is in the parent's
- * inbox or its record says it was killed. Returns the launching tool call ids of the remaining
- * children, or none when the records prove nothing.
+ * inbox or its record says it was killed. Absence of a record is not success.
  */
 export const readAntigravityChildrenAtWork = Effect.fn("readAntigravityChildrenAtWork")(
   function* (input: {
@@ -728,38 +727,47 @@ export const readAntigravityChildrenAtWork = Effect.fn("readAntigravityChildrenA
     readonly rootSessionId: string;
     readonly toolCallIds: ReadonlyArray<string>;
   }) {
-    if (!NATIVE_ID.test(input.rootSessionId)) return [];
-    const read = async (): Promise<ReadonlyArray<string>> => {
+    type Outcomes = Map<string, "active" | "completed" | "stopped">;
+    if (!NATIVE_ID.test(input.rootSessionId) || !input.toolCallIds.length)
+      return new Map() as Outcomes;
+    const read = async (): Promise<Outcomes> => {
       const profileRoot = await antigravityProfileRoot(input.profileDirectory);
       const childIds =
         profileRoot === undefined
           ? undefined
           : await listDetachedChildIds(profileRoot, input.rootSessionId);
-      if (profileRoot === undefined || childIds === undefined) return [];
+      if (profileRoot === undefined || childIds === undefined) return new Map();
       const reported = new Set(
         (await readInbox(profileRoot, input.rootSessionId)).map((message) =>
           // The runtime's idle notice identifies the child in its metadata.
           message.sender === "system" ? message.sourceMetadata?.conversationId : message.sender,
         ),
       );
-      const atWork: Array<string> = [];
+      const outcomes: Outcomes = new Map();
       for (const childId of childIds) {
-        if (reported.has(childId)) continue;
         // `manage_subagents` kill only marks the record; a killed child never reports.
         const subagent = await readDetachedSubagent(profileRoot, input.rootSessionId, childId);
-        if (subagent?.state === "SUBAGENT_STATE_KILLED") continue;
+        if (!subagent) continue;
         for (const message of await readInbox(profileRoot, childId)) {
           const launch = detachedLaunchCall(message, input.rootSessionId);
           if (launch !== undefined && input.toolCallIds.includes(launch.id)) {
-            atWork.push(launch.id);
+            const prior = outcomes.get(launch.id);
+            const state =
+              subagent.state === "SUBAGENT_STATE_KILLED"
+                ? "stopped"
+                : reported.has(childId)
+                  ? "completed"
+                  : "active";
+            if (prior !== "stopped" && (prior !== "active" || state === "stopped"))
+              outcomes.set(launch.id, state);
           }
         }
       }
-      return atWork;
+      return outcomes;
     };
     return yield* Effect.tryPromise({
       try: read,
       catch: (cause) => new AntigravityChildWorkReadError({ cause }),
-    }).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+    }).pipe(Effect.orElseSucceed((): Outcomes => new Map()));
   },
 );

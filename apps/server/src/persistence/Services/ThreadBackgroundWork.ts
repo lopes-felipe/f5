@@ -6,6 +6,7 @@ import {
   IsoDateTime,
   ProviderInstanceId,
   ProviderKind,
+  type ProviderRuntimeEvent,
   ThreadBackgroundWorkEntry,
   ThreadId,
   TrimmedNonEmptyString,
@@ -94,6 +95,13 @@ export type OwnedBackgroundWorkEntry = Pick<
 > & { readonly nativeParentSessionId: string | null };
 
 export interface ThreadBackgroundWorkRepositoryShape {
+  readonly readWorkflowWork: ReturnType<
+    typeof import("../Layers/WorkflowBackgroundWork.ts").workflowBackgroundWork
+  >["read"];
+  readonly recordLifecycle: (
+    event: ProviderRuntimeEvent,
+    row?: ThreadBackgroundWorkTransition,
+  ) => Effect.Effect<boolean, ProjectionRepositoryError>;
   readonly getOwnedEntries: (input: {
     threadId: typeof ThreadId.Type;
     workItemIds: readonly string[];
@@ -106,7 +114,7 @@ export interface ThreadBackgroundWorkRepositoryShape {
   ) => Effect.Effect<void, ProjectionRepositoryError>;
   readonly expireStale: (
     input: ExpireThreadBackgroundWorkInput,
-  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionRepositoryError>;
   /** Visible (non-dismissed) work, active first, capped at the snapshot limit. */
   readonly listSnapshot: (
     input?: ListThreadBackgroundWorkSnapshotInput,

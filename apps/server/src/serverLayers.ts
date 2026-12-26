@@ -71,6 +71,7 @@ import { RuntimeReceiptBusLive } from "./orchestration/Layers/RuntimeReceiptBus"
 import { CodeReviewWorkflowServiceLive } from "./orchestration/Layers/CodeReviewWorkflowService";
 import { InvestigationWorkflowServiceLive } from "./orchestration/Layers/InvestigationWorkflowService";
 import { WorkflowServiceLive } from "./orchestration/Layers/WorkflowService";
+import { WorkflowCompletionRuntimeLive } from "./orchestration/Layers/WorkflowCompletionRuntime";
 import { ProviderUnsupportedError } from "./provider/Errors";
 import { HarnessValidationLive } from "./provider/Layers/HarnessValidation";
 import { ProviderAdapterRegistryLive } from "./provider/Layers/ProviderAdapterRegistry";
@@ -505,6 +506,12 @@ export function makeServerOrchestrationRuntimeLayer() {
     Layer.provideMerge(OrchestrationCommandReceiptRepositoryLive),
   );
   const workflowServiceBaseLayer = WorkflowServiceLive.pipe(
+    Layer.provide(
+      WorkflowCompletionRuntimeLive.pipe(
+        Layer.provide(nextTurnQueueDispatcherLayer),
+        Layer.provide(runtimeServicesLayer),
+      ),
+    ),
     Layer.provideMerge(orchestrationLayer),
     Layer.provideMerge(projectionSnapshotQueryLayer),
     Layer.provideMerge(textGenerationLayer),

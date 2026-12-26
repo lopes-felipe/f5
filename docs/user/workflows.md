@@ -85,6 +85,27 @@ merged plan, then click **Implement**. Choose the implementation model, **Local*
 worktree**, the [access mode](../runtime-modes.md), and optionally **Code review after
 implementation**, which adds reviewers and an apply-reviews pass.
 
+Implementation and Apply Reviews can span several turns. **Waiting for background tasks**
+means a required operation such as rendering or a build is still running. **Processing background
+task results** means the agent still needs to check its results. **Waiting for implementation
+to finish** can appear when the agent reports unfinished work that the provider cannot track.
+Open the step to inspect progress. If a notification is missing, ask the agent in the
+implementation thread to verify the files, repair any failures and acknowledge the task by ID.
+For example, after verifying a task called `render`, the agent can end its response with:
+
+```text
+<workflow_stage>
+{"resolved":["render"]}
+</workflow_stage>
+```
+
+An unrelated reply cannot finish the step. If the step fails, check the files and any interrupted
+commands before choosing **Retry**.
+
+An explicitly detached development server or passive monitor can stay running. Shell tasks
+otherwise count as required work. F5 can only track tasks the provider reports or the agent
+declares. Keep required commands in the foreground when the provider cannot report them.
+
 [Upstream ports](upstream-ports.md) can also chain a Code Review workflow after opening a PR,
 then queue one revision with its consolidated feedback.
 

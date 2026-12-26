@@ -568,6 +568,64 @@ describe("WorkflowView steps", () => {
     await page.viewport(1280, 720);
   });
 
+  it.each([1440, 640])("keeps the waiting implementation accessible at %i px", async (width) => {
+    await page.viewport(width, width === 640 ? 1180 : 850);
+    const id = ThreadId.makeUnsafe("rendering");
+    const workflow = createPlanningWorkflow({
+      id: workflowId,
+      title: "Render the product walkthrough",
+      requirementPrompt: "Render the final walkthrough and check the exported video.",
+      branchA: { status: "revised" },
+      branchB: { status: "revised" },
+      merge: { status: "merged" },
+      implementation: {
+        threadId: id,
+        implementationSlot: { provider: "claudeAgent", model: "claude-sonnet-4-5" },
+        status: "implementing",
+        waitingReason: "work",
+        implementationTurnId: null,
+        revisionTurnId: null,
+        codeReviewEnabled: true,
+        codeReviews: [],
+        error: null,
+        retryCount: 0,
+        lastRetryAt: null,
+        updatedAt: "2026-03-11T12:00:00.000Z",
+      },
+    });
+    useStore.setState({ planningWorkflows: [workflow], threads: [{ ...makeBranchAThread(), id }] });
+    const screen = await renderView(<WorkflowView workflowId={workflowId} />);
+    try {
+      await vi.waitFor(() =>
+        expect(stepByLabel("Waiting for background tasks")?.tagName).toBe("A"),
+      );
+      expect(stepByLabel("Waiting for background tasks")?.dataset.stepState).toBe("active");
+      await expect
+        .element(page.getByText("Open the thread to check progress", { exact: false }))
+        .toBeVisible();
+      useStore.setState({
+        planningWorkflows: [
+          {
+            ...workflow,
+            implementation: {
+              ...workflow.implementation!,
+              status: "error",
+              errorStage: "implementation",
+              error:
+                "Task render has no verified result. Inspect the output, repair the work and retry.",
+            },
+          },
+        ],
+      });
+      await expect
+        .element(page.getByText("Task render has no verified result.", { exact: false }))
+        .toBeVisible();
+      await expect.element(page.getByRole("button", { name: "Retry failed" })).toBeVisible();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it("shows phases as board columns on wide screens", async () => {
     await page.viewport(1440, 900);
     const screen = await renderView(<WorkflowView workflowId={workflowId} />);

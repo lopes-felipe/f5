@@ -394,12 +394,15 @@ const ThreadRealtimeClosedPayload = Schema.Struct({
 export type ThreadRealtimeClosedPayload = typeof ThreadRealtimeClosedPayload.Type;
 
 const TurnStartedPayload = Schema.Struct({
+  continuationOf: Schema.optional(TurnId),
+  backgroundResults: Schema.optional(Schema.Array(TrimmedNonEmptyStringSchema)),
   model: Schema.optional(TrimmedNonEmptyStringSchema),
   effort: Schema.optional(TrimmedNonEmptyStringSchema),
 });
 export type TurnStartedPayload = typeof TurnStartedPayload.Type;
 
 const TurnCompletedPayload = Schema.Struct({
+  backgroundResults: Schema.optional(Schema.Array(TrimmedNonEmptyStringSchema)),
   usageLimit: Schema.optional(RuntimeUsageLimit),
   state: RuntimeTurnState,
   stopReason: Schema.optional(Schema.NullOr(TrimmedNonEmptyStringSchema)),
@@ -524,6 +527,9 @@ const UserInputResolvedPayload = Schema.Struct({
 export type UserInputResolvedPayload = typeof UserInputResolvedPayload.Type;
 
 const TaskStartedPayload = Schema.Struct({
+  toolUseId: Schema.optional(TrimmedNonEmptyStringSchema),
+  parentBookkeeping: Schema.optional(Schema.Boolean),
+  resultHandling: Schema.optional(Schema.Literals(["native", "queued-native", "workflow"])),
   prompt: Schema.optional(Schema.String),
   nativeParentSessionId: Schema.optional(
     TrimmedNonEmptyStringSchema.check(Schema.isMaxLength(128)),
@@ -549,6 +555,7 @@ const TaskProgressPayload = Schema.Struct({
 export type TaskProgressPayload = typeof TaskProgressPayload.Type;
 
 const TaskCompletedPayload = Schema.Struct({
+  disposition: Schema.optional(Schema.Literals(["parent", "unobserved", "unknown"])),
   runId: Schema.optional(TrimmedNonEmptyStringSchema),
   taskId: RuntimeTaskId,
   status: Schema.Literals(["completed", "failed", "stopped"]),

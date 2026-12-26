@@ -59,6 +59,7 @@ export interface ProviderSubmissionHandle {
 }
 
 export interface ProviderServiceShape {
+  readonly hasIncompleteHistory?: (threadId: ThreadId) => boolean;
   readonly readChildThreadItems?: (input: {
     threadId: ThreadId;
     childId: string;
