@@ -1196,12 +1196,166 @@ describe("ClaudeAdapter agent browser", () => {
           ),
         );
         assert.equal(typed?.behavior, "allow");
+        yield* adapter.sendTurn({ threadId: THREAD_ID, input: "interactive", attachments: [] });
+        const unchecked = canUseTool(
+          "mcp__f5_preview__preview_type",
+          { text: "check again" },
+          {
+            ...permissionOptions("unchecked", sdk),
+            autoModeUnchecked: true,
+          },
+        );
+        const request = yield* Stream.runHead(
+          adapter.streamEvents.pipe(Stream.filter((event) => event.type === "request.opened")),
+        );
+        assert.equal(request._tag, "Some");
+        if (request._tag !== "Some" || request.value.type !== "request.opened") return;
+        assert.equal(request.value.payload.presentation?.suppressAlwaysAllowRule, true);
+        yield* adapter.respondToRequest(
+          THREAD_ID,
+          ApprovalRequestId.makeUnsafe(request.value.requestId!),
+          "acceptForSession",
+        );
+        assert.deepEqual(yield* Effect.promise(() => unchecked), {
+          behavior: "allow",
+          updatedInput: { text: "check again" },
+        });
+        emitClaudeSuccessResult(harness.query);
+        yield* Stream.runHead(
+          adapter.streamEvents.pipe(Stream.filter((event) => event.type === "turn.completed")),
+        );
+        yield* adapter.sendTurn({
+          threadId: THREAD_ID,
+          input: "continue",
+          attachments: [],
+          submissionSource: "automation",
+        });
+        const denied = yield* Effect.promise(() =>
+          canUseTool(
+            "mcp__f5_preview__preview_type",
+            {},
+            {
+              ...permissionOptions("automation", sdk),
+              autoModeUnchecked: true,
+            },
+          ),
+        );
+        assert.equal(denied?.behavior, "deny");
       }).pipe(
         Effect.provideService(Random.Random, makeDeterministicRandomService()),
         Effect.provide(harness.layer),
       );
     },
   );
+
+  it.effect("does not request interactive Auto escalation on an unattended session", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: "claudeAgent",
+        runtimeMode: "full-access",
+        unattended: true,
+      });
+      assert.equal(
+        harness.getLastCreateQueryInput()!.options.askWhenAutoModeCannotCheck,
+        undefined,
+      );
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  for (const ending of ["interrupt", "stop"] as const)
+    it.effect("denies a pending unchecked Plan approval on " + ending, () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        yield* adapter.startSession({
+          threadId: THREAD_ID,
+          provider: "claudeAgent",
+          runtimeMode: "full-access",
+        });
+        const turn = yield* adapter.sendTurn({
+          threadId: THREAD_ID,
+          input: "plan",
+          interactionMode: "plan",
+          attachments: [],
+        });
+        const result = harness.getLastCreateQueryInput()!.options.canUseTool!(
+          "Read",
+          { file_path: "example" },
+          { ...permissionOptions("late"), autoModeUnchecked: true },
+        );
+        const opened = yield* Stream.runHead(
+          adapter.streamEvents.pipe(Stream.filter((event) => event.type === "request.opened")),
+        );
+        assert.equal(opened._tag, "Some");
+        if (ending === "interrupt") yield* adapter.interruptTurn(THREAD_ID, turn.turnId);
+        else yield* adapter.stopSession(THREAD_ID);
+        assert.equal((yield* Effect.promise(() => result))?.behavior, "deny");
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(harness.layer),
+      );
+    });
+
+  for (const approvalPolicy of ["never", undefined] as const)
+    it.effect(
+      `checks an unchecked Full access call exactly once with policy ${approvalPolicy ?? "interactive"}`,
+      () => {
+        const harness = makeHarness();
+        return Effect.gen(function* () {
+          const adapter = yield* ClaudeAdapter;
+          yield* adapter.startSession({
+            threadId: THREAD_ID,
+            provider: "claudeAgent",
+            runtimeMode: "full-access",
+            ...(approvalPolicy ? { approvalPolicy } : {}),
+          });
+          yield* adapter.sendTurn({ threadId: THREAD_ID, input: "work", attachments: [] });
+          const opts = harness.getLastCreateQueryInput()!.options;
+          assert.equal(opts.askWhenAutoModeCannotCheck, approvalPolicy ? undefined : true);
+          const result = opts.canUseTool!(
+            "Write",
+            { file_path: "example" },
+            {
+              ...permissionOptions("unchecked"),
+              autoModeUnchecked: true,
+              suggestions: [
+                {
+                  type: "addRules",
+                  rules: [{ toolName: "Write" }],
+                  behavior: "allow",
+                  destination: "session",
+                },
+              ],
+            },
+          );
+          if (approvalPolicy) {
+            assert.equal((yield* Effect.promise(() => result))?.behavior, "deny");
+            return;
+          }
+          const opened = yield* Stream.runHead(
+            adapter.streamEvents.pipe(Stream.filter((event) => event.type === "request.opened")),
+          );
+          assert.equal(opened._tag, "Some");
+          if (opened._tag !== "Some" || opened.value.type !== "request.opened") return;
+          assert.equal(opened.value.payload.presentation?.suppressAlwaysAllowRule, true);
+          yield* adapter.respondToRequest(
+            THREAD_ID,
+            ApprovalRequestId.makeUnsafe(opened.value.requestId!),
+            "acceptForSession",
+          );
+          assert.deepEqual(yield* Effect.promise(() => result), {
+            behavior: "allow",
+            updatedInput: { file_path: "example" },
+          });
+        }).pipe(
+          Effect.provideService(Random.Random, makeDeterministicRandomService()),
+          Effect.provide(harness.layer),
+        );
+      },
+    );
 
   it.effect("reports the preview as verified once the SDK confirms its provenance", () => {
     const { harness } = makeBrowserHarness();
@@ -7863,6 +8017,149 @@ describe("ClaudeAdapterLive", () => {
       Effect.provide(harness.layer),
     );
   });
+
+  for (const state of ["completed", "failed", "interrupted"] as const)
+    it.effect(`keeps an aborted partial reply independent of a ${state} result`, () => {
+      const h = makeHarness();
+      return Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        yield* adapter.startSession({
+          threadId: THREAD_ID,
+          provider: "claudeAgent",
+          runtimeMode: "full-access",
+        });
+        const events = yield* adapter.streamEvents.pipe(
+          Stream.takeUntil((event) => event.type === "turn.completed"),
+          Stream.runCollect,
+          Effect.forkChild,
+        );
+        yield* adapter.sendTurn({ threadId: THREAD_ID, input: "work", attachments: [] });
+        h.query.emit({
+          type: "assistant",
+          uuid: "partial",
+          parent_tool_use_id: null,
+          session_id: BACKGROUND_SESSION_ID,
+          aborted: true,
+          message: {
+            id: "partial",
+            role: "assistant",
+            content: [{ type: "text", text: "Partial reply" }],
+          },
+        } as unknown as SDKMessage);
+        if (state === "completed") emitClaudeSuccessResult(h.query);
+        else
+          h.query.emit({
+            type: "result",
+            subtype: "error_during_execution",
+            session_id: BACKGROUND_SESSION_ID,
+            uuid: "terminal",
+            is_error: state === "failed",
+            errors:
+              state === "failed"
+                ? ["[auto_mode_unchecked] no verdict", "API connection failed"]
+                : ["Error: Request was aborted."],
+            ...(state === "failed"
+              ? {
+                  terminal_reason: "api_error",
+                  permission_denials: [{ auto_mode_unchecked: "no_verdict" }],
+                }
+              : {}),
+          } as unknown as SDKMessage);
+        const received = Array.from(yield* Fiber.join(events));
+        const last = received.at(-1);
+        assert.equal(last?.type === "turn.completed" && last.payload.state, state);
+        if (state === "failed" && last?.type === "turn.completed") {
+          assert.match(last.payload.errorMessage ?? "", /API connection failed/);
+          assert.equal(
+            received.filter(
+              (e) =>
+                e.type === "runtime.warning" &&
+                e.payload.message.includes("Auto mode could not check 1 action"),
+            ).length,
+            1,
+          );
+        }
+        assert.equal(
+          received.filter(
+            (e) => e.type === "item.completed" && e.payload.title === "Interrupted reply",
+          ).length,
+          1,
+        );
+        assert.equal(
+          received.filter((e) => e.type === "content.delta" && e.payload.delta === "Partial reply")
+            .length,
+          1,
+        );
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(h.layer),
+      );
+    });
+
+  it.effect(
+    "keeps task progress links and closes unfinished resumed tasks with their metadata",
+    () => {
+      const h = makeHarness();
+      return Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        yield* adapter.startSession({
+          threadId: THREAD_ID,
+          provider: "claudeAgent",
+          runtimeMode: "full-access",
+        });
+        const events = yield* adapter.streamEvents.pipe(
+          Stream.takeUntil((event) => event.type === "task.completed"),
+          Stream.runCollect,
+          Effect.forkChild,
+        );
+        yield* adapter.sendTurn({ threadId: THREAD_ID, input: "inspect", attachments: [] });
+        for (const task_id of [undefined, "old"])
+          h.query.emit({
+            type: "tool_progress",
+            tool_use_id: "tool",
+            tool_name: "Bash",
+            elapsed_time_seconds: 1,
+            description: "Reading output",
+            task_id,
+            uuid: crypto.randomUUID(),
+            session_id: BACKGROUND_SESSION_ID,
+          } as unknown as SDKMessage);
+        h.query.emit({
+          type: "system",
+          subtype: "task_notification",
+          task_id: "old",
+          task_type: "local_bash",
+          duration_ms: 4200.3,
+          output_file: " task.txt ",
+          reason: "unfinished_at_resume",
+          status: "failed",
+          uuid: crypto.randomUUID(),
+          session_id: BACKGROUND_SESSION_ID,
+        } as unknown as SDKMessage);
+        const received = Array.from(yield* Fiber.join(events));
+        assert.deepEqual(
+          received.flatMap((event) =>
+            event.type === "tool.progress" ? [event.payload.summary] : [],
+          ),
+          ["Reading output", "task:old"],
+        );
+        const last = received.at(-1);
+        assert.equal(last?.type, "task.completed");
+        if (last?.type === "task.completed")
+          assert.deepInclude(last.payload, {
+            durationMs: 4200,
+            taskType: "local_bash",
+            reason: "unfinished_at_resume",
+            outputFile: "task.txt",
+            status: "stopped",
+            summary: "Stopped (previous session ended)",
+          });
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(h.layer),
+      );
+    },
+  );
 
   it.effect("treats user-aborted Claude results as interrupted without a runtime error", () => {
     const harness = makeHarness();
@@ -15082,6 +15379,59 @@ describe("ClaudeAdapterLive", () => {
         .join(", ");
       assert.notEqual(questionLookupRendered, "", "Expected non-empty AskUserQuestion result");
       assert.equal(questionLookupRendered, '"Which framework?"="React"');
+
+      for (const [id, text, expectedStatus] of [
+        [
+          "skipped",
+          "[Tool call skipped: the turn paused before this call ran. Nothing refused it and it had no effects; re-run it if still needed.]",
+          "completed",
+        ],
+        ["failure", "Tool execution failed.", "failed"],
+      ] as const) {
+        harness.query.emit({
+          type: "stream_event",
+          session_id: "sdk-session-user-input-1",
+          uuid: `start-${id}`,
+          parent_tool_use_id: null,
+          event: {
+            type: "content_block_start",
+            index: 1,
+            content_block: {
+              type: "tool_use",
+              id,
+              name: "Write",
+              input: { file_path: "/tmp/test", content: "test" },
+            },
+          },
+        } as unknown as SDKMessage);
+        harness.query.emit({
+          type: "user",
+          session_id: "sdk-session-user-input-1",
+          uuid: `user-${id}`,
+          parent_tool_use_id: null,
+          message: {
+            role: "user",
+            content: [{ type: "tool_result", tool_use_id: id, content: text, is_error: true }],
+          },
+          tool_result_meta: [{ id, non_execution_kind: "cancelled" }],
+        } as unknown as SDKMessage);
+        const event = yield* Stream.runHead(
+          Stream.filter(
+            adapter.streamEvents,
+            (e) => e.type === "item.completed" && e.itemId === id,
+          ),
+        );
+        assert.ok(event._tag === "Some" && event.value.type === "item.completed");
+        assert.equal(event.value.payload.status, expectedStatus);
+        if (id === "skipped") {
+          assert.equal(event.value.payload.title, "Skipped: question answered");
+          assert.equal(event.value.payload.completion?.semanticSuccess, false);
+          assert.deepEqual(event.value.payload.data, {
+            toolName: "Write",
+            skippedAfterQuestion: true,
+          });
+        }
+      }
     }).pipe(
       Effect.provideService(Random.Random, makeDeterministicRandomService()),
       Effect.provide(harness.layer),

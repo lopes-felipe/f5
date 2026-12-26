@@ -1,3 +1,4 @@
+import { nativeFileSummary } from "./nativeFileSummary";
 import type { NativeFileRewindPreview, ThreadId } from "@t3tools/contracts";
 import { readNativeApi } from "../../nativeApi";
 import { memo, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
@@ -225,7 +226,7 @@ export const UserMessageRevertPopover = memo(function UserMessageRevertPopover({
               {nativePreviewError ??
                 (nativePreview
                   ? nativePreview.canRewind
-                    ? `${nativePreview.filesChanged?.join(", ") || "No tracked changes"} · +${nativePreview.insertions ?? 0} −${nativePreview.deletions ?? 0}`
+                    ? nativeFileSummary(nativePreview)
                     : (nativePreview.error ?? "This turn has no native file checkpoint.")
                   : "Loading native file preview…")}
             </p>
