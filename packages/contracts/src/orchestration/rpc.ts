@@ -12,6 +12,7 @@ import { InvestigationWorkflowId } from "../investigationWorkflow";
 import { ProviderModelOptions } from "../model";
 import {
   DOCUMENT_WORKFLOW_BRIEF_MAX_CHARS,
+  PLANNING_WORKFLOW_REQUIREMENT_MAX_CHARS,
   DocumentReaderPersona,
   WorkflowDocumentType,
   PlanningWorkflowId,
@@ -477,7 +478,9 @@ export type OrchestrationGetThreadFileChangeResult =
 export const PlanningWorkflowCreateFields = {
   projectId: ProjectId,
   title: Schema.optional(TrimmedNonEmptyString),
-  requirementPrompt: TrimmedNonEmptyString.check(Schema.isMaxLength(80_000)),
+  requirementPrompt: TrimmedNonEmptyString.check(
+    Schema.isMaxLength(PLANNING_WORKFLOW_REQUIREMENT_MAX_CHARS),
+  ),
   titleGenerationModel: Schema.optional(TrimmedNonEmptyString),
   selfReviewEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
   branchA: WorkflowModelSlot,

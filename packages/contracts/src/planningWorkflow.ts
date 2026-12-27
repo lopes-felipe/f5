@@ -277,6 +277,7 @@ export const WorkflowImplementation = Schema.Struct({
 export type WorkflowImplementation = typeof WorkflowImplementation.Type;
 
 export const DOCUMENT_WORKFLOW_TEMPLATE_ID = "builtin.document.dual" as const;
+export const PLANNING_WORKFLOW_REQUIREMENT_MAX_CHARS = 80_000;
 export const DOCUMENT_WORKFLOW_BRIEF_MAX_CHARS = 24_000;
 export const DOCUMENT_READER_PERSONA_MAX_CHARS = 500;
 export const WorkflowDocumentType = Schema.Literals([

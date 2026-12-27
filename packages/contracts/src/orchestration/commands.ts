@@ -12,6 +12,7 @@ import {
 import { InvestigationWorkflow, InvestigationWorkflowId } from "../investigationWorkflow";
 import { ProviderModelOptions } from "../model";
 import {
+  PLANNING_WORKFLOW_REQUIREMENT_MAX_CHARS,
   DocumentReaderPersona,
   WorkflowDocumentType,
   PlanningWorkflow,
@@ -171,7 +172,9 @@ export const ProjectWorkflowCreateCommand = Schema.Struct({
   projectId: ProjectId,
   title: TrimmedNonEmptyString,
   slug: TrimmedNonEmptyString,
-  requirementPrompt: TrimmedNonEmptyString.check(Schema.isMaxLength(80_000)),
+  requirementPrompt: TrimmedNonEmptyString.check(
+    Schema.isMaxLength(PLANNING_WORKFLOW_REQUIREMENT_MAX_CHARS),
+  ),
   plansDirectory: FilesystemPath,
   templateId: Schema.optional(TrimmedNonEmptyString).pipe(
     Schema.withDecodingDefault(() => "builtin.planning.dual"),

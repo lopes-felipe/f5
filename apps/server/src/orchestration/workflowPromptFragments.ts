@@ -1,3 +1,4 @@
+import { escapeArtifactEnvelope } from "@t3tools/shared/workflowContinuation";
 import { truncateWorkflowPromptArtifact } from "./workflowSharedUtils.ts";
 
 export const WORKFLOW_INVESTIGATION_ARTIFACT_CHAR_LIMIT = 60_000;
@@ -119,7 +120,7 @@ function escapeArtifactBody(body: string, escaping: "entity" | "envelope-only"):
   if (escaping === "entity") {
     return body.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
   }
-  return body.replace(/<\/workflow_upstream_artifact>/gi, "&lt;/workflow_upstream_artifact&gt;");
+  return escapeArtifactEnvelope(body);
 }
 
 export function workflowUpstreamArtifactSection(input: {
