@@ -26,6 +26,8 @@ import "../index.css";
 
 import {
   AGENTS_WS_METHODS,
+  ScheduledTaskId,
+  ScheduledTaskRunId,
   BOOTSTRAP_THREAD_DELETED_ERROR_CODE,
   BOOTSTRAP_THREAD_NOT_CREATED_ERROR_CODE,
   NATIVE_OPERATION_WS_METHODS,
@@ -13058,6 +13060,93 @@ describe("ChatView timeline (full app)", () => {
     });
   });
 
+  it("keeps one ordinary workflow draft through repeated New Workflow shortcuts and submission", async () => {
+    let finish!: (response: WsRequestResolution) => void;
+    const mounted = await mountChatView({
+      viewport: DEFAULT_VIEWPORT,
+      snapshot: createSnapshotWithRichAssistantTarget(),
+      configureFixture: (next) => {
+        next.serverConfig = {
+          ...next.serverConfig,
+          keybindings: [createModKeybinding("workflow.new", "n", { shiftKey: true })],
+        };
+        next.resolveWsRequest = (body) =>
+          body._tag === WS_METHODS.workflowPlatformCreateRun
+            ? new Promise<WsRequestResolution>((resolve) => {
+                finish = resolve;
+              })
+            : null;
+      },
+    });
+    const open = () =>
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "n",
+          shiftKey: true,
+          ctrlKey: !isMacPlatform(navigator.platform),
+          metaKey: isMacPlatform(navigator.platform),
+          cancelable: true,
+          bubbles: true,
+        }),
+      );
+    try {
+      await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+      open();
+      const editor = page.getByRole("dialog").getByTestId("composer-editor");
+      await editor.fill("Keep this draft");
+      const revision = useWorkflowCreateDialogStore.getState().revision;
+      open();
+      await expect.element(editor).toHaveTextContent("Keep this draft");
+      await page.getByRole("button", { name: /^Start workflow/ }).click();
+      await vi.waitFor(() => expect(finish).toBeDefined());
+      open();
+      expect(useWorkflowCreateDialogStore.getState().revision).toBe(revision);
+      await expect.element(page.getByRole("button", { name: /Starting/ })).toBeDisabled();
+      expect(
+        wsRequests.filter((r) => r._tag === WS_METHODS.workflowPlatformCreateRun),
+      ).toHaveLength(1);
+    } finally {
+      finish?.({ type: "error", message: "Rejected for test" });
+      useWorkflowCreateDialogStore.getState().close();
+      await mounted.cleanup();
+    }
+  });
+
+  it.each(["workflow", "scheduled", "side chat"])(
+    "hides continuation in a %s thread",
+    async (kind) => {
+      const snapshot =
+        kind === "workflow"
+          ? createMergeWorkflowPlanFollowUpSnapshot()
+          : createSnapshotWithRichAssistantTarget();
+      const mounted = await mountChatView({
+        viewport: DEFAULT_VIEWPORT,
+        snapshot: {
+          ...snapshot,
+          threads: snapshot.threads.map((thread) => ({
+            ...thread,
+            ...(kind === "scheduled"
+              ? {
+                  scheduledOrigin: {
+                    taskId: ScheduledTaskId.makeUnsafe("task"),
+                    runId: ScheduledTaskRunId.makeUnsafe("run"),
+                  },
+                }
+              : {}),
+            ...(kind === "side chat" ? { sideChatOf: ThreadId.make("parent") } : {}),
+          })),
+        },
+      });
+      try {
+        await page.getByRole("button", { name: "Thread actions", exact: true }).click();
+        await expect.element(page.getByRole("menu")).toBeVisible();
+        expect(page.getByText("Continue with…").elements()).toHaveLength(0);
+      } finally {
+        await mounted.cleanup();
+      }
+    },
+  );
+
   it.each([
     ["Thread", "Feature"],
     ["Thread", "Document"],
@@ -13107,6 +13196,19 @@ describe("ChatView timeline (full app)", () => {
       },
     });
     try {
+      const checkReturn = menu === "Thread" && destination === "Feature";
+      const selector = '[data-message-id="msg-assistant-rich-target"]';
+      if (checkReturn) {
+        await waitForTimelineScrollToSettle();
+        const scroller = document.querySelector<HTMLElement>(
+          '[data-slot="messages-scroll-container"]',
+        )!;
+        scroller.scrollTop = 0;
+        await vi.waitFor(() => {
+          const row = document.querySelector<HTMLElement>(selector);
+          expect(row && isElementVisibleWithinContainer(row, scroller)).toBeFalsy();
+        });
+      }
       if (menu === "Thread")
         await page.getByRole("button", { name: "Thread actions", exact: true }).click();
       else {
@@ -13138,6 +13240,14 @@ describe("ChatView timeline (full app)", () => {
       );
       expect(requests).toEqual([menu === "Thread" ? null : message.id]);
       expect(getDispatchCommandRequests("thread.turn.start")).toHaveLength(0);
+      if (checkReturn) {
+        await page.getByText("Close and choose another response").click();
+        await waitForTimelineRowVisible(
+          selector,
+          "Return to the selected answer from another scroll position",
+        );
+        expect(useWorkflowCreateDialogStore.getState().projectId).toBeNull();
+      }
     } finally {
       useWorkflowCreateDialogStore.getState().close();
       await mounted.cleanup();

@@ -15,6 +15,8 @@ import { useStore } from "../../store";
 import type { Thread, Project } from "../../types";
 import { useWorkflowCreateDialogStore } from "../../workflowCreateDialogStore";
 import { InvestigationWorkflowView } from "./InvestigationWorkflowView";
+import { useContinueWithWorkflow } from "../../lib/continueWithWorkflow";
+import { captureContinuation } from "../../lib/workflowContinuation";
 
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
@@ -32,6 +34,67 @@ vi.mock("../../hooks/useWorkflowDetails", () => ({
   WorkflowDetailsStatus: () => null,
   useWorkflowDetails: () => ({ workflow: useStore.getState().investigationWorkflows[0] }),
 }));
+
+it.each(["navigate", "backend", "newer dialog"])(
+  "discards a pending capture after %s",
+  async (reason) => {
+    const threadId = ThreadId.make("source");
+    const projectId = ProjectId.make("project");
+    const backendGeneration = useStore.getState().backendGeneration;
+    useStore.setState({
+      projects: [{ id: projectId, cwd: "/work" } as Project],
+      threads: [{ id: threadId, projectId, messages: [] } as unknown as Thread],
+    });
+    let pending!: Promise<void>;
+    let finish!: () => void;
+    function Host({ active }: { active: boolean }) {
+      const start = useContinueWithWorkflow(active ? threadId : null);
+      return (
+        <button
+          onClick={() => {
+            pending = start("planning", async ({ thread: _, ...scope }) => {
+              await new Promise<void>((resolve) => {
+                finish = resolve;
+              });
+              return captureContinuation({
+                ...scope,
+                kind: "conversation",
+                selection: "latest",
+                title: "Source",
+                turnId: TurnId.make("t"),
+                messageId: MessageId.make("m"),
+                result: "Answer",
+                originalRequest: null,
+                completedAt: "2026-12-27T16:32:00Z",
+              });
+            });
+          }}
+        >
+          Copy
+        </button>
+      );
+    }
+    const screen = await render(<Host active />);
+    const store = useWorkflowCreateDialogStore.getState;
+    try {
+      await page.getByRole("button", { name: "Copy" }).click();
+      if (reason === "navigate") await screen.rerender(<Host active={false} />);
+      if (reason === "backend")
+        useStore.setState({ backendGeneration: (backendGeneration ?? 0) + 1 });
+      if (reason === "newer dialog") {
+        store().open(projectId);
+        store().close();
+      }
+      finish();
+      await pending;
+      expect(store().projectId).toBeNull();
+    } finally {
+      useStore.setState({ backendGeneration });
+      store().close();
+      await screen.unmount();
+    }
+  },
+);
 
 it.each(["planning", "document"] as const)(
   "offers the pinned synthesis to %s",
