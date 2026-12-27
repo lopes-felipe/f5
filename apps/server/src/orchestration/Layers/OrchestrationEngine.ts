@@ -49,6 +49,7 @@ import {
   ServiceMap,
   Stream,
 } from "effect";
+import { managedThread } from "../../threadOrchestrator/gate.ts";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as NodeFS from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -844,6 +845,11 @@ const makeOrchestrationEngine = Effect.gen(function* () {
               }
               if (envelope.command.type === "thread.settle") {
                 const command = envelope.command;
+                if (command.settledBy !== "user" && (yield* managedThread(sql, command.threadId)))
+                  return yield* new OrchestrationCommandInvariantError({
+                    commandType: command.type,
+                    detail: "Stop orchestration before settling this thread automatically.",
+                  });
                 const [blocked] = yield* sql<{
                   request: number;
                   queued: number;

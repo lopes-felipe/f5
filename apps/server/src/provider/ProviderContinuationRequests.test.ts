@@ -75,6 +75,8 @@ it("keeps a replacement Pi wake pending while the previous rejection is being re
       const broker = yield* ProviderContinuationRequests;
       const sql = yield* SqlClient.SqlClient;
       yield* sql`CREATE TABLE projection_planning_workflows (summary_json TEXT, workflow_json TEXT, deleted_at TEXT)`;
+      yield* sql`CREATE TABLE thread_orchestrator_runs (id TEXT PRIMARY KEY, active INTEGER)`;
+      yield* sql`CREATE TABLE thread_orchestrator_submissions (run_id TEXT,thread_id TEXT,fenced INTEGER)`;
       yield* sql`CREATE TABLE workflow_background_launches (thread_id TEXT, activation_id TEXT,
         item_id TEXT, origin TEXT, instance TEXT, phase TEXT, handling TEXT, outcome TEXT,
         needs_result INTEGER, started INTEGER, consumer TEXT, PRIMARY KEY(thread_id,activation_id))`;

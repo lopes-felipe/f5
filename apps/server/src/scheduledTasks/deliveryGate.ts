@@ -8,6 +8,7 @@ import { Effect, Schema } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { ProviderTurnDeliveryError } from "../provider/Errors.ts";
+import { linked, coordinatorGate } from "../threadOrchestrator/gate.ts";
 import { scheduledSendGate } from "./sendGate.ts";
 /** The provider has not received a send here, so a closed gate is provably not-sent. */
 export const assertScheduledDeliveryAllowed = (
@@ -18,7 +19,9 @@ export const assertScheduledDeliveryAllowed = (
     if (!commandId) return;
     const sql = yield* SqlClient.SqlClient,
       settings = yield* (yield* ServerSettingsService).getSettings;
-    const gate = yield* scheduledSendGate(sql, settings, commandId);
+    const gate = yield* (yield* linked(sql, commandId))
+      ? coordinatorGate(sql, settings, commandId, actual)
+      : scheduledSendGate(sql, settings, commandId);
     if (gate !== "ready")
       return yield* new ProviderTurnDeliveryError({
         certainty: "not_sent",

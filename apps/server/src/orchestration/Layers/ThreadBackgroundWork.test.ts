@@ -67,6 +67,8 @@ const migrateBackgroundWork = Effect.gen(function* () {
   yield* Migration0155;
   const sql = yield* SqlClient.SqlClient;
   yield* sql`CREATE TABLE IF NOT EXISTS projection_planning_workflows (workflow_json TEXT, summary_json TEXT, deleted_at TEXT)`;
+  yield* sql`CREATE TABLE IF NOT EXISTS thread_orchestrator_runs (id TEXT PRIMARY KEY, active INTEGER)`;
+  yield* sql`CREATE TABLE IF NOT EXISTS thread_orchestrator_submissions (run_id TEXT,thread_id TEXT,fenced INTEGER)`;
   yield* sql`CREATE TABLE IF NOT EXISTS provider_turn_deliveries (thread_id TEXT, command_id TEXT, provider_turn_id TEXT, state TEXT)`;
   yield* sql`CREATE TABLE IF NOT EXISTS provider_terminal_events (thread_id TEXT, turn_id TEXT, event_type TEXT, applied_at TEXT)`;
   yield* sql`CREATE TABLE IF NOT EXISTS projection_turns (thread_id TEXT, turn_id TEXT, completed_at TEXT)`;

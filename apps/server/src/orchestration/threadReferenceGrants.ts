@@ -37,7 +37,7 @@ export function workflowRequirementReferences(
   threadId: string,
 ): string[] {
   for (const workflow of readModel.planningWorkflows ?? []) {
-    if (workflow.deletedAt !== null) continue;
+    if (workflow.deletedAt !== null || workflow.id?.startsWith("coordinated-")) continue;
     if (!threadIdsForPlanningWorkflow(workflow).includes(threadId as ThreadId)) continue;
     return referencedThreadIds([workflow.requirementPrompt], { exclude: threadId });
   }

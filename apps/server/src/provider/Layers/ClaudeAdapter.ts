@@ -6313,6 +6313,10 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
 
         // Set once the thread server is built below; only permission callbacks read it.
         let threadServerName: string | undefined;
+        const coordinatorRun =
+          input.workflowExecutionProfile === "unattended-readonly"
+            ? options?.threadMcpBroker?.coordinatorRuns?.get(input.threadId)
+            : undefined;
         // Host MCP tools a read-only workflow stage may call: F5 preview observation and F5's
         // read-only thread tools (thread_read, forge reads), each identified by exact server
         // provenance.
@@ -6324,7 +6328,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           (classifyF5PreviewTool(toolName, agentBrowserState, mcpServer) === "observe" &&
             !writesPreviewArtifact(toolName, toolInput)) ||
           (threadServerName !== undefined &&
-            isF5ReadOnlyThreadTool(toolName, mcpServer, threadServerName));
+            isF5ReadOnlyThreadTool(toolName, mcpServer, threadServerName, !!coordinatorRun));
         // Commands the endpoint-safe policy refused, by tool use id, until the denial receipt is made.
         const endpointSafeRefusals = new Map<string, string>();
         const canUseTool: CanUseTool = (toolName, toolInput, callbackOptions) =>
@@ -7337,7 +7341,12 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           ? makeClaudeThreadMcpServer({
               broker: options.threadMcpBroker,
               threadId,
-              access: input.workflowExecutionProfile ? "read-only" : "full",
+              coordinatorRun,
+              access: coordinatorRun
+                ? "coordinator"
+                : input.workflowExecutionProfile
+                  ? "read-only"
+                  : "full",
               existingServerNames: new Set([
                 ...Object.keys(translatedMcpServers ?? {}),
                 ...(previewServer ? [previewServer.serverName] : []),

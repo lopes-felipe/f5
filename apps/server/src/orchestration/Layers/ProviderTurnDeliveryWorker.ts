@@ -1,3 +1,4 @@
+import { linked } from "../../threadOrchestrator/gate.ts";
 import { assertScheduledDeliveryAllowed } from "../../scheduledTasks/deliveryGate.ts";
 import { redactProviderFailureText } from "../../provider/failureText.ts";
 import { fenceScheduledRun } from "../../scheduledTasks/cancellation.ts";
@@ -165,7 +166,7 @@ const make = Effect.gen(function* () {
           const links = yield* sql<{
             run_id: string;
           }>`SELECT run_id FROM scheduled_run_submissions WHERE submission_id=${input.commandId}`;
-          if (!links[0]) return false;
+          if (!links[0] && !(yield* linked(sql, input.commandId))) return false;
           const at = new Date().toISOString();
           const retired = yield* sql.withTransaction(
             Effect.gen(function* () {
@@ -179,9 +180,10 @@ const make = Effect.gen(function* () {
                 occurredAt: at,
               });
               if (!released || !(yield* repository.markAbandoned(input.deliveryId))) return false;
-              yield* fenceScheduledRun(links[0]!.run_id, at).pipe(
-                Effect.provideService(SqlClient.SqlClient, sql),
-              );
+              if (links[0])
+                yield* fenceScheduledRun(links[0].run_id, at).pipe(
+                  Effect.provideService(SqlClient.SqlClient, sql),
+                );
               return true;
             }),
           );
@@ -524,6 +526,10 @@ const make = Effect.gen(function* () {
           candidate.commandId,
         );
         if (gate === "cancel") {
+          if (yield* linked(scheduledSql.value, candidate.commandId)) {
+            yield* retireFencedScheduledDelivery(candidate);
+            return;
+          }
           const sql = scheduledSql.value;
           const links = yield* sql<{
             run_id: string;

@@ -1,3 +1,4 @@
+import { managedThread, coordinatedWorkflow } from "../threadOrchestrator/gate.ts";
 import type { ThreadSettlementService } from "../orchestration/Layers/ThreadSettlementService.ts";
 import type { PullRequestWatchService } from "../orchestration/Layers/PullRequestWatchService.ts";
 import type { makeHtmlRenderRuntime } from "../htmlRender/HtmlRenderRuntime.ts";
@@ -25,6 +26,7 @@ import type { ProjectionThreadMessageRepositoryShape } from "../persistence/Serv
 import type { ProjectionThreadProposedPlanRepositoryShape } from "../persistence/Services/ProjectionThreadProposedPlans.ts";
 import {
   keepThreadToolError,
+  READ_ONLY_THREAD_TOOL_NAMES,
   THREAD_READ_RESULT_MAX_BYTES,
   ThreadToolError,
   type BuildInfoInput,
@@ -34,6 +36,10 @@ import {
 } from "./threadMcpTools.ts";
 
 export function makeThreadToolHandler(input: {
+  readonly coordinate?: (
+    threadId: ThreadId,
+    request: import("./threadMcpTools.ts").CoordinatorToolRequest,
+  ) => Effect.Effect<unknown, ThreadToolError>;
   readonly engine: Pick<OrchestrationEngineShape, "getReadModel">;
   readonly sendMessage?: OrchestrationEngineShape["dispatch"];
   readonly federation: Pick<PrHubFederationShape, "resolve" | "parseUrl">;
@@ -62,10 +68,29 @@ export function makeThreadToolHandler(input: {
 }): ThreadToolHandler {
   return (threadId, request) =>
     Effect.gen(function* () {
+      if ("runId" in request) {
+        if (!input.coordinate)
+          return yield* new ThreadToolError({ message: "Coordination unavailable." });
+        return yield* input.coordinate(threadId, request);
+      }
       const model = yield* input.engine.getReadModel();
       const thread = model.threads.find((value) => value.id === threadId && !value.deletedAt);
       if (!thread)
         return yield* new ThreadToolError({ message: "This thread is no longer available." });
+      if (
+        (request.name === "forge_pull_request" &&
+          !READ_ONLY_THREAD_TOOL_NAMES.has(request.request.name)) ||
+        request.name === "watch_pull_request" ||
+        request.name === "thread_settle"
+      ) {
+        if (
+          coordinatedWorkflow(model, threadId) ||
+          (yield* managedThread(input.sql, threadId).pipe(Effect.orElseSucceed(() => true)))
+        )
+          return yield* new ThreadToolError({
+            message: "Coordinated work cannot publish, watch or settle.",
+          });
+      }
       if (request.name === "send_to_user") {
         const turn = thread.latestTurn;
         if (turn?.workflowExecutionProfile || thread.session?.workflowExecutionProfile)

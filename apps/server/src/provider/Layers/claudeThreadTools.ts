@@ -2,6 +2,7 @@ import { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk";
 import type { ThreadId } from "@t3tools/contracts";
 import {
   callThreadTool,
+  coordinatorToolNames,
   READ_ONLY_THREAD_TOOL_NAMES,
   threadToolDefinitions,
   THREAD_TOOL_TIMEOUT_MS,
@@ -18,6 +19,7 @@ export function makeClaudeThreadMcpServer(input: {
   readonly existingServerNames: ReadonlySet<string>;
   /** Read-only workflow turns get only the tools that read. Defaults to full. */
   readonly access?: ThreadToolAccess;
+  readonly coordinatorRun?: string | undefined;
 }): ClaudePreviewServer {
   const serverName = chooseServerName("f5_thread", input.existingServerNames);
   return {
@@ -62,11 +64,15 @@ export function isF5ReadOnlyThreadTool(
   toolName: string,
   mcpServer: McpToolProvenance | undefined,
   serverName: string,
+  coordinator = false,
 ): boolean {
   const prefix = `mcp__${serverName}__`;
   if (
     !toolName.startsWith(prefix) ||
-    !READ_ONLY_THREAD_TOOL_NAMES.has(toolName.slice(prefix.length))
+    !(
+      READ_ONLY_THREAD_TOOL_NAMES.has(toolName.slice(prefix.length)) ||
+      (coordinator && coordinatorToolNames.has(toolName.slice(prefix.length)))
+    )
   )
     return false;
   // Without provenance only the name identifies the server. `chooseServerName` picked a name no

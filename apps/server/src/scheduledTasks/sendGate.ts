@@ -1,3 +1,4 @@
+import { coordinated, coordinatorGate, linked } from "../threadOrchestrator/gate.ts";
 import { scheduleAuthorityCurrent } from "./authority.ts";
 import type {
   ClientThreadTurnStartCommand,
@@ -9,18 +10,21 @@ import type * as SqlClient from "effect/unstable/sql/SqlClient";
 import { canonicalJsonHash } from "../canonicalJsonHash.ts";
 /** Whether a queued command is a thread-bound scheduled run's turn. */
 export const isBoundScheduledSubmission = (sql: SqlClient.SqlClient, commandId: string) =>
-  sql<{
-    bound: number;
-  }>`SELECT json_extract(r.snapshot_json,'$.workspace.kind')='thread' AS bound FROM scheduled_run_submissions s
+  coordinated(commandId)
+    ? Effect.succeed(true)
+    : sql<{
+        bound: number;
+      }>`SELECT json_extract(r.snapshot_json,'$.workspace.kind')='thread' AS bound FROM scheduled_run_submissions s
     JOIN scheduled_task_runs r ON r.id=s.run_id WHERE s.submission_id=${commandId}`.pipe(
-    Effect.map((rows) => rows[0]?.bound === 1),
-  );
+        Effect.map((rows) => rows[0]?.bound === 1),
+      );
 export const scheduledSendGate = (
   sql: SqlClient.SqlClient,
   settings: ServerSettings,
   commandId: string,
 ) =>
   Effect.gen(function* () {
+    if (yield* linked(sql, commandId)) return yield* coordinatorGate(sql, settings, commandId);
     const rows = yield* sql<{
       kind: string;
       owner: number;

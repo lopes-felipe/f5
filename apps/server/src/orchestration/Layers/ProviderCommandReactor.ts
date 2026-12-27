@@ -1,5 +1,6 @@
 import { timeOrderedUuid } from "@t3tools/shared/ids";
 import { readThreadAfterContextBoundary } from "../contextBoundary.ts";
+import { managedThread, coordinatedWorkflow } from "../../threadOrchestrator/gate.ts";
 import { assertScheduledDeliveryAllowed } from "../../scheduledTasks/deliveryGate.ts";
 import {
   appContextSessionKey,
@@ -563,6 +564,7 @@ const make = Effect.gen(function* () {
   const threadModelOptions = new Map<string, ProviderModelOptions>();
   /** The delivery policy mode each live session was started with. */
   const sessionShipPolicyModes = new Map<ThreadId, ShipPolicyMode>();
+  const coordinatorSessions = new Map<ThreadId, string>();
   // Keep failed shutdowns until the adapter confirms success. Tombstones seed
   // this work again at startup, so a restart cannot forget a surviving runtime.
   const deletedSessionStops = new Map<ThreadId, { attempts: number; retryAt: number }>();
@@ -593,6 +595,7 @@ const make = Effect.gen(function* () {
             threadProviderOptions.delete(threadId);
             threadModelOptions.delete(threadId);
             sessionShipPolicyModes.delete(threadId);
+            coordinatorSessions.delete(threadId);
           }),
         ),
       ),
@@ -1088,13 +1091,17 @@ const make = Effect.gen(function* () {
       })),
       Effect.orElseSucceed(() => ({ branchNamePrefix: "", shipPolicyMode: undefined })),
     );
+    const managed =
+      Option.isSome(sqlOption) &&
+      ((yield* managedThread(sqlOption.value, threadId).pipe(Effect.orElseSucceed(() => true))) ||
+        !!coordinatedWorkflow(yield* orchestrationEngine.getReadModel(), threadId));
     const instructionContext = buildThreadInstructionContext({
       thread,
       project,
       cwd: effectiveCwd,
       workflowExecutionProfile,
       branchNamePrefix,
-      shipPolicyMode,
+      shipPolicyMode: managed ? "off" : shipPolicyMode,
     });
     return {
       thread,
@@ -1289,6 +1296,14 @@ const make = Effect.gen(function* () {
       const desiredWorkflowExecutionProfile = options?.keepWorkflowExecutionProfile
         ? activeWorkflowExecutionProfile
         : options?.workflowExecutionProfile;
+      const coordinatorId =
+        desiredWorkflowExecutionProfile === "unattended-readonly" && Option.isSome(sqlOption)
+          ? (yield* sqlOption.value<{
+              id: string;
+            }>`SELECT id FROM thread_orchestrator_runs WHERE thread_id=${threadId} AND active=1 AND status='deciding'`.pipe(
+              Effect.orDie,
+            ))[0]?.id
+          : undefined;
       const instructionContext: Partial<SharedInstructionInput> = {
         ...baseInstructionContext,
         ...(desiredWorkflowExecutionProfile
@@ -1578,6 +1593,8 @@ const make = Effect.gen(function* () {
           yield* requireDeliverableThread(threadId);
           const started = yield* providerService.startSession(threadId, startInput);
           sessionShipPolicyModes.set(threadId, instructionContext.shipPolicyMode ?? "off");
+          if (coordinatorId) coordinatorSessions.set(threadId, coordinatorId);
+          else coordinatorSessions.delete(threadId);
           const expectedIdentity = nativeSessionIdentity(started.provider, input?.resumeCursor);
           if (
             needsNativeRecovery &&
@@ -2071,7 +2088,8 @@ const make = Effect.gen(function* () {
           desiredSessionCwd !== null &&
           currentSessionCwd !== desiredSessionCwd;
         const shouldRestartForWorkflowExecutionProfileChange =
-          activeWorkflowExecutionProfile !== desiredWorkflowExecutionProfile;
+          activeWorkflowExecutionProfile !== desiredWorkflowExecutionProfile ||
+          coordinatorSessions.get(threadId) !== coordinatorId;
         // The delivery policy lives in the session's instructions: turning it on or off must reach
         // a running session, so restart it (keeping the conversation) when the mode changed.
         const startedShipPolicyMode = sessionShipPolicyModes.get(threadId);
@@ -3597,6 +3615,7 @@ const make = Effect.gen(function* () {
     threadProviderOptions.delete(thread.id);
     threadModelOptions.delete(thread.id);
     sessionShipPolicyModes.delete(thread.id);
+    coordinatorSessions.delete(thread.id);
 
     yield* setThreadSession({
       threadId: thread.id,

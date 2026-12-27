@@ -1,5 +1,6 @@
 import { timeOrderedUuid } from "@t3tools/shared/ids";
 import { ownsResultSubmission } from "../../orchestration/Layers/WorkflowCompletionRuntime.ts";
+import { coordinatorProfile, linked } from "../../threadOrchestrator/gate.ts";
 import { isBoundScheduledSubmission, scheduledSendGate } from "../../scheduledTasks/sendGate.ts";
 import { registerShutdown } from "../../shutdown.ts";
 import { makeQueueRetryScheduler } from "../retryScheduler.ts";
@@ -990,15 +991,25 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
         (yield* isBoundScheduledSubmission(sqlOption.value, claimed.item.command.commandId).pipe(
           Effect.mapError(storageError),
         ));
+      const owned =
+        Option.isSome(sqlOption) &&
+        (yield* linked(sqlOption.value, claimed.item.command.commandId).pipe(
+          Effect.mapError(storageError),
+        ));
       const command = {
         ...claimed.item.command,
+        ...(owned && Option.isSome(sqlOption)
+          ? yield* coordinatorProfile(sqlOption.value, claimed.item.command.commandId).pipe(
+              Effect.mapError(storageError),
+            )
+          : {}),
         ...(claimed.item.command.expectedTurnId
           ? {
               type: "thread.turn.steer" as const,
               expectedTurnId: claimed.item.command.expectedTurnId,
             }
           : {}),
-        ...(bound ? { requireCurrentSettings: true as const } : {}),
+        ...(bound || owned ? { requireCurrentSettings: true as const } : {}),
         dispatchSource: "next-turn-queue" as const,
         createdAt: claimed.item.dispatchStartedAt ?? claimed.item.command.createdAt,
       };
@@ -1011,23 +1022,34 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
                 expectedTurnId: claimed.item.command.expectedTurnId,
               }
             : { ...command, type: "thread.turn.start" },
-          resultCommand
-            ? Object.assign(
-                (model: Parameters<typeof ownsResultSubmission>[0]) =>
-                  ownsResultSubmission(model, resultCommand),
-                {
-                  inTransaction: Option.isSome(sqlOption)
-                    ? sqlOption.value`SELECT 1 FROM next_turn_queue
+          owned && Option.isSome(sqlOption)
+            ? Object.assign(() => true, {
+                inTransaction:
+                  sqlOption.value`SELECT 1 FROM next_turn_queue q JOIN thread_orchestrator_submissions s ON q.command_id=s.command_id
+             JOIN thread_orchestrator_runs r ON r.id=s.run_id WHERE q.item_id=${item.itemId} AND q.command_id=${command.commandId}
+             AND q.lease_owner=${leaseOwner} AND q.deleted_at IS NULL AND q.status='dispatching' AND s.fenced=0
+             AND r.active=1 AND s.generation=r.generation AND r.status IN ('dispatching','waiting','deciding')`.pipe(
+                    Effect.map((rows) => rows.length === 1),
+                    Effect.mapError(toPersistenceSqlError("checkCoordinatorLease")),
+                  ),
+              })
+            : resultCommand
+              ? Object.assign(
+                  (model: Parameters<typeof ownsResultSubmission>[0]) =>
+                    ownsResultSubmission(model, resultCommand),
+                  {
+                    inTransaction: Option.isSome(sqlOption)
+                      ? sqlOption.value`SELECT 1 FROM next_turn_queue
                 WHERE item_id = ${item.itemId} AND submission_id = ${item.submissionId}
                   AND command_id = ${resultCommand.commandId} AND status = 'dispatching'
                   AND deleted_at IS NULL AND lease_owner = ${leaseOwner}`.pipe(
-                        Effect.map((rows) => rows.length === 1),
-                        Effect.mapError(toPersistenceSqlError("checkWorkflowResultLease")),
-                      )
-                    : Effect.succeed(false),
-                },
-              )
-            : undefined,
+                          Effect.map((rows) => rows.length === 1),
+                          Effect.mapError(toPersistenceSqlError("checkWorkflowResultLease")),
+                        )
+                      : Effect.succeed(false),
+                  },
+                )
+              : undefined,
         ),
       );
       yield* finishDispatch(item.itemId);
@@ -1050,7 +1072,7 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
 
       const error = Cause.squash(exit.cause);
       if (
-        resultCommand &&
+        (resultCommand || owned) &&
         error &&
         typeof error === "object" &&
         "_tag" in error &&

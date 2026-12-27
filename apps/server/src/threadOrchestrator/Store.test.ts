@@ -4,6 +4,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { CoordinatorRun, CoordinatorDecision, ThreadId } from "@t3tools/contracts";
 import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
 import { makeStore } from "./Store.ts";
+import { ownsWorkflowStage } from "./gate.ts";
 import { account, extend, next, reserve, validate } from "./decisions.ts";
 import { assertScheduledThreadPurgeable } from "../storage/threadPurgePolicy.ts";
 
@@ -64,7 +65,31 @@ it.layer(SqlitePersistenceMemory)("Coordinator store", (it) => {
       assert.isTrue(
         yield* Effect.isFailure(assertScheduledThreadPurgeable(sql, r.tasks[0]!.threadId!)),
       );
-      yield* store.save({ ...r, status: "stopped" });
+      const stage = ThreadId.makeUnsafe("reviewer");
+      const workflow = yield* store.save({
+        ...r,
+        tasks: [
+          {
+            id: "plan",
+            request: {
+              kind: "planning",
+              title: "Plan",
+              requirement: "Compare",
+              authors: [run.model, run.model],
+              merge: run.model,
+            },
+            workflowId: "coordinated-plan",
+            generation: r.generation,
+            status: "dispatching",
+            preview: "",
+          },
+        ],
+      });
+      assert.isTrue(yield* ownsWorkflowStage(sql, "coordinated-plan", stage));
+      assert.isFalse(yield* ownsWorkflowStage(sql, "other", stage));
+      const paused = yield* store.save({ ...workflow, status: "paused" });
+      assert.isFalse(yield* ownsWorkflowStage(sql, "coordinated-plan", stage));
+      yield* store.save({ ...paused, status: "stopped" });
       yield* assertScheduledThreadPurgeable(sql, r.threadId);
     }),
   );

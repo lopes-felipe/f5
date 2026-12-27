@@ -148,7 +148,7 @@ export function reserve(
       status: "reserved",
       preview: "",
       ...(workflow
-        ? { workflowId: uuid() }
+        ? { workflowId: "coordinated-" + uuid() }
         : {
             threadId: request.kind === "follow_up" ? target?.threadId : ThreadId.makeUnsafe(uuid()),
           }),

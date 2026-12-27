@@ -112,6 +112,7 @@ interface PreviewMcpSessionScope {
   readonly catalog: McpCatalog;
   /** Which thread tools this session lists and may call. */
   readonly threadAccess: ThreadToolAccess;
+  readonly coordinatorRun?: string | undefined;
   geometry: ComputerToolGeometry;
   computerScope?: ComputerSessionScope;
   /** Provider-native integration proxied through F5's per-call admission. */
@@ -216,7 +217,12 @@ function makeToolCallHandler(
     if (scope.catalog === "thread") {
       return thread
         ? callThreadTool(
-            { broker: thread, threadId: scope.threadId, access: scope.threadAccess },
+            {
+              broker: thread,
+              threadId: scope.threadId,
+              access: scope.threadAccess,
+              coordinatorRun: scope.coordinatorRun,
+            },
             name,
             rawArguments,
           )
@@ -568,12 +574,21 @@ export const makePreviewMcpHttpServer = Effect.gen(function* () {
       const generation =
         computerScope?.generation ?? `${input.provider ?? "codex"}:${randomUUID()}`;
       const geometry = computerScope?.geometry ?? new ComputerToolGeometry();
+      const coordinatorRun =
+        catalog === "thread" && input.threadAccess === "read-only"
+          ? thread?.coordinatorRuns?.get(input.threadId)
+          : undefined;
       const scope: PreviewMcpSessionScope = {
         threadId: input.threadId,
         ...(input.providerInstanceId ? { providerInstanceId: input.providerInstanceId } : {}),
         automationSessionId: generation,
         catalog,
-        threadAccess: input.threadAccess ?? "full",
+        coordinatorRun,
+        threadAccess: coordinatorRun
+          ? "coordinator"
+          : input.threadAccess === "coordinator"
+            ? "read-only"
+            : (input.threadAccess ?? "full"),
         geometry,
         ...(computerScope ? { computerScope } : {}),
         ...(catalog === "integration" ? { integration: input.integration! } : {}),

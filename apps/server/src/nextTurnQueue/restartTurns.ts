@@ -1,3 +1,4 @@
+import { linkRecovery } from "../threadOrchestrator/gate.ts";
 import { scheduledContinuationFor } from "../scheduledTasks/continuations.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { CommandId, MessageId, type ThreadId } from "@t3tools/contracts";
@@ -139,6 +140,7 @@ export const recoverRestartTurnMarkers = Effect.gen(function* () {
             command,
             atHead: false,
           });
+          yield* linkRecovery(sql, marker.turnId, command);
           yield* sql`INSERT OR IGNORE INTO restart_continuations(continuation_id, thread_id) VALUES (${id}, ${thread.id})`;
           yield* sql`DELETE FROM restart_turn_markers WHERE continuation_id = ${id}`;
           return true;

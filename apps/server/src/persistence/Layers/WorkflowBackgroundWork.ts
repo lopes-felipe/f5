@@ -38,7 +38,10 @@ export function workflowBackgroundWork(sql: SqlClient.SqlClient) {
       json_extract(summary_json, '$.archivedAt') AS archived_at
     FROM projection_planning_workflows WHERE deleted_at IS NULL
       AND json_extract(summary_json, '$.implementation.status') IN
-        ('not_started','implementing','implemented','code_reviews_requested','applying_reviews','error')`;
+        ('not_started','implementing','implemented','code_reviews_requested','applying_reviews','error')
+    UNION ALL SELECT DISTINCT s.thread_id, '{"status":"implementing"}', NULL
+    FROM thread_orchestrator_submissions s JOIN thread_orchestrator_runs r ON r.id=s.run_id
+    WHERE r.active=1 AND s.fenced=0`;
   const protectedLaunches = sql`
     SELECT l.thread_id, l.item_id FROM workflow_background_launches l
     JOIN (${activeThreads}) w USING(thread_id)

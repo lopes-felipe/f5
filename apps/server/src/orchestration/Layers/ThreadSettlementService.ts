@@ -92,7 +92,9 @@ export const makeThreadSettlementService = Effect.gen(function* () {
       }>`SELECT
       (EXISTS(SELECT 1 FROM next_turn_queue WHERE thread_id=${thread.id} AND deleted_at IS NULL) OR EXISTS(SELECT 1 FROM next_turn_queue_quarantine WHERE thread_id=${thread.id}) OR EXISTS(SELECT 1 FROM next_turn_queue_state WHERE thread_id=${thread.id} AND worktree_block_token IS NOT NULL)) AS queued,
       (EXISTS(SELECT 1 FROM projection_pending_approvals WHERE thread_id=${thread.id} AND status='pending') OR EXISTS(SELECT 1 FROM projection_pending_user_inputs WHERE thread_id=${thread.id} AND resolution IS NULL)) AS request,
-      EXISTS(SELECT 1 FROM projection_thread_background_work WHERE thread_id=${thread.id} AND active=1) AS background,
+      (EXISTS(SELECT 1 FROM projection_thread_background_work WHERE thread_id=${thread.id} AND active=1)
+       OR EXISTS(SELECT 1 FROM thread_orchestrator_runs r WHERE active=1 AND (thread_id=${thread.id}
+       OR EXISTS(SELECT 1 FROM thread_orchestrator_tasks t WHERE t.run_id=r.id AND t.thread_id=${thread.id})))) AS background,
       EXISTS(SELECT 1 FROM thread_pull_request_watches WHERE thread_id=${thread.id}) AS watch,
       (SELECT last_unsettled_at FROM projection_threads WHERE thread_id=${thread.id}) AS "lastUnsettledAt",
       (SELECT count(*) FROM projection_thread_pull_requests WHERE thread_id=${thread.id}) AS linkedCount,

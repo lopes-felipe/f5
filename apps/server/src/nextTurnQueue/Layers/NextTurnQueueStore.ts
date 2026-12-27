@@ -1,3 +1,4 @@
+import { linkRecovery } from "../../threadOrchestrator/gate.ts";
 import { timeOrderedUuid } from "@t3tools/shared/ids";
 import {
   linkScheduledContinuation,
@@ -760,6 +761,8 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
                 threadId,
                 notBefore: input.notBefore,
               }).pipe(Effect.provideService(SqlClient.SqlClient, sql));
+            if (input.scheduledSourceTurnId)
+              yield* linkRecovery(sql, input.scheduledSourceTurnId, input.command);
             yield* sql`UPDATE next_turn_queue SET schedule_provider_fingerprint=${input.providerFingerprint ?? null} WHERE item_id=${itemId}`;
             yield* holds.releaseHold({
               threadId,

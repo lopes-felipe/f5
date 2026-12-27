@@ -1,4 +1,5 @@
 import {
+  CoordinatorDecision,
   HtmlRenderInput,
   HtmlPreviewInput,
   HtmlPreviewResult,
@@ -91,7 +92,17 @@ const SendToUserInput = z.object({
     .refine((value) => value.trim().length > 0),
 });
 
+export type CoordinatorToolRequest =
+  | { readonly name: "orchestrator_status"; runId: string }
+  | { readonly name: "orchestrator_decide"; runId: string; input: CoordinatorDecision }
+  | {
+      readonly name: "orchestrator_read_result";
+      runId: string;
+      taskId: string;
+      offset?: number | undefined;
+    };
 export type ThreadToolRequest =
+  | CoordinatorToolRequest
   | { readonly name: "theme_read" }
   | { readonly name: "theme_set"; readonly input: EnvironmentThemeSetInput }
   | { readonly name: "forge_pull_request"; readonly request: PullRequestMcpRequest }
@@ -120,6 +131,7 @@ export type ThreadToolHandler = (
 export class ThreadMcpBroker extends ServiceMap.Service<
   ThreadMcpBroker,
   {
+    readonly coordinatorRuns?: Map<ThreadId, string>;
     readonly register: (
       handler: ThreadToolHandler,
     ) => Effect.Effect<void, ThreadToolError, import("effect").Scope.Scope>;
@@ -130,6 +142,7 @@ export class ThreadMcpBroker extends ServiceMap.Service<
 export const makeThreadMcpBroker = Effect.sync(() => {
   let current: ThreadToolHandler | undefined;
   return {
+    coordinatorRuns: new Map<ThreadId, string>(),
     register: (handler: ThreadToolHandler) =>
       Effect.acquireRelease(
         Effect.suspend(() => {
@@ -183,6 +196,96 @@ const annotations = (readOnlyHint: boolean) => ({
   openWorldHint: !readOnlyHint,
 });
 const themeOverrides = z.record(z.string(), z.string().max(128));
+const selection = z.object({ instanceId: z.string(), model: z.string() }).strict();
+const pair = z.array(selection).length(2);
+const delegated = z
+  .object({
+    kind: z.enum([
+      "research",
+      "visual_exploration",
+      "planning",
+      "investigation",
+      "implementation",
+      "code_review",
+      "follow_up",
+      "retry",
+    ]),
+    title: z.string(),
+    prompt: z.string().optional(),
+    requirement: z.string().optional(),
+    target: z.string().optional(),
+    model: selection.optional(),
+    authors: pair.optional(),
+    merge: selection.optional(),
+    investigators: pair.optional(),
+    synthesis: selection.optional(),
+    reviewers: pair.optional(),
+    consolidation: selection.optional(),
+    contextTaskIds: z.array(z.string()).max(5).optional(),
+  })
+  .strict();
+const resultPage = z
+  .object({ taskId: z.string().min(1), offset: z.number().int().nonnegative().optional() })
+  .strict();
+const coordinatorTools = [
+  {
+    name: "orchestrator_status",
+    title: "Orchestrator status",
+    description:
+      "Read the current decision generation, remaining limits, owned tasks and available models.",
+    shape: {},
+    annotations: annotations(true),
+    alwaysLoad: true,
+  },
+  {
+    name: "orchestrator_read_result",
+    title: "Read task evidence",
+    description: "Read a page of a pinned result. Use nextOffset for subsequent pages.",
+    shape: resultPage.shape,
+    annotations: annotations(true),
+    alwaysLoad: true,
+  },
+  {
+    name: "orchestrator_decide",
+    title: "Submit coordinator decision",
+    description:
+      "Stage one decision and end the turn. All tasks need a title. Research and visual_exploration take prompt and model. Planning takes requirement, authors and merge. Investigation takes requirement, investigators and synthesis. Implementation takes target plan task ID and model. Code review takes target implementation task ID, reviewers and consolidation. Follow_up takes target and prompt. Retry takes target.",
+    shape: {
+      generation: z.number().int(),
+      requestId: z.string(),
+      action: z.union([
+        z
+          .object({
+            kind: z.literal("delegate"),
+            rationale: z.string(),
+            tasks: z.array(delegated).min(1).max(2),
+          })
+          .strict(),
+        z
+          .object({
+            kind: z.literal("ask_user"),
+            rationale: z.string(),
+            question: z.string(),
+            choices: z.array(z.string()).optional(),
+          })
+          .strict(),
+        z
+          .object({
+            kind: z.literal("finish"),
+            summary: z.string(),
+            evidence: z.string(),
+            risks: z.string(),
+          })
+          .strict(),
+      ]),
+    },
+    annotations: annotations(false),
+    alwaysLoad: true,
+  },
+] as const;
+export const coordinatorToolNames: ReadonlySet<string> = new Set(
+  coordinatorTools.map((t) => t.name),
+);
 export const THREAD_TOOL_DEFINITIONS = [
   ...PULL_REQUEST_MCP_TOOLS,
   {
@@ -434,7 +537,7 @@ export const THREAD_TOOL_TIMEOUT_MS = 35_000;
  * Workflow turns that must not change anything get only the tools that read. Their shell has no
  * network, so the forge reads here are how they see PRs, checks and remote files.
  */
-export type ThreadToolAccess = "full" | "read-only";
+export type ThreadToolAccess = "full" | "read-only" | "coordinator";
 export const READ_ONLY_THREAD_TOOL_NAMES: ReadonlySet<string> = new Set([
   "thread_read",
   "pull_request_read",
@@ -444,11 +547,14 @@ export const READ_ONLY_THREAD_TOOL_NAMES: ReadonlySet<string> = new Set([
   "pull_request_review_guide_read",
   "build_info",
 ]);
-export type ThreadToolDefinition = (typeof THREAD_TOOL_DEFINITIONS)[number];
+export type ThreadToolDefinition =
+  | (typeof THREAD_TOOL_DEFINITIONS)[number]
+  | (typeof coordinatorTools)[number];
 export function threadToolDefinitions(
   access: ThreadToolAccess,
   claudeSdk = false,
 ): ReadonlyArray<ThreadToolDefinition> {
+  if (access === "coordinator") return [...threadToolDefinitions("read-only"), ...coordinatorTools];
   return THREAD_TOOL_DEFINITIONS.filter((tool) =>
     access === "read-only"
       ? READ_ONLY_THREAD_TOOL_NAMES.has(tool.name)
@@ -465,6 +571,7 @@ export async function callThreadTool(
     readonly broker: Pick<ThreadMcpBroker["Service"], "call">;
     readonly threadId: ThreadId;
     readonly access?: ThreadToolAccess;
+    readonly coordinatorRun?: string | undefined;
     readonly claudeSdk?: boolean;
   },
   name: string,
@@ -472,7 +579,21 @@ export async function callThreadTool(
 ): Promise<McpToolResult> {
   const decoded = Effect.try({
     try: (): ThreadToolRequest => {
-      if ((context.access ?? "full") === "read-only" && !READ_ONLY_THREAD_TOOL_NAMES.has(name))
+      if (context.access === "coordinator" && context.coordinatorRun) {
+        const runId = context.coordinatorRun;
+        if (name === "orchestrator_status") return { name, runId };
+        if (name === "orchestrator_decide")
+          return {
+            name,
+            runId,
+            input: Schema.decodeUnknownSync(CoordinatorDecision)(arguments_, {
+              onExcessProperty: "error",
+            }),
+          };
+        if (name === "orchestrator_read_result")
+          return { name, runId, ...resultPage.parse(arguments_) };
+      }
+      if ((context.access ?? "full") !== "full" && !READ_ONLY_THREAD_TOOL_NAMES.has(name))
         throw new Error("Unknown tool");
       const pullRequest = decodePullRequestMcpRequest(name, arguments_ ?? {});
       if (pullRequest) return { name: "forge_pull_request", request: pullRequest };

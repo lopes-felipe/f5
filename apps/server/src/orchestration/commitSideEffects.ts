@@ -1,3 +1,4 @@
+import { coordinatedWorkflow, ownsWorkflowStage } from "../threadOrchestrator/gate.ts";
 import type { OrchestrationCommand, OrchestrationReadModel } from "@t3tools/contracts";
 import { OrchestrationEvent } from "@t3tools/contracts";
 import { Effect, Option, Schema } from "effect";
@@ -37,6 +38,29 @@ export function makeCommitSideEffects({
     },
   ) =>
     Effect.gen(function* () {
+      const closing =
+        savedEvent.type === "thread.archived" ||
+        savedEvent.type === "thread.deleted" ||
+        savedEvent.type === "thread.settled";
+      if (
+        closing ||
+        savedEvent.type === "thread.reverted" ||
+        (savedEvent.type === "thread.message-sent" &&
+          savedEvent.payload.role === "user" &&
+          savedEvent.payload.authorship !== "automation")
+      ) {
+        const id = savedEvent.payload.threadId;
+        const status = closing ? "stopped" : "paused";
+        const reason = closing ? "Parent closed." : "Conversation changed. Resume to reconsider.";
+        const affected = yield* sql<{
+          id: string;
+        }>`UPDATE thread_orchestrator_runs SET active=${closing ? 0 : 1},status=${status},revision=revision+1,
+          state_json=json_set(state_json,'$.run.status',${status},'$.run.revision',revision+1,'$.run.reason',${reason})
+          WHERE active=1 AND (thread_id=${id} OR (${savedEvent.type === "thread.reverted" ? 1 : 0}=1 AND EXISTS
+          (SELECT 1 FROM thread_orchestrator_tasks t WHERE t.run_id=thread_orchestrator_runs.id AND t.thread_id=${id}))) RETURNING id`;
+        for (const row of affected)
+          yield* sql`UPDATE thread_orchestrator_submissions SET fenced=1 WHERE run_id=${row.id} AND (task_id IS NULL OR ${closing ? 1 : 0}=1)`;
+      }
       if (savedEvent.type === "thread.archived" || savedEvent.type === "thread.deleted") {
         if (Option.isSome(transitions))
           yield* transitions.value.cancel(savedEvent.payload.threadId).pipe(Effect.orDie);
@@ -175,6 +199,34 @@ export function makeCommitSideEffects({
         savedEvent.type === "thread.turn-steer-requested"
       ) {
         const eventJson = Schema.encodeSync(Schema.fromJsonString(OrchestrationEvent))(savedEvent);
+        const workflow = coordinatedWorkflow(readModel, savedEvent.payload.threadId);
+        if (workflow && savedEvent.type === "thread.turn-start-requested" && savedEvent.commandId) {
+          const stage = yield* ownsWorkflowStage(sql, workflow.id, savedEvent.payload.threadId);
+          const human =
+            yield* sql`SELECT 1 FROM provider_submission_provenance WHERE command_id=${savedEvent.commandId} AND source='human'`;
+          if (!stage && !human.length)
+            return yield* new OrchestrationCommandInvariantError({
+              commandType,
+              detail: "The coordinator no longer owns this workflow stage.",
+            });
+          if (stage && !human.length) {
+            const payload = savedEvent.payload;
+            const thread = readModel.threads.find((t) => t.id === payload.threadId);
+            const expected = JSON.stringify({
+              ...payload,
+              workflowId: workflow.id,
+              expectedWorktree: thread?.worktreePath ?? null,
+            });
+            yield* sql`INSERT INTO thread_orchestrator_submissions
+              (command_id,run_id,generation,thread_id,task_id,message_id,command_json)
+              SELECT ${savedEvent.commandId},r.id,r.generation,${payload.threadId},t.id,${payload.messageId},${expected}
+              FROM thread_orchestrator_tasks t JOIN thread_orchestrator_runs r ON r.id=t.run_id
+              WHERE r.active=1 AND r.generation=json_extract(t.task_json,'$.generation')
+              AND t.status IN ('dispatching','running','blocked')
+              AND (t.workflow_id=${workflow.id} OR t.thread_id=${payload.threadId})
+              ON CONFLICT(command_id) DO NOTHING`;
+          }
+        }
         if (steerFallback)
           yield* sql`UPDATE provider_turn_deliveries SET event_json = ${eventJson}, state = 'pending', provider_turn_id = NULL, attempt = 0, error_code = NULL, error_detail = NULL, certainty = NULL, not_before = NULL, outcome_projected_at = NULL WHERE command_id = ${savedEvent.commandId} AND state = 'rejected' AND certainty = 'not_sent'`;
         yield* sql`

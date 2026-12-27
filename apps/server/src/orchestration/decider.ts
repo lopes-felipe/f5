@@ -915,6 +915,7 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
             templateId: codeReviewTemplateId,
             templateVersion: codeReviewTemplateVersion,
             reviewPrompt: command.reviewPrompt,
+            reviewWorktree: command.reviewWorktree,
             branch: command.branch,
             reviewers,
             consolidation: command.consolidation,
@@ -1106,7 +1107,8 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
           titleRevision: 0,
           titleUpdatedAt: command.createdAt,
           model: command.model,
-          ...(command.sideChatOf && command.modelSelection
+          ...((command.sideChatOf || command.commandId.startsWith("orchestrator-child:")) &&
+          command.modelSelection
             ? { modelSelection: command.modelSelection }
             : {}),
           runtimeMode: command.runtimeMode,

@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect";
+import { Data, Effect, Schema } from "effect";
 import type * as SqlClient from "effect/unstable/sql/SqlClient";
 import {
   CoordinatorRun,
@@ -9,6 +9,12 @@ import {
 } from "@t3tools/contracts";
 import { canonicalJsonHash } from "../canonicalJsonHash.ts";
 import { terminal, validate } from "./decisions.ts";
+
+export class CoordinatorError extends Data.TaggedError("CoordinatorError")<{ message: string }> {}
+export const invalid = (e: unknown) =>
+  new CoordinatorError({
+    message: e instanceof Error ? e.message : "Invalid coordinator request.",
+  });
 
 const state = Schema.Struct({ version: Schema.Literal(1), run: CoordinatorRun });
 const encode = (run: CoordinatorRun) => JSON.stringify({ version: 1, run: { ...run, tasks: [] } });
@@ -30,12 +36,12 @@ export function makeStore(sql: SqlClient.SqlClient) {
         tasks: tasks.map((t) => Schema.decodeUnknownSync(CoordinatorTask)(JSON.parse(t.task_json))),
       };
     });
-  const find = (thread: ThreadId) =>
+  const find = (thread: ThreadId, workflowId?: string) =>
     Effect.gen(function* () {
       const row = (yield* sql<{
         id: string;
       }>`SELECT r.id FROM thread_orchestrator_runs r WHERE r.thread_id=${thread}
- OR EXISTS (SELECT 1 FROM thread_orchestrator_tasks t WHERE t.run_id=r.id AND t.thread_id=${thread}) ORDER BY active DESC,r.rowid DESC LIMIT 1`)[0];
+ OR EXISTS (SELECT 1 FROM thread_orchestrator_tasks t WHERE t.run_id=r.id AND (t.thread_id=${thread} OR t.workflow_id=${workflowId ?? null})) ORDER BY active DESC,r.rowid DESC LIMIT 1`)[0];
       return row ? yield* load(row.id) : null;
     });
   const receipt = (operation: string, hash: string) =>
@@ -104,7 +110,7 @@ export function makeStore(sql: SqlClient.SqlClient) {
         if (prior && canonicalJsonHash(prior) !== hash)
           return yield* Effect.fail(new Error("Conflicting decision."));
         if (!prior) {
-          yield* Effect.try({ try: () => validate(live, d.action), catch: (e) => e as Error });
+          yield* Effect.try({ try: () => validate(live, d.action), catch: invalid });
           yield* sql`INSERT INTO thread_orchestrator_decisions VALUES(${r.runId},${d.generation},${d.requestId},${hash},${JSON.stringify(d)})`;
         }
         return {
@@ -120,11 +126,12 @@ export function makeStore(sql: SqlClient.SqlClient) {
     c: ThreadTurnStartCommand,
     t?: CoordinatorTask,
     expectedWorktree?: string | null,
+    predecessor?: string,
   ) =>
     Effect.gen(function* () {
-      yield* sql`INSERT INTO thread_orchestrator_submissions(command_id,run_id,generation,thread_id,task_id,message_id,command_json)
- VALUES(${c.commandId},${r.runId},${r.generation},${c.threadId},${t?.id ?? null},${c.message.messageId},${JSON.stringify({ ...c, expectedWorktree })})`;
-      if (!t)
+      yield* sql`INSERT INTO thread_orchestrator_submissions(command_id,run_id,generation,thread_id,task_id,message_id,command_json,predecessor)
+ VALUES(${c.commandId},${r.runId},${r.generation},${c.threadId},${t?.id ?? null},${c.message.messageId},${JSON.stringify({ ...c, expectedWorktree })},${predecessor ?? null})`;
+      if (!t && !predecessor)
         yield* sql`INSERT INTO thread_orchestrator_events(run_id,generation,wake_id) VALUES(${r.runId},${r.generation},${c.commandId})`;
     });
   return {
