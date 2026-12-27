@@ -2038,7 +2038,12 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     const ids = new Set<string>();
     for (const item of assistantRailItems) {
       const row = rows[item.rowIndex];
-      if (row?.kind === "message" && row.message.turnId && row.message.turnId !== incompleteTurnId)
+      if (
+        row?.kind === "message" &&
+        row.message.turnId &&
+        !row.message.unsuccessfulTurn &&
+        row.message.turnId !== incompleteTurnId
+      )
         ids.add(row.id);
     }
     return ids;

@@ -482,6 +482,7 @@ function mapMessagesFromReadModel(
       existing.role === message.role &&
       existing.text === message.text &&
       existing.authorship === message.authorship &&
+      existing.unsuccessfulTurn === message.unsuccessfulTurn &&
       existing.reasoningText === message.reasoningText &&
       existing.reasoningTokens === message.reasoningTokens &&
       existing.reasoningTokensEstimated === message.reasoningTokensEstimated &&
@@ -500,6 +501,7 @@ function mapMessagesFromReadModel(
       role: message.role,
       text: message.text,
       ...(message.authorship !== undefined ? { authorship: message.authorship } : {}),
+      ...(message.unsuccessfulTurn ? { unsuccessfulTurn: true } : {}),
       ...(message.reasoningText !== undefined ? { reasoningText: message.reasoningText } : {}),
       ...(message.reasoningTokens !== undefined
         ? { reasoningTokens: message.reasoningTokens }

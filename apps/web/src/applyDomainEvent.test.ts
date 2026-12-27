@@ -875,6 +875,16 @@ describe("applyDomainEvent", () => {
       const state = makeState({
         threads: [
           makeThread({
+            messages: [
+              {
+                id: MessageId.makeUnsafe("partial"),
+                role: "assistant",
+                text: "Visible text",
+                createdAt: "2026-04-01T09:01:00.000Z",
+                streaming: false,
+                turnId,
+              },
+            ],
             latestTurn: {
               turnId,
               state: "running",
@@ -904,6 +914,20 @@ describe("applyDomainEvent", () => {
         state: status === "ready" ? "completed" : status === "error" ? "error" : "interrupted",
         completedAt: payload.session.updatedAt,
       });
+      const subsequent = applyDomainEvent(
+        next,
+        makeEvent("thread.session-set", {
+          threadId,
+          session: {
+            ...payload.session,
+            status: "running",
+            activeTurnId: TurnId.makeUnsafe("turn-2"),
+          },
+        }),
+      );
+      expect(subsequent.threads[0]?.messages[0]?.unsuccessfulTurn).toBe(
+        status === "ready" ? undefined : true,
+      );
       const unrelated = applyDomainEvent(
         state,
         makeEvent("thread.session-set", {

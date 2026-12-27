@@ -131,6 +131,7 @@ const ProjectionProjectSkillDbRowSchema = ProjectionProjectSkill.mapFields(
 const ProjectionThreadMessageDbRowSchema = ProjectionThreadMessage.mapFields(
   Struct.assign({
     authorship: Schema.NullOr(Schema.Literal("automation")),
+    unsuccessfulTurn: Schema.BooleanFromBit,
     isStreaming: Schema.Number,
     reasoningText: Schema.NullOr(Schema.String),
     reasoningTokens: Schema.NullOr(Schema.Number),
@@ -516,6 +517,7 @@ function toReadModelMessage(
     role: row.role,
     text: row.text,
     ...(row.authorship !== null ? { authorship: row.authorship } : {}),
+    ...(row.unsuccessfulTurn ? { unsuccessfulTurn: true } : {}),
     ...(row.reasoningText !== null ? { reasoningText: row.reasoningText } : {}),
     ...reasoningTokenFieldsFromRow(row),
     ...(row.skillCall !== null ? { skillCall: row.skillCall } : {}),
@@ -690,6 +692,7 @@ function mapThreadDetailMessages(
     role: message.role,
     text: message.text,
     ...(message.authorship !== undefined ? { authorship: message.authorship } : {}),
+    ...(message.unsuccessfulTurn ? { unsuccessfulTurn: true } : {}),
     turnId: message.turnId,
     streaming: message.isStreaming,
     createdAt: message.createdAt,
@@ -787,6 +790,7 @@ function toProjectionThreadMessageRecord(
     role: row.role,
     text: row.text,
     ...(row.authorship !== null ? { authorship: row.authorship } : {}),
+    ...(row.unsuccessfulTurn ? { unsuccessfulTurn: true } : {}),
     ...(row.reasoningText !== null ? { reasoningText: row.reasoningText } : {}),
     ...reasoningTokenFieldsFromRow(row),
     ...(row.skillCall !== null ? { skillCall: row.skillCall } : {}),
@@ -1009,15 +1013,20 @@ function buildThreadHistoryPageResult(params: {
 const makeProjectionSnapshotQuery = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   // Indexed by message identity; this also covers messages predating the event stamp.
-  const messageAuthorshipSql = (
+  const messageMetadataSql = (
     messageId = sql`projection_thread_messages.message_id`,
     threadId = sql`projection_thread_messages.thread_id`,
+    turnId = sql`projection_thread_messages.turn_id`,
   ) => sql`(
     SELECT source FROM thread_message_authorship a
     WHERE a.message_id = ${messageId}
       AND a.thread_id = ${threadId}
       AND a.source = 'automation'
-  )`;
+  ) AS authorship,
+  CASE WHEN role = 'assistant' THEN EXISTS (
+    SELECT 1 FROM projection_turns t
+    WHERE t.thread_id = ${threadId} AND t.turn_id = ${turnId} AND t.state IN ('error','interrupted')
+  ) ELSE 0 END AS "unsuccessfulTurn"`;
   const reader = yield* Effect.serviceOption(ReadSqlClient);
   const searchThread = yield* makeThreadFind.pipe(
     Effect.provideService(
@@ -1261,7 +1270,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           reasoning_tokens AS "reasoningTokens",
           reasoning_tokens_estimated AS "reasoningTokensEstimated",
           skill_call_json AS "skillCall",
-          ${messageAuthorshipSql()} AS authorship,
+          ${messageMetadataSql()},
           attachments_json AS "attachments",
           is_streaming AS "isStreaming",
           created_at AS "createdAt",
@@ -1309,7 +1318,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           "reasoningTokens",
           "reasoningTokensEstimated",
           "skillCall",
-          ${messageAuthorshipSql(sql`ranked_messages."messageId"`, sql`ranked_messages."threadId"`)} AS authorship,
+          ${messageMetadataSql(sql`ranked_messages."messageId"`, sql`ranked_messages."threadId"`, sql`ranked_messages."turnId"`)},
           "attachments",
           "isStreaming",
           "createdAt",
@@ -1628,7 +1637,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           reasoning_tokens AS "reasoningTokens",
           reasoning_tokens_estimated AS "reasoningTokensEstimated",
           skill_call_json AS "skillCall",
-          ${messageAuthorshipSql()} AS authorship,
+          ${messageMetadataSql()},
           attachments_json AS "attachments",
           is_streaming AS "isStreaming",
           created_at AS "createdAt",
@@ -1663,7 +1672,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           reasoning_tokens AS "reasoningTokens",
           reasoning_tokens_estimated AS "reasoningTokensEstimated",
           skill_call_json AS "skillCall",
-          ${messageAuthorshipSql()} AS authorship,
+          ${messageMetadataSql()},
           attachments_json AS "attachments",
           is_streaming AS "isStreaming",
           created_at AS "createdAt",

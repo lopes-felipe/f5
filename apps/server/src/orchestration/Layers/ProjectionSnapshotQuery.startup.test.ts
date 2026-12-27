@@ -380,6 +380,19 @@ projectionSnapshotLayer("ProjectionSnapshotQuery lazy loading", (it) => {
     ('start','thread-1','go','question','accepted','turn-1','{}','2','2')`;
       const page = yield* read();
       assert.deepEqual(page.messages, []);
+      const history = yield* query.getThreadHistoryPage({
+        threadId: asThreadId("thread-1"),
+        anchorMessageId: asMessageId("later"),
+        beforeCheckpointTurnCount: null,
+        beforeCommandExecutionCursor: null,
+        beforeMessageCursor: null,
+        activityCursor: null,
+      });
+      assert.isTrue(history.messages.find((message) => message.id === "later")?.unsuccessfulTurn);
+      assert.deepEqual(
+        history.messages.filter((message) => message.unsuccessfulTurn).map((message) => message.id),
+        ["later"],
+      );
       assert.deepEqual(page.completedReply, {
         status: "found",
         threadId: asThreadId("thread-1"),

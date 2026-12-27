@@ -110,6 +110,7 @@ export interface ChatMessage {
   role: "user" | "assistant" | "system";
   text: string;
   authorship?: OrchestrationMessage["authorship"];
+  unsuccessfulTurn?: boolean;
   reasoningText?: string;
   reasoningTokens?: number;
   reasoningTokensEstimated?: boolean;

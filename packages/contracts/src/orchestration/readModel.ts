@@ -413,6 +413,8 @@ export const OrchestrationMessage = Schema.Struct({
   text: Schema.String,
   /** Server-owned submission provenance; missing historical stamps remain possibly human. */
   authorship: Schema.optional(Schema.Literals(["human", "automation"])),
+  /** The assistant's turn ended in error or interruption, even if the message settled. */
+  unsuccessfulTurn: Schema.optional(Schema.Boolean),
   reasoningText: Schema.optional(Schema.String),
   /** Reasoning tokens attributed to this assistant message. */
   reasoningTokens: Schema.optional(NonNegativeInt),

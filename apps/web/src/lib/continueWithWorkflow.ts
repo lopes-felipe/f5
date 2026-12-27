@@ -252,6 +252,7 @@ export async function captureInvestigation(
     !message?.turnId ||
     message.turnId !== pinnedTurnId ||
     message.role !== "assistant" ||
+    message.unsuccessfulTurn ||
     message.streaming !== false ||
     !message.text.trim() ||
     (latest?.turnId === pinnedTurnId && latest.state !== "completed")

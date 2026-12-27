@@ -232,6 +232,7 @@ function upsertMessage(
   messages: Thread["messages"],
   payload: Extract<OrchestrationEvent, { type: "thread.message-sent" }>["payload"],
   imported: boolean,
+  latestTurn: Thread["latestTurn"],
   environmentId?: string,
 ): Thread["messages"] {
   const existingIndex = messages.findIndex((entry) => entry.id === payload.messageId);
@@ -266,6 +267,12 @@ function upsertMessage(
     role: payload.role,
     text: nextText,
     ...(authorship !== undefined ? { authorship } : {}),
+    ...(existing?.unsuccessfulTurn ||
+    (payload.role === "assistant" &&
+      payload.turnId === latestTurn?.turnId &&
+      (latestTurn.state === "interrupted" || latestTurn.state === "error"))
+      ? { unsuccessfulTurn: true }
+      : {}),
     ...(nextReasoningText !== undefined ? { reasoningText: nextReasoningText } : {}),
     ...(existing?.reasoningTokens !== undefined
       ? { reasoningTokens: existing.reasoningTokens }
@@ -1308,6 +1315,7 @@ function reduceDomainEvent(
               thread.messages,
               event.payload,
               event.metadata.source === "agent-history-import",
+              thread.latestTurn,
               thread.environmentId,
             )
           : thread.messages;
@@ -1621,6 +1629,18 @@ function reduceDomainEvent(
         const nextModelContextWindowTokens =
           event.payload.session.modelContextWindowTokens ?? thread.modelContextWindowTokens;
         const latestTurn = projectLatestTurnSession(thread.latestTurn, event.payload);
+        // Item finalization and turn settlement can arrive in either order.
+        // Keep this evidence on historical rows when another turn starts.
+        const unsuccessful = latestTurn?.state === "error" || latestTurn?.state === "interrupted";
+        const repaired = latestTurn?.state === "completed" && thread.latestTurn?.state === "error";
+        const messages =
+          latestTurn && latestTurn !== thread.latestTurn && (unsuccessful || repaired)
+            ? thread.messages.map((message) =>
+                message.role === "assistant" && message.turnId === latestTurn.turnId
+                  ? { ...message, unsuccessfulTurn: unsuccessful }
+                  : message,
+              )
+            : thread.messages;
         const error = visibleThreadSessionError(event.payload.threadId, event.payload.session);
         const pendingUserInputs = projectPendingUserInputs(thread.pendingUserInputs ?? [], event);
         if (
@@ -1637,6 +1657,7 @@ function reduceDomainEvent(
         return {
           ...thread,
           ...(session !== thread.session ? { session } : {}),
+          messages,
           pendingUserInputs,
           ...(latestTurn !== thread.latestTurn ? { latestTurn } : {}),
           ...(error !== thread.error ? { error } : {}),

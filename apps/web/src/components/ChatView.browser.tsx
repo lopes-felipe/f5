@@ -13147,6 +13147,50 @@ describe("ChatView timeline (full app)", () => {
     },
   );
 
+  async function openRichAnswerActions() {
+    const trigger = await vi.waitFor(
+      () => {
+        const element = document.querySelector<HTMLButtonElement>(
+          '[data-message-id="msg-assistant-rich-target"] button[aria-label="Message actions"]',
+        );
+        expect(element).toBeTruthy();
+        return element!;
+      },
+      { timeout: 10_000 },
+    );
+    trigger.scrollIntoView({ block: "center" });
+    trigger.click();
+  }
+
+  it("keeps an interrupted historical answer out of the continuation menu", async () => {
+    const snapshot = createSnapshotWithRichAssistantTarget();
+    const mounted = await mountChatView({
+      viewport: DEFAULT_VIEWPORT,
+      snapshot: {
+        ...snapshot,
+        threads: snapshot.threads.map((thread) => ({
+          ...thread,
+          messages: thread.messages.map((message) =>
+            message.id === "msg-assistant-rich-target"
+              ? {
+                  ...message,
+                  turnId: TurnId.make("turn-rich-assistant-target"),
+                  unsuccessfulTurn: true,
+                }
+              : message,
+          ),
+        })),
+      },
+    });
+    try {
+      await openRichAnswerActions();
+      await expect.element(page.getByRole("menu")).toBeVisible();
+      expect(page.getByText("Continue with…").elements()).toHaveLength(0);
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
   it.each([
     ["Thread", "Feature"],
     ["Thread", "Document"],
@@ -13211,17 +13255,7 @@ describe("ChatView timeline (full app)", () => {
       }
       if (menu === "Thread")
         await page.getByRole("button", { name: "Thread actions", exact: true }).click();
-      else {
-        const trigger = await vi.waitFor(() => {
-          const element = document.querySelector<HTMLButtonElement>(
-            '[data-message-id="msg-assistant-rich-target"] button[aria-label="Message actions"]',
-          );
-          expect(element).toBeTruthy();
-          return element!;
-        });
-        trigger.scrollIntoView({ block: "center" });
-        trigger.click();
-      }
+      else await openRichAnswerActions();
       await page.getByRole("menuitem", { name: "Continue with…" }).hover();
       await expect
         .element(page.getByRole("menuitem", { name: destination, exact: true }))
