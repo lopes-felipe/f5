@@ -7,6 +7,7 @@ import {
   type CoordinatorControl,
   type CoordinatorRespond,
   type CoordinatorRun,
+  type CoordinatorSidebar,
   type CoordinatorStart,
   type CoordinatorTask,
   type OrchestrationThread,
@@ -904,5 +905,18 @@ export function makeCoordinator(deps: Options) {
      OR EXISTS(SELECT 1 FROM thread_orchestrator_tasks t WHERE t.run_id=r.id AND t.status='blocked'))`.pipe(
     Effect.map((rows) => rows.map((row) => row.thread_id)),
   );
-  return { start, begin, mutate, tool, get, drain, attention };
+  // A completed run still owns its sidebar links. Workflow stages are already
+  // grouped by their workflow, and follow-ups may reuse the same thread.
+  const sidebar = sql.withTransaction(
+    Effect.gen(function* () {
+      const children = yield* sql<CoordinatorSidebar["children"][number]>`
+      SELECT DISTINCT r.thread_id AS parentId,
+        CASE WHEN t.workflow_id IS NULL THEN t.thread_id END AS threadId,
+        t.workflow_id AS workflowId
+      FROM thread_orchestrator_tasks t JOIN thread_orchestrator_runs r ON r.id=t.run_id
+      WHERE t.workflow_id IS NOT NULL OR t.thread_id IS NOT NULL`;
+      return { attention: yield* attention, children };
+    }),
+  );
+  return { start, begin, mutate, tool, get, drain, attention, sidebar };
 }

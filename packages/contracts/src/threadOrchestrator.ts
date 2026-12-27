@@ -88,6 +88,14 @@ export const CoordinatorRespond = Schema.Struct({
   answer: Schema.optional(text),
 });
 export const CoordinatorChanged = Schema.Struct({ ...version, threadId: ThreadId });
+export interface CoordinatorSidebar {
+  readonly attention: ReadonlyArray<ThreadId>;
+  readonly children: ReadonlyArray<{
+    readonly parentId: ThreadId;
+    readonly threadId: ThreadId | null;
+    readonly workflowId: string | null;
+  }>;
+}
 export const CoordinatorCheckpoint = Schema.Struct({
   id,
   kind: Schema.Literals(["product", "execution", "recovery"]),

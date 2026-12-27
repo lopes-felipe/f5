@@ -751,6 +751,7 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.storageAutomationAudit, StorageAutomationAuditInput),
   tagRequestBody(WS_METHODS.storageGetDiskSpace, StorageGetDiskSpaceRequest),
   tagRequestBody(WS_METHODS.threadOrchestratorAttention, Schema.Struct({})),
+  tagRequestBody(WS_METHODS.threadOrchestratorSidebar, Schema.Struct({})),
   tagRequestBody(WS_METHODS.threadOrchestratorGet, Coordinator.CoordinatorGet),
   tagRequestBody(WS_METHODS.threadOrchestratorStart, Coordinator.CoordinatorStart),
   tagRequestBody(WS_METHODS.threadOrchestratorControl, Coordinator.CoordinatorControl),

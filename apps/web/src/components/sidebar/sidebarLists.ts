@@ -1,6 +1,7 @@
 import {
   type CodeReviewWorkflowSummary as CodeReviewWorkflow,
   type CodeReviewWorkflowId,
+  type CoordinatorSidebar,
   type GitStatusResult,
   type InvestigationWorkflowSummary as InvestigationWorkflow,
   type InvestigationWorkflowId,
@@ -85,6 +86,48 @@ export type SidebarWorkflowEntry =
     };
 
 export type SidebarWorkflowType = SidebarWorkflowEntry["type"];
+
+/** Only nest items when their parent is in the same project's active list.
+ * Archived and snoozed rows keep their normal destinations. */
+export function groupCoordinatorItems<T extends { id: ThreadId }>(
+  threads: readonly T[],
+  workflows: readonly SidebarWorkflowEntry[],
+  links: CoordinatorSidebar["children"],
+) {
+  const groups = new Map<ThreadId, { threads: T[]; workflows: SidebarWorkflowEntry[] }>();
+  if (!links.length) return { threads, workflows, groups };
+  const available = new Set(threads.map((thread) => thread.id));
+  const threadParents = new Map<ThreadId, ThreadId>();
+  const workflowParents = new Map<string, ThreadId>();
+  for (const { parentId, threadId, workflowId } of links) {
+    if (!available.has(parentId)) continue;
+    if (workflowId) workflowParents.set(workflowId, parentId);
+    else if (threadId && threadId !== parentId) threadParents.set(threadId, parentId);
+  }
+  const group = (parent: ThreadId) => {
+    let value = groups.get(parent);
+    if (!value) {
+      value = { threads: [], workflows: [] };
+      groups.set(parent, value);
+    }
+    return value;
+  };
+  return {
+    threads: threads.filter((thread) => {
+      const parent = threadParents.get(thread.id);
+      if (!parent) return true;
+      group(parent).threads.push(thread);
+      return false;
+    }),
+    workflows: workflows.filter((entry) => {
+      const parent = workflowParents.get(entry.workflow.id);
+      if (!parent) return true;
+      group(parent).workflows.push(entry);
+      return false;
+    }),
+    groups,
+  };
+}
 
 export type ArchivedSidebarItem =
   | {

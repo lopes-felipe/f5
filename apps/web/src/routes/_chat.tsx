@@ -24,7 +24,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useState, type CSSPropertie
 import { CommandPalette } from "../components/CommandPalette";
 import ThreadStatusNotificationController from "../components/ThreadStatusNotificationController";
 import { useQuery } from "@tanstack/react-query";
-import { useCoordinatorAttention } from "../threadSelectors";
+import { useCoordinatorAttention, useCoordinatorChildren } from "../threadSelectors";
 import { useServerCapability } from "../protocolState";
 import { readNativeApi } from "../nativeApi";
 import { useWsConnectionState } from "../wsConnectionState";
@@ -88,11 +88,13 @@ function WorkflowCreateDialogHost() {
 // Subscribe once for the sidebar, Home, notification inbox and desktop badge.
 function useSyncCoordinatorAttention() {
   const supported = useServerCapability("thread-orchestrator-attention");
+  const sidebar = useServerCapability("thread-orchestrator-sidebar");
   const connected = useWsConnectionState().synchronized;
   const api = supported && connected ? readNativeApi()?.threadOrchestrator : undefined;
   const { data, refetch } = useQuery({
-    queryKey: ["coordinator-attention"],
-    queryFn: () => api!.attention(),
+    queryKey: ["coordinator-attention", sidebar],
+    queryFn: async () =>
+      sidebar ? api!.sidebar() : { attention: await api!.attention(), children: [] },
     enabled: !!api,
   });
   useEffect(
@@ -103,9 +105,18 @@ function useSyncCoordinatorAttention() {
     [api, refetch],
   );
   useEffect(() => {
-    if (api && data) useCoordinatorAttention.setState(new Set(data), true);
+    if (api && data) {
+      useCoordinatorAttention.setState(new Set(data.attention), true);
+      useCoordinatorChildren.setState(data.children, true);
+    }
   }, [api, data]);
-  useEffect(() => () => useCoordinatorAttention.setState(new Set(), true), [api]);
+  useEffect(
+    () => () => {
+      useCoordinatorAttention.setState(new Set(), true);
+      useCoordinatorChildren.setState([], true);
+    },
+    [api],
+  );
 }
 
 function ChatRouteLayout() {

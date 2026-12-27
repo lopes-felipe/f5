@@ -1,4 +1,4 @@
-import type { ProviderKind, ThreadId } from "@t3tools/contracts";
+import type { CoordinatorSidebar, ProviderKind, ThreadId } from "@t3tools/contracts";
 import { useShallow } from "zustand/react/shallow";
 import { useMemo } from "react";
 import { create } from "zustand";
@@ -341,6 +341,7 @@ export function selectThreadIds(state: Pick<AppState, "threads">): ReadonlyArray
 // ── Hooks ────────────────────────────────────────────────────────────
 
 export const useCoordinatorAttention = create<ReadonlySet<ThreadId>>(() => new Set());
+export const useCoordinatorChildren = create<CoordinatorSidebar["children"]>(() => []);
 
 export function useThreadSummaries(): ReadonlyArray<ThreadSummary> {
   const summaries = useStore(

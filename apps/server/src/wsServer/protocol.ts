@@ -44,7 +44,9 @@ export const serverBootstrap = (options: {
   ...SERVER_BOOTSTRAP,
   capabilities: [
     ...(options.remoteEnvironments ? ["remote-environments"] : []),
-    ...(options.localCoordinator ? ["thread-orchestrator", "thread-orchestrator-attention"] : []),
+    ...(options.localCoordinator
+      ? ["thread-orchestrator", "thread-orchestrator-attention", "thread-orchestrator-sidebar"]
+      : []),
     ...SERVER_BOOTSTRAP.capabilities.filter((capability) => capability !== "remote-environments"),
   ],
 });

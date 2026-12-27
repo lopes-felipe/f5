@@ -2,7 +2,7 @@ import { Schema } from "effect";
 import { NonNegativeInt } from "./baseSchemas";
 
 /** Bump when a client must decode a new union variant or persisted state shape. */
-export const F5_PROTOCOL_VERSION = 62;
+export const F5_PROTOCOL_VERSION = 63;
 /**
  * Oldest client protocol this server still accepts. Raise it when a server change stops older
  * clients from decoding pushes or responses, or removes or tightens a request they send.
@@ -31,6 +31,7 @@ export const F5_PROTOCOL_REQUEST_HEADERS: Readonly<Record<string, string>> = {
  */
 export const WS_METHOD_SINCE_PROTOCOL: Readonly<Record<string, number>> = {
   "threadOrchestrator.attention": 62,
+  "threadOrchestrator.sidebar": 63,
   "threadOrchestrator.get": 61,
   "threadOrchestrator.start": 61,
   "threadOrchestrator.control": 61,

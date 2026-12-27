@@ -1,1 +1,2 @@
 - Turn an idle local thread into an experimental coordinator for parallel research and workflows. Codex can delegate read-only research without a permission prompt. Review results in chat, answer product questions and approve supervised work before it starts.
+- Find delegated threads and workflows under the conversation that started them in the Projects sidebar.

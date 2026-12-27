@@ -21,7 +21,9 @@ message in the original task order, including failures. A workflow occupies a ba
 and can run several internal stages in parallel. The parent chooses models explicitly.
 
 Expand **Orchestrator** under the header for decisions, results and limits. Click a task to
-read its source or use **Open beside**. A child links back to its parent. **Needs you** in a
+read its source or use **Open beside**. In the Projects sidebar, delegated threads and workflows
+appear indented under the parent, even after the run finishes. Workflow steps stay inside their
+workflow. A child links back to its parent. **Needs you** in a
 child means you should open that thread and handle its native permission or input request.
 Home and the sidebar list the parent under **Needs you** for unresolved questions, approvals,
 recovery confirmations and unexpected pauses. Answer product questions in the parent using

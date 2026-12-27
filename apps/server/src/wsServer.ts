@@ -4710,6 +4710,8 @@ export const createServer = Effect.fn(function* (
     switch (request.body._tag) {
       case WS_METHODS.threadOrchestratorAttention:
         return yield* orchestrator.attention.pipe(Effect.mapError(coordinatorError));
+      case WS_METHODS.threadOrchestratorSidebar:
+        return yield* orchestrator.sidebar.pipe(Effect.mapError(coordinatorError));
       case WS_METHODS.threadOrchestratorGet:
         return yield* orchestrator
           .get(request.body.threadId)

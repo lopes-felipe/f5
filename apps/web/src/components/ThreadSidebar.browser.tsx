@@ -6365,6 +6365,80 @@ describe("Thread sidebar", () => {
     }
   });
 
+  it("nests delegated threads and workflows under the coordinator in the project tree", async () => {
+    const parent = "parent-thread" as ThreadId;
+    const workflow = createPlanningWorkflow({
+      title: "Plan navigation",
+      branchAThreadId: "author-a" as ThreadId,
+      branchBThreadId: "author-b" as ThreadId,
+    });
+    const mounted = await mountApp({
+      width: 1024,
+      initialEntries: [`/${parent}`],
+      configureFixture(nextFixture) {
+        nextFixture.snapshot = {
+          ...createSnapshot([
+            createSnapshotThread({ id: parent, title: "Responsive navigation" }),
+            createSnapshotThread({ id: THREAD_ID, title: "Inspect fixed width" }),
+            createSnapshotThread({ id: "author-a" as ThreadId, title: "Plan A" }),
+            createSnapshotThread({ id: "author-b" as ThreadId, title: "Plan B" }),
+            createSnapshotThread({ id: "standalone" as ThreadId, title: "Release notes" }),
+          ]),
+          planningWorkflows: [workflow],
+        };
+        nextFixture.resolveWsRequest = (body) => {
+          if (body._tag !== WS_METHODS.threadOrchestratorSidebar) return;
+          return {
+            type: "result",
+            result: {
+              attention: [],
+              children: [
+                { parentId: parent, threadId: THREAD_ID, workflowId: null },
+                { parentId: parent, threadId: null, workflowId: workflow.id },
+              ],
+            },
+          };
+        };
+      },
+    });
+    try {
+      const root = await waitForSidebarThreadRow("Responsive navigation");
+      await waitForSidebarThreadRow("Plan navigation");
+      await waitForSidebarThreadRow("Inspect fixed width");
+      await page.screenshot({
+        path: "../../.playwright/screenshots/coordinator-tree-before.png",
+        element: querySidebarContainer("left")!,
+      });
+      setServerBootstrap({
+        ...serverBootstrapFixture,
+        capabilities: [
+          ...serverBootstrapFixture.capabilities,
+          "thread-orchestrator-attention",
+          "thread-orchestrator-sidebar",
+        ],
+      });
+      await vi.waitFor(() => {
+        for (const title of ["Inspect fixed width", "Plan navigation"]) {
+          const rows = querySidebarThreadRowsByTitle(title);
+          expect(rows).toHaveLength(1);
+          expect(rows[0]!.dataset.sidebarParent).toBe(root.dataset.sidebarRow);
+          expect(rows[0]!.getBoundingClientRect().left).toBeGreaterThan(
+            root.getBoundingClientRect().left,
+          );
+        }
+      });
+      const standalone = await waitForSidebarThreadRow("Release notes");
+      expect(standalone.dataset.sidebarParent).toBe(root.dataset.sidebarParent);
+      await page.screenshot({
+        path: "../../.playwright/screenshots/coordinator-tree-after.png",
+        element: querySidebarContainer("left")!,
+      });
+    } finally {
+      setServerBootstrap(serverBootstrapFixture);
+      await mounted.cleanup();
+    }
+  });
+
   it("shows and clears coordinator attention outside the parent conversation", async () => {
     const parent = "coordinator-parent" as ThreadId;
     let socket: TestWsClient | undefined;

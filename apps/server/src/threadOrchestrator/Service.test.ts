@@ -344,6 +344,16 @@ for (const scenario of [
         });
         yield* complete(issued[3]!, "Done.");
         yield* waitStatus("completed");
+        const sidebar = yield* service.sidebar;
+        assert.isEmpty(sidebar.attention);
+        assert.sameDeepMembers(
+          [...sidebar.children],
+          issued.slice(1, 3).map((cmd) => ({
+            parentId: parent,
+            threadId: cmd.threadId,
+            workflowId: null,
+          })),
+        );
         assert.lengthOf(issued, 4);
         assert.lengthOf(yield* sql`SELECT * FROM thread_orchestrator_events WHERE delivered=1`, 2);
       }).pipe(Effect.provide(layer)),

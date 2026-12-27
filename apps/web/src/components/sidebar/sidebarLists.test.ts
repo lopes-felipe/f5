@@ -6,6 +6,7 @@ import { createPlanningWorkflow } from "../../test/workflowFixtures";
 import type { Project, ThreadListItem } from "../../types";
 import {
   buildProjectSidebarLists,
+  groupCoordinatorItems,
   orderThreadsByPipeline,
   prStatusIndicator,
   type ThreadPr,
@@ -20,6 +21,32 @@ const thread = (id: string, lastInteractionAt: string) =>
     lastInteractionAt,
     archivedAt: null,
   }) as unknown as ThreadListItem;
+
+describe("groupCoordinatorItems", () => {
+  const parent = { id: ThreadId.makeUnsafe("parent") };
+  const child = { id: ThreadId.makeUnsafe("child") };
+  const entry = { type: "planning", workflow: createPlanningWorkflow() } as const;
+  const link = { parentId: parent.id, threadId: child.id, workflowId: null };
+  const links = [
+    link,
+    link,
+    { parentId: parent.id, threadId: null, workflowId: entry.workflow.id },
+  ];
+
+  it("keeps one child row across follow-ups and preserves workflow grouping", () => {
+    const list = groupCoordinatorItems([child, parent], [entry], links);
+    expect(list.threads).toEqual([parent]);
+    expect(list.workflows).toEqual([]);
+    expect(list.groups.get(parent.id)).toEqual({ threads: [child], workflows: [entry] });
+  });
+
+  it("keeps children accessible when their parent is off the active list", () => {
+    const list = groupCoordinatorItems([child], [entry], links);
+    expect(list.threads).toEqual([child]);
+    expect(list.workflows).toEqual([entry]);
+    expect(list.groups.size).toBe(0);
+  });
+});
 
 describe("prStatusIndicator", () => {
   const pr = (state: "open" | "closed" | "merged", number = 462): ThreadPr =>
