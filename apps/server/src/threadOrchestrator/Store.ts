@@ -79,6 +79,10 @@ export function makeStore(sql: SqlClient.SqlClient) {
         if (!rows.length)
           return yield* Effect.fail(new Error("Run changed. Refresh and try again."));
         for (const t of r.tasks) {
+          // Transfer the unique workflow index to the retry while retaining the original task's history.
+          if (t.retryOf && t.workflowId)
+            yield* sql`UPDATE thread_orchestrator_tasks SET workflow_id=NULL
+            WHERE run_id=${r.runId} AND id=${t.retryOf} AND status='failed' AND workflow_id=${t.workflowId}`;
           yield* sql`INSERT INTO thread_orchestrator_tasks VALUES(${t.id},${r.runId},${t.threadId ?? null},${t.workflowId ?? null},${t.status},${canonicalJsonHash(t.request)},${JSON.stringify(t)})
  ON CONFLICT(id) DO UPDATE SET status=excluded.status,thread_id=excluded.thread_id,task_json=excluded.task_json
  WHERE run_id=excluded.run_id AND task_json<>excluded.task_json`;
@@ -86,32 +90,41 @@ export function makeStore(sql: SqlClient.SqlClient) {
             yield* sql`UPDATE thread_orchestrator_submissions SET fenced=1 WHERE task_id=${t.id}`;
         }
         if (terminal(r) || r.status === "paused")
-          yield* sql`UPDATE thread_orchestrator_submissions SET fenced=1 WHERE run_id=${r.runId} AND (task_id IS NULL OR ${terminal(r) ? 1 : 0}=1)`;
+          yield* sql`UPDATE thread_orchestrator_submissions SET fenced=1 WHERE run_id=${r.runId} AND (task_id IS NULL OR ${terminal(r) && r.status !== "stopped" ? 1 : 0}=1)`;
         return r;
       }),
     );
-  const staged = (r: CoordinatorRun) =>
+  const staged = (r: CoordinatorRun, commandId: string, turnId: string) =>
     Effect.gen(function* () {
       const row = (yield* sql<{
         decision_json: string;
-      }>`SELECT decision_json FROM thread_orchestrator_decisions WHERE run_id=${r.runId} AND generation=${r.generation}`)[0];
+      }>`SELECT decision_json FROM thread_orchestrator_decisions WHERE run_id=${r.runId} AND generation=${r.generation}
+ AND json_extract(decision_json,'$.submission')=${commandId}
+ AND json_extract(decision_json,'$.turnId')=${turnId}`)[0];
       return row
         ? Schema.decodeUnknownSync(CoordinatorDecision)(JSON.parse(row.decision_json))
         : null;
     });
-  const stage = (r: CoordinatorRun, d: CoordinatorDecision) =>
+  const stage = (r: CoordinatorRun, d: CoordinatorDecision, commandId: string, turnId: string) =>
     sql.withTransaction(
       Effect.gen(function* () {
         const live = yield* load(r.runId);
         if (live.status !== "deciding" || live.generation !== d.generation)
           return yield* Effect.fail(new Error("Decision generation expired."));
         const hash = canonicalJsonHash(d);
-        const prior = yield* staged(live);
+        const current =
+          yield* sql`SELECT 1 FROM thread_orchestrator_submissions s JOIN provider_turn_deliveries d ON d.command_id=s.command_id
+            WHERE s.command_id=${commandId} AND s.run_id=${r.runId} AND s.generation=${r.generation} AND s.fenced=0 AND s.task_id IS NULL
+            AND d.state='accepted' AND d.provider_turn_id=${turnId}
+            AND NOT EXISTS (SELECT 1 FROM thread_orchestrator_submissions next WHERE next.predecessor=s.command_id)`;
+        if (!current.length) return yield* Effect.fail(new Error("Decision turn expired."));
+        const prior = yield* staged(live, commandId, turnId);
         if (prior && canonicalJsonHash(prior) !== hash)
           return yield* Effect.fail(new Error("Conflicting decision."));
         if (!prior) {
           yield* Effect.try({ try: () => validate(live, d.action), catch: invalid });
-          yield* sql`INSERT INTO thread_orchestrator_decisions VALUES(${r.runId},${d.generation},${d.requestId},${hash},${JSON.stringify(d)})`;
+          yield* sql`DELETE FROM thread_orchestrator_decisions WHERE run_id=${r.runId} AND generation=${d.generation}`;
+          yield* sql`INSERT INTO thread_orchestrator_decisions VALUES(${r.runId},${d.generation},${d.requestId},${hash},${JSON.stringify({ ...d, submission: commandId, turnId })})`;
         }
         return {
           requestId: d.requestId,

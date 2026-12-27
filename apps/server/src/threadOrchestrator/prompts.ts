@@ -7,6 +7,8 @@ import type {
 } from "@t3tools/contracts";
 import { isKnownProviderKind } from "@t3tools/contracts";
 import { providerSupportsReadOnlyWorkflow } from "@t3tools/shared/workflowProviders";
+import { supportsSupervisedTurns } from "../agentBridge/threadTools.ts";
+import { workflowArtifactFit } from "../orchestration/workflowSharedUtils.ts";
 import { truncateUtf8 } from "../orchestration/threadTranscript.ts";
 
 export function select(
@@ -19,13 +21,14 @@ export function select(
   if (
     !p?.enabled ||
     !p.installed ||
-    p.status === "error" ||
-    p.status === "disabled" ||
+    p.status !== "ready" ||
     p.auth.status === "unauthenticated" ||
     !p.models.some((m) => m.slug === model.model) ||
     !isKnownProviderKind(p.driver)
   )
     throw new Error("Selected provider or model unavailable.");
+  if (!readOnly && !supportsSupervisedTurns(p))
+    throw new Error("Provider cannot run supervised turns.");
   if (workflow && String(p.instanceId) !== String(p.driver))
     throw new Error("Workflow slots require a default provider instance.");
   if (
@@ -56,12 +59,43 @@ export function validateModels(
           : [];
   for (const m of slots) select(m, providers, true, true);
 }
+export function capabilities(p: ServerProvider) {
+  return {
+    readOnly:
+      isKnownProviderKind(p.driver) &&
+      providerSupportsReadOnlyWorkflow(p.driver, [p]) &&
+      p.runtimeCapabilities?.readOnlyWorkflowTurns !== false,
+    supervised: supportsSupervisedTurns(p),
+    workflowEligible: String(p.instanceId) === String(p.driver),
+  };
+}
+export function contextBudget(slots: ReturnType<typeof select>[], max: number) {
+  let result = max;
+  for (const slot of slots) {
+    const available = workflowArtifactFit({ artifacts: [], targetSlot: slot }).availableTokens;
+    result = Math.min(result, Math.max(0, available * 3 - 16000));
+  }
+  return result;
+}
 export function evidenceBlock(tasks: readonly CoordinatorTask[]) {
   const rows = tasks.map((t) => ({
     id: t.id,
     title: t.request.title,
     status: t.status,
     source: t.threadId,
+    workflow: t.workflowId,
+    branch: t.evidence?.branch,
+    worktree: t.evidence?.worktree,
+    model:
+      "model" in t.request
+        ? t.request.model
+        : t.request.kind === "planning"
+          ? t.request.merge
+          : t.request.kind === "code_review"
+            ? t.request.consolidation
+            : t.request.kind === "investigation"
+              ? t.request.synthesis
+              : undefined,
     preview: t.preview,
     more: !!t.evidence,
   }));
@@ -76,6 +110,8 @@ export function prompt(r: CoordinatorRun, t?: CoordinatorTask) {
     const tasks = r.tasks.filter((x) => d.contextTaskIds?.includes(x.id));
     return [
       "Delegated by a coordinator. Do not delegate, publish, push, open PRs or merge. Report evidence, counterevidence, limitations and open questions. Only perform the requested task.",
+      "Project goal: " + r.goal,
+      ...(t.revisionPrompt ? ["Revision requested: " + t.revisionPrompt] : []),
       "prompt" in d ? d.prompt : "requirement" in d ? d.requirement : d.title,
       evidenceBlock(tasks),
     ].join("\n");

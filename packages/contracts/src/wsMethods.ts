@@ -13,6 +13,7 @@ export const WS_METHODS = {
   environmentsSuggestHosts: "environments.suggestHosts",
   environmentsForwardPort: "environments.forwardPort",
   environmentsCloseForward: "environments.closeForward",
+  threadOrchestratorAttention: "threadOrchestrator.attention",
   threadOrchestratorGet: "threadOrchestrator.get",
   threadOrchestratorStart: "threadOrchestrator.start",
   threadOrchestratorControl: "threadOrchestrator.control",

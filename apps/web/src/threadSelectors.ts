@@ -1,5 +1,7 @@
 import type { ProviderKind, ThreadId } from "@t3tools/contracts";
 import { useShallow } from "zustand/react/shallow";
+import { useMemo } from "react";
+import { create } from "zustand";
 
 import { type ActivityBucket, bucketActivityAt } from "./lib/activityGrouping";
 import { compareThreadsByActivity } from "./lib/threadOrdering";
@@ -338,9 +340,23 @@ export function selectThreadIds(state: Pick<AppState, "threads">): ReadonlyArray
 
 // ── Hooks ────────────────────────────────────────────────────────────
 
+export const useCoordinatorAttention = create<ReadonlySet<ThreadId>>(() => new Set());
+
 export function useThreadSummaries(): ReadonlyArray<ThreadSummary> {
-  return useStore(
+  const summaries = useStore(
     useShallow((state) => selectThreadSummaries(state).filter((thread) => !thread.sideChatOf)),
+  );
+  const attention = useCoordinatorAttention();
+  return useMemo(
+    () =>
+      attention.size === 0
+        ? summaries
+        : summaries.map((thread) =>
+            attention.has(thread.id) && thread.status !== "pending-approval"
+              ? { ...thread, status: "awaiting-input" as const }
+              : thread,
+          ),
+    [summaries, attention],
   );
 }
 

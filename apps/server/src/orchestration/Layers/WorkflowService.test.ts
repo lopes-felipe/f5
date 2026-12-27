@@ -1,4 +1,13 @@
 import { createHash } from "node:crypto";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
+import { SqlitePersistenceMemory } from "../../persistence/Layers/Sqlite.ts";
+import { ServerSettingsService } from "../../serverSettings.ts";
+import { ProviderService } from "../../provider/Services/ProviderService.ts";
+import { DeliveryAttemptContext } from "../../provider/deliveryAttemptContext.ts";
+import { ProviderCommandReactor } from "../Services/ProviderCommandReactor.ts";
+import { ProviderTurnDeliveryRepositoryLive } from "./ProviderTurnDeliveryRepository.ts";
+import { ProviderTurnDeliveryWorkerLive } from "./ProviderTurnDeliveryWorker.ts";
+import { makeCommitSideEffects } from "../commitSideEffects.ts";
 import { WorkflowCompletionRuntime } from "./WorkflowCompletionRuntime.ts";
 import { OrchestrationCommandInvariantError } from "../Errors.ts";
 import type { WorkflowLaunch } from "../../persistence/Layers/WorkflowBackgroundWork.ts";
@@ -14,6 +23,8 @@ import {
   CheckpointRef,
   CommandId,
   defaultInstanceIdForDriver,
+  DEFAULT_SERVER_SETTINGS,
+  type ThreadTurnStartCommand,
   EventId,
   MessageId,
   OrchestrationProposedPlanId,
@@ -303,6 +314,92 @@ function turnStartsForThread(dispatched: OrchestrationCommand[], threadId: Threa
   return dispatched.filter(
     (command): command is Extract<OrchestrationCommand, { type: "thread.turn.start" }> =>
       command.type === "thread.turn.start" && command.threadId === threadId,
+  );
+}
+
+// Use the actual workflow command, admission transaction, FIFO, and provider handoff gate.
+async function verifyStageDelivery(
+  snapshot: OrchestrationReadModel,
+  command: ThreadTurnStartCommand,
+) {
+  const layer = ProviderTurnDeliveryWorkerLive.pipe(
+    Layer.provideMerge(ProviderTurnDeliveryRepositoryLive),
+    Layer.provideMerge(SqlitePersistenceMemory),
+    Layer.provideMerge(
+      Layer.succeed(ServerSettingsService, {
+        getSettings: Effect.succeed({
+          ...DEFAULT_SERVER_SETTINGS,
+          experimentalThreadOrchestrator: true,
+        }),
+      } as never),
+    ),
+    Layer.provideMerge(
+      Layer.succeed(ProviderService, { readThread: () => Effect.succeed(null) } as never),
+    ),
+    Layer.provideMerge(
+      Layer.succeed(ProviderCommandReactor, {
+        deliverTurnStart: () =>
+          Effect.gen(function* () {
+            const attempt = yield* DeliveryAttemptContext;
+            yield* attempt!.prepared(null);
+            return { turnId: TurnId.makeUnsafe("accepted-stage") };
+          }),
+      } as never),
+    ),
+    Layer.provideMerge(Layer.succeed(ProjectionTurnRepository, {} as never)),
+    Layer.provideMerge(
+      Layer.succeed(OrchestrationEngineService, {
+        getReadModel: () => Effect.succeed(snapshot),
+      } as never),
+    ),
+  );
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const worker = yield* ProviderTurnDeliveryWorker;
+      const { threadId, modelSelection, runtimeMode, interactionMode, createdAt, commandId } =
+        command;
+      const workflow = snapshot.planningWorkflows[0]!;
+      const run = {
+        projectId: workflow.projectId,
+        limits: { turns: 3, hours: 2 },
+        turns: 1,
+        updatedAt: Date.now(),
+        activeMs: 0,
+      };
+      yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES(${workflow.projectId},'Project','/repo','[]',${NOW},${NOW})`;
+      yield* sql`INSERT INTO projection_threads(thread_id,project_id,title,model,model_selection_json,runtime_mode,interaction_mode,created_at,last_interaction_at,updated_at)
+      VALUES(${threadId},${workflow.projectId},'Stage',${modelSelection!.model},${JSON.stringify(modelSelection)},${runtimeMode},${interactionMode},${NOW},${NOW},${NOW})`;
+      yield* sql`INSERT INTO thread_orchestrator_runs VALUES('run','parent','/repo',1,'op','hash',1,1,'paused',${JSON.stringify({ run })})`;
+      yield* sql`INSERT INTO thread_orchestrator_tasks VALUES('task','run',NULL,${workflow.id},'running','hash','{"generation":1}')`;
+      const commit = makeCommitSideEffects({
+        sql,
+        transitions: Option.none(),
+        queueStore: Option.none(),
+      });
+      const event = {
+        ...makeEvent("thread.turn-start-requested", {
+          threadId,
+          modelSelection,
+          runtimeMode,
+          interactionMode,
+          createdAt,
+          messageId: command.message.messageId,
+        }),
+        commandId,
+      };
+      yield* sql.withTransaction(
+        commit(event, { commandType: command.type, steerFallback: false, readModel: snapshot }),
+      );
+      const repository = yield* ProviderTurnDeliveryRepository;
+      yield* worker.wakeScheduled!(threadId);
+      yield* worker.drain;
+      expect((yield* repository.getByCommandId(commandId))?.state).toBe("pending");
+      yield* sql`UPDATE thread_orchestrator_runs SET status='waiting' WHERE id='run'`;
+      yield* worker.wakeScheduled!(threadId);
+      yield* worker.drain;
+      expect((yield* repository.getByCommandId(commandId))?.providerTurnId).toBe("accepted-stage");
+    }).pipe(Effect.provide(layer)),
   );
 }
 
@@ -864,6 +961,14 @@ async function createHarness(
           branchExists: () => Effect.succeed(false),
           resolveAvailableBranchName: (_cwd: string, branch: string) => Effect.succeed(branch),
           createWorktree,
+          readWorktreePreparation: () => Effect.succeed(null),
+          inspectCheckout: (path: string) =>
+            Effect.succeed({
+              canonicalRoot: path,
+              branch: path === "/tmp/project" ? "main" : "f5/feat/test",
+              headSha: "abc",
+              operation: null,
+            }),
           wasWorktreeBranchRenamed: options?.verifyCheckoutRename,
           inspectCheckoutIdentity: (path: string) =>
             options?.checkoutBranch === undefined || options.checkoutError
@@ -2313,60 +2418,85 @@ describe("WorkflowService", () => {
     },
   );
 
-  it("includes a plan-only Claude review in a Feature revision", async () => {
-    const base = makeWorkflow();
-    const reviewId = ThreadId.makeUnsafe("feature-review-plan-only");
-    const workflow = makeWorkflow({
-      branchA: {
-        ...base.branchA,
-        status: "error",
-        errorStage: "revision",
-        error: "Retry revision",
-        planTurnId: "original",
-        reviews: [
-          {
-            slot: "cross",
-            threadId: reviewId,
-            status: "completed",
-            pinnedTurnId: "review",
-            pinnedAssistantMessageId: "message-review",
-            error: null,
-            outputFilePath: null,
-            retryCount: 0,
-            lastRetryAt: null,
-            updatedAt: NOW,
+  it.each([false, true])(
+    "includes a plan-only Claude review in a Feature revision (coordinated %s)",
+    async (coordinated) => {
+      const base = makeWorkflow();
+      const reviewId = ThreadId.makeUnsafe("feature-review-plan-only");
+      const workflow = makeWorkflow({
+        ...(coordinated ? { id: PlanningWorkflowId.makeUnsafe("coordinated-revision") } : {}),
+        branchA: {
+          ...base.branchA,
+          status: "error",
+          errorStage: "revision",
+          error: "Retry revision",
+          planTurnId: "original",
+          reviews: [
+            {
+              slot: "cross",
+              threadId: reviewId,
+              status: "completed",
+              pinnedTurnId: "review",
+              pinnedAssistantMessageId: "message-review",
+              error: null,
+              outputFilePath: null,
+              retryCount: 0,
+              lastRetryAt: null,
+              updatedAt: NOW,
+            },
+          ],
+        },
+        branchB: { ...base.branchB, status: "authoring" },
+      });
+      const review = completedDocumentThread(
+        reviewId,
+        "review",
+        "The client captured your proposed plan.",
+      );
+      const actualReview =
+        "Verify the rollback strategy against the database constraints before approving this migration.";
+      harness = await createHarness(
+        makeReadModel({
+          workflow,
+          threads: [
+            completedDocumentThread(base.branchA.authorThreadId, "original", "# Feature plan"),
+            {
+              ...review,
+              proposedPlans: review.proposedPlans.map((plan) => ({
+                ...plan,
+                planMarkdown: actualReview,
+              })),
+            },
+          ],
+        }),
+        {
+          getProviders: () => {
+            const driver = ProviderDriverKind.make("codex");
+            return [
+              {
+                ...claudeProvider([base.branchA.authorSlot.model]),
+                driver,
+                instanceId: defaultInstanceIdForDriver(driver),
+              },
+            ];
           },
-        ],
-      },
-      branchB: { ...base.branchB, status: "authoring" },
-    });
-    const review = completedDocumentThread(
-      reviewId,
-      "review",
-      "The client captured your proposed plan.",
-    );
-    const actualReview =
-      "Verify the rollback strategy against the database constraints before approving this migration.";
-    harness = await createHarness(
-      makeReadModel({
-        workflow,
-        threads: [
-          completedDocumentThread(base.branchA.authorThreadId, "original", "# Feature plan"),
-          {
-            ...review,
-            proposedPlans: review.proposedPlans.map((plan) => ({
-              ...plan,
-              planMarkdown: actualReview,
-            })),
-          },
-        ],
-      }),
-    );
-    await Effect.runPromise(harness.service.retryWorkflow({ workflowId: workflow.id }));
-    expect(
-      turnStartsForThread(harness.dispatched, base.branchA.authorThreadId)[0]!.message.text,
-    ).toContain(actualReview);
-  });
+        },
+      );
+      await Effect.runPromise(harness.service.retryWorkflow({ workflowId: workflow.id }));
+      if (coordinated)
+        await verifyStageDelivery(
+          harness.getSnapshot(),
+          turnStartsForThread(harness.dispatched, base.branchA.authorThreadId)[0]!,
+        );
+      if (coordinated)
+        expect(
+          turnStartsForThread(harness.dispatched, base.branchA.authorThreadId)[0]?.modelSelection,
+        ).toEqual({ instanceId: "codex", model: base.branchA.authorSlot.model });
+      expect(
+        turnStartsForThread(harness.dispatched, base.branchA.authorThreadId)[0]!.message.text,
+      ).toContain(actualReview);
+    },
+  );
   it.each(["authoring", "merge"] as const)(
     "recovers an accepted document %s turn requested before its session error",
     async (stage) => {
@@ -4386,6 +4516,94 @@ describe("WorkflowService", () => {
 
     expect(harness.dispatched.some((command) => command.type === "thread.turn.start")).toBe(false);
   });
+
+  it.each(["unchanged", "edited", "missing"])(
+    "revalidates coordinated implementation authorization after a crash (%s)",
+    async (variant) => {
+      const workflow = makeWorkflow({
+        id: PlanningWorkflowId.makeUnsafe("coordinated-resume"),
+        templateId: "builtin.planning.dual",
+        templateVersion: 2,
+      });
+      const plan = {
+        id: "approved-plan",
+        turnId: TurnId.makeUnsafe("merge-turn"),
+        planMarkdown: "# Approved plan",
+        implementedAt: null,
+        implementationThreadId: null,
+        createdAt: NOW,
+        updatedAt: NOW,
+      };
+      const approval = {
+        threadId: ThreadId.makeUnsafe("implementation-thread"),
+        planId: plan.id,
+        planHash: createHash("sha256").update(plan.planMarkdown).digest("hex"),
+        updatedAt: NOW,
+        head: "abc",
+        branch: "f5/feat/test",
+        destination: "/tmp/project/test",
+        setup: null,
+      };
+      const provider = claudeProvider(["claude-sonnet-4-5"]);
+      const options = { getProviders: () => [provider] };
+      harness = await createHarness(
+        makeReadModel({
+          workflow,
+          threads: [makeThread({ id: workflow.merge.threadId!, proposedPlans: [plan] })],
+        }),
+        {
+          ...options,
+          dispatchDefect: (command) =>
+            command.type === "thread.create" ? new Error("simulated crash") : null,
+        },
+      );
+      await expect(
+        Effect.runPromise(
+          harness.service.startImplementation({
+            approval,
+            workflowId: workflow.id,
+            provider: "claudeAgent",
+            model: "claude-sonnet-4-5",
+            runtimeMode: "approval-required",
+            envMode: "worktree",
+            baseBranch: "main",
+            codeReviewEnabled: false,
+          }),
+        ),
+      ).rejects.toThrow("simulated crash");
+      const persisted = harness.getSnapshot().planningWorkflows[0]!;
+      expect(persisted.implementation?.coordinatorApproval).toEqual(approval);
+      await harness.dispose();
+      const current =
+        variant === "unchanged"
+          ? plan
+          : variant === "missing"
+            ? { ...plan, id: "replacement" }
+            : { ...plan, planMarkdown: "Different plan" };
+      harness = await createHarness(
+        makeReadModel({
+          workflow: persisted,
+          threads: [makeThread({ id: workflow.merge.threadId!, proposedPlans: [current] })],
+        }),
+        options,
+      );
+      const retry = Effect.runPromise(harness.service.retryWorkflow({ workflowId: workflow.id }));
+      if (variant !== "unchanged") {
+        await expect(retry).rejects.toThrow("Approved implementation changed");
+        expect(turnStartsForThread(harness.dispatched, approval.threadId)).toHaveLength(0);
+        return;
+      }
+      await retry;
+      const [start] = turnStartsForThread(harness.dispatched, approval.threadId);
+      expect(start?.message.text).toContain(
+        "Do not publish, push, open a pull request, merge or delegate",
+      );
+      expect(start?.modelSelection).toEqual({
+        instanceId: provider.instanceId,
+        model: "claude-sonnet-4-5",
+      });
+    },
+  );
 
   it("resumes implementation setup from persisted intent after thread creation fails", async () => {
     const workflow = makeWorkflow({ templateId: "builtin.planning.dual", templateVersion: 2 });
@@ -11766,6 +11984,35 @@ describe("WorkflowService", () => {
       updatedAt: "2026-08-31T17:30:00.000Z",
     };
 
+    it("keeps both frozen coordinator selections when resuming condensation", async () => {
+      const fixture = revisedFixture({ a: longPlan("a"), b: longPlan("b") }, condensingPatch);
+      const workflow = {
+        ...fixture.workflow,
+        id: PlanningWorkflowId.makeUnsafe("coordinated-condense"),
+      };
+      const driver = ProviderDriverKind.make("codex");
+      const codex = {
+        ...claudeProvider([workflow.branchA.authorSlot.model]),
+        driver,
+        instanceId: defaultInstanceIdForDriver(driver),
+      };
+      harness = await createHarness(makeReadModel({ ...fixture, workflow }), {
+        getProviders: () => [codex, claudeProvider([workflow.branchB.authorSlot.model])],
+      });
+      await harness.start();
+      await waitFor(
+        () => turnStartsTo("author-a").length === 1 && turnStartsTo("author-b").length === 1,
+      );
+      for (const branch of [workflow.branchA, workflow.branchB]) {
+        await verifyStageDelivery(
+          harness.getSnapshot(),
+          turnStartsForThread(harness.dispatched, branch.authorThreadId)[0]!,
+        );
+        expect(
+          turnStartsForThread(harness.dispatched, branch.authorThreadId)[0]?.modelSelection,
+        ).toEqual({ instanceId: branch.authorSlot.provider, model: branch.authorSlot.model });
+      }
+    });
     it("resumes an in-flight condense once after a restart, with the same command", async () => {
       const fixture = revisedFixture({ a: longPlan("a"), b: longPlan("b") }, condensingPatch);
       harness = await createHarness(makeReadModel(fixture));

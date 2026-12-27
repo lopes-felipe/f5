@@ -153,6 +153,7 @@ const make = Effect.gen(function* () {
     readonly commandId: CommandId;
     readonly threadId: ProviderTurnDeliveryOutcome["threadId"];
     readonly attemptId?: string | null | undefined;
+    readonly state?: string;
   }) =>
     Option.isSome(scheduledSql) && Option.isSome(scheduledSettings)
       ? Effect.gen(function* () {
@@ -170,6 +171,29 @@ const make = Effect.gen(function* () {
           const at = new Date().toISOString();
           const retired = yield* sql.withTransaction(
             Effect.gen(function* () {
+              if (!links[0]) {
+                const stopped =
+                  yield* sql`UPDATE provider_turn_deliveries SET state='abandoned',certainty='not_sent',
+                  error_code='coordinator_canceled',updated_at=${at},reservation_released_at=${at},outcome_projected_at=${at}
+                  WHERE delivery_id=${input.deliveryId} AND acceptance_receipt_json IS NULL AND
+                  ((state='pending' AND ${input.state === "pending" ? 1 : 0}=1) OR
+                   (state='sending' AND ${input.state === "pending" ? 1 : 0}=0 AND attempt_id=${input.attemptId ?? null}))
+                  RETURNING message_id`;
+                if (!stopped.length) return false;
+                yield* sql`DELETE FROM projection_turns WHERE thread_id=${input.threadId} AND turn_id IS NULL AND pending_message_id IN
+                    (SELECT message_id FROM provider_turn_deliveries WHERE delivery_id=${input.deliveryId})`;
+                const items = yield* sql<{
+                  submission_id: string;
+                }>`UPDATE next_turn_queue SET deleted_at=${at},updated_at=${at},lease_owner=NULL,lease_expires_at=NULL
+                    WHERE command_id=${input.commandId} AND deleted_at IS NULL RETURNING submission_id`;
+                yield* sql`UPDATE turn_submissions SET disposition='canceled',reason_code='coordinator_canceled',settled_at=${at}
+                    WHERE thread_id=${input.threadId} AND message_id IN
+                      (SELECT message_id FROM provider_turn_deliveries WHERE delivery_id=${input.deliveryId})
+                    AND disposition IN ('pending','queued','started')`;
+                if (items.length)
+                  yield* sql`UPDATE next_turn_queue_state SET revision=revision+1,updated_at=${at} WHERE thread_id=${input.threadId}`;
+                return true;
+              }
               const released = yield* repository.markRejected({
                 deliveryId: input.deliveryId,
                 attemptId: input.attemptId,
@@ -464,7 +488,16 @@ const make = Effect.gen(function* () {
         notSent &&
         typedDeliveryError?.retryable === true &&
         !typedDeliveryError.usageLimit &&
-        (stopping || claimed.attempt < 3)
+        (stopping ||
+          claimed.attempt < 3 ||
+          (Option.isSome(scheduledSql) &&
+            Option.isSome(scheduledSettings) &&
+            (yield* linked(scheduledSql.value, claimed.commandId)) &&
+            (yield* scheduledSendGate(
+              scheduledSql.value,
+              yield* scheduledSettings.value.getSettings,
+              claimed.commandId,
+            )) === "wait"))
       ) {
         const delayMs = Math.min(30_000, 1_000 * 2 ** Math.max(0, claimed.attempt - 1));
         yield* repository.requeue({

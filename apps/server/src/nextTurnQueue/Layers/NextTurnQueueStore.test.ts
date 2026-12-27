@@ -88,6 +88,28 @@ const insert = (store: NextTurnQueueStoreShape, index: number, threadId: ThreadI
   });
 
 layer("NextTurnQueueStore", (it) => {
+  it.effect(
+    "refuses duplicate and steer on a coordinator recovery successor with a generic ID",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* NextTurnQueueStore;
+        const sql = yield* SqlClient.SqlClient;
+        const threadId = ThreadId.makeUnsafe("owned");
+        yield* seedThread(threadId);
+        yield* insert(store, 898, threadId);
+        const itemId = CommandId.makeUnsafe("item-898");
+        yield* sql`INSERT INTO thread_orchestrator_runs VALUES('owned',${threadId},'/owned',1,'op','hash',1,1,'waiting','{}')`;
+        yield* sql`INSERT INTO thread_orchestrator_submissions(command_id,run_id,generation,thread_id,message_id,command_json,predecessor) VALUES('queue-command-898','owned',1,${threadId},'queue-message-898','{}','initial')`;
+        assert.isTrue(yield* Effect.isFailure(store.duplicate({ itemId })));
+        const snapshot = yield* store.listByThread(threadId);
+        assert.lengthOf(snapshot.items, 1);
+        assert.isTrue(
+          yield* Effect.isFailure(
+            store.setSteer(itemId, snapshot.state.revision, TurnId.makeUnsafe("turn")),
+          ),
+        );
+      }),
+  );
   it.effect("keeps expired receipts for live queue entries and purges them after removal", () =>
     Effect.gen(function* () {
       const store = yield* NextTurnQueueStore;

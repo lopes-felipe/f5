@@ -103,6 +103,7 @@ export const CoordinatorEvidence = Schema.Struct({
   turnId: Schema.optional(Schema.String),
   branch: Schema.optional(Schema.String),
   worktree: Schema.optional(Schema.String),
+  checkoutFingerprint: Schema.optional(Schema.String),
   unavailable: Schema.optional(Schema.Boolean),
 });
 export const CoordinatorTask = Schema.Struct({
@@ -125,6 +126,9 @@ export const CoordinatorTask = Schema.Struct({
   preview: Schema.String,
   evidence: Schema.optional(CoordinatorEvidence),
   approved: Schema.optional(Schema.String),
+  retryOf: Schema.optional(id),
+  revisionPrompt: Schema.optional(text),
+  duplicateConfirmed: Schema.optional(Schema.Boolean),
   destination: Schema.optional(Schema.String),
 });
 export type CoordinatorTask = typeof CoordinatorTask.Type;
@@ -150,6 +154,7 @@ export const CoordinatorRun = Schema.Struct({
   generation: NonNegativeInt,
   limits: CoordinatorLimits,
   turns: NonNegativeInt,
+  acknowledgedTasks: Schema.optional(NonNegativeInt),
   activeMs: NonNegativeInt,
   updatedAt: NonNegativeInt,
   reason: Schema.optional(Schema.String),

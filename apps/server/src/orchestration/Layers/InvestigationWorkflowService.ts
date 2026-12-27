@@ -1,4 +1,5 @@
 import { timeOrderedUuid } from "@t3tools/shared/ids";
+import { stableWorkflowCommandId } from "../workflowEngine/PlanningWorkflowTransitions.ts";
 import { makeShutdownSourceScope, registerShutdown } from "../../shutdown.ts";
 import { userFacingCauseMessage } from "../../causeMessage.ts";
 import {
@@ -1100,7 +1101,14 @@ export const makeInvestigationWorkflowService = Effect.gen(function* () {
             }
           }
         }
-        const dispatchCommandId = CommandId.makeUnsafe(timeOrderedUuid());
+        const dispatchCommandId = workflow.id.startsWith("coordinated-")
+          ? stableWorkflowCommandId(
+              "coordinator-investigator",
+              workflow.id,
+              investigator.investigationThreadId,
+              investigator.updatedAt,
+            )
+          : CommandId.makeUnsafe(timeOrderedUuid());
         const outcome = yield* Effect.exit(
           startInvestigationTurn({
             orchestrationEngine,
@@ -2155,7 +2163,35 @@ export const makeInvestigationWorkflowService = Effect.gen(function* () {
     ),
   );
 
+  const creationLock = yield* Semaphore.make(1);
   const createWorkflow: InvestigationWorkflowServiceShape["createWorkflow"] = (
+    rawInput,
+    reservedId,
+  ) =>
+    !reservedId
+      ? initializeWorkflow(rawInput)
+      : creationLock.withPermits(1)(
+          Effect.gen(function* () {
+            const snapshot = yield* orchestrationEngine.getReadModel();
+            const existing = snapshot.investigationWorkflows.find((w) => w.id === reservedId);
+            if (!existing) return yield* initializeWorkflow(rawInput, reservedId);
+            if (
+              existing.projectId !== rawInput.projectId ||
+              existing.problemPrompt !== rawInput.problemPrompt ||
+              isDeletedWorkflow(existing) ||
+              isArchivedWorkflow(existing)
+            )
+              return yield* Effect.fail(new Error("Conflicting workflow reservation."));
+            yield* withWorkflowWriteLock(
+              Effect.gen(function* () {
+                const current = yield* readInvestigationWorkflow(orchestrationEngine, reservedId);
+                if (current) yield* startPendingInvestigations(current, new Date().toISOString());
+              }),
+            );
+            return reservedId;
+          }),
+        );
+  const initializeWorkflow: InvestigationWorkflowServiceShape["createWorkflow"] = (
     rawInput,
     reservedId,
   ) =>
@@ -2169,13 +2205,17 @@ export const makeInvestigationWorkflowService = Effect.gen(function* () {
           ),
         );
       }
-      const investigatorSlots = requestedInvestigatorSlots.map((slot) =>
-        resolveAvailableWorkflowModelSlot(slot, providers),
-      );
+      const investigatorSlots = reservedId
+        ? requestedInvestigatorSlots
+        : requestedInvestigatorSlots.map((slot) =>
+            resolveAvailableWorkflowModelSlot(slot, providers),
+          );
       const input = {
         ...rawInput,
         ...investigationInputInvestigatorFields(investigatorSlots),
-        synthesis: resolveAvailableWorkflowModelSlot(rawInput.synthesis, providers),
+        synthesis: reservedId
+          ? rawInput.synthesis
+          : resolveAvailableWorkflowModelSlot(rawInput.synthesis, providers),
       };
       const behavior = yield* Effect.try({
         try: () =>

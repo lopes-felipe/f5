@@ -23,6 +23,11 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useState, type CSSPropertie
 
 import { CommandPalette } from "../components/CommandPalette";
 import ThreadStatusNotificationController from "../components/ThreadStatusNotificationController";
+import { useQuery } from "@tanstack/react-query";
+import { useCoordinatorAttention } from "../threadSelectors";
+import { useServerCapability } from "../protocolState";
+import { readNativeApi } from "../nativeApi";
+import { useWsConnectionState } from "../wsConnectionState";
 import PrAttentionNotificationController from "../components/prHub/PrAttentionNotificationController";
 import UpstreamNotificationController from "../components/upstream/UpstreamNotificationController";
 import { PreviewBrowserHost } from "../components/PreviewBrowserHost";
@@ -80,7 +85,31 @@ function WorkflowCreateDialogHost() {
   );
 }
 
+// Subscribe once for the sidebar, Home, notification inbox and desktop badge.
+function useSyncCoordinatorAttention() {
+  const supported = useServerCapability("thread-orchestrator-attention");
+  const connected = useWsConnectionState().synchronized;
+  const api = supported && connected ? readNativeApi()?.threadOrchestrator : undefined;
+  const { data, refetch } = useQuery({
+    queryKey: ["coordinator-attention"],
+    queryFn: () => api!.attention(),
+    enabled: !!api,
+  });
+  useEffect(
+    () =>
+      api?.onChanged(() => {
+        void refetch();
+      }),
+    [api, refetch],
+  );
+  useEffect(() => {
+    if (api && data) useCoordinatorAttention.setState(new Set(data), true);
+  }, [api, data]);
+  useEffect(() => () => useCoordinatorAttention.setState(new Set(), true), [api]);
+}
+
 function ChatRouteLayout() {
+  useSyncCoordinatorAttention();
   useScheduledInvalidation();
   useDesktopLinkRouting();
   useSnapShotRouting();

@@ -2,6 +2,8 @@ import { resolveEmptyAppRpc } from "../test/emptyAppRpc";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { DEFAULT_SERVER_SETTINGS, type ProjectId as SettingsProjectId } from "@t3tools/contracts";
 import { serverBootstrapFixture } from "../test/serverBootstrap";
+import { setServerBootstrap } from "../protocolState";
+
 import { noAuthStatusHandler } from "../test/browserAuth";
 import "../index.css";
 
@@ -6356,6 +6358,57 @@ describe("Thread sidebar", () => {
 
       expectSidebarTitleOrder(["Older thread", "Newer thread"]);
     } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("shows and clears coordinator attention outside the parent conversation", async () => {
+    const parent = "coordinator-parent" as ThreadId;
+    let socket: TestWsClient | undefined;
+    let waiting = true;
+    const mounted = await mountApp({
+      width: 1400,
+      initialEntries: ["/"],
+      configureFixture(nextFixture) {
+        nextFixture.snapshot = createSnapshot([
+          createSnapshotThread({ id: THREAD_ID, title: "Other conversation" }),
+          createSnapshotThread({ id: parent, title: "Coordinate navigation review" }),
+        ]);
+        nextFixture.resolveWsRequest = (body, client) => {
+          if (body._tag !== WS_METHODS.threadOrchestratorAttention) return;
+          socket = client;
+          return { type: "result", result: waiting ? [parent] : [] };
+        };
+      },
+    });
+    try {
+      await vi.waitFor(
+        () => expect(querySidebarThreadRowByTitle("Other conversation")).toBeTruthy(),
+        { timeout: 20000 },
+      );
+      setServerBootstrap({
+        ...serverBootstrapFixture,
+        capabilities: [...serverBootstrapFixture.capabilities, "thread-orchestrator-attention"],
+      });
+      await waitForElement(
+        () => document.querySelector("[data-testid='attention-thread-row-coordinator-parent']"),
+        "Coordinator should appear under Needs you.",
+      );
+      await expect.element(page.getByText(/Open the parent thread to review/)).toBeInTheDocument();
+      await page.screenshot({ path: "../../.playwright/screenshots/coordinator-attention.png" });
+      waiting = false;
+      socket!.send(
+        JSON.stringify({
+          type: "push",
+          sequence: 2,
+          channel: WS_CHANNELS.threadOrchestratorChanged,
+          data: { threadId: parent, runId: "run", revision: 2 },
+        }),
+      );
+      await vi.waitFor(() => expect(queryAttentionRows()).toHaveLength(0));
+      await expect.element(page.getByText("Nothing needs you")).toBeInTheDocument();
+    } finally {
+      setServerBootstrap(serverBootstrapFixture);
       await mounted.cleanup();
     }
   });

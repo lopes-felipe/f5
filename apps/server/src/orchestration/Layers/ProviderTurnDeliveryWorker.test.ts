@@ -368,6 +368,31 @@ it.effect(
     }).pipe(Effect.provide(testLayer.pipe(Layer.provideMerge(scheduledTestLayer)))),
 );
 
+it.effect("retires a coordinator delivery fenced between admission and claim", () =>
+  Effect.gen(function* () {
+    const { store } = yield* scheduledSetup;
+    resetDelivery();
+    const sql = store.sql;
+    yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('p','p','/repo','[]',${createdAt},${createdAt})`;
+    yield* sql`INSERT INTO projection_threads(thread_id,project_id,title,model,created_at,last_interaction_at,updated_at) VALUES(${threadId},'p','parent','model',${createdAt},${createdAt},${createdAt})`;
+    yield* sql`INSERT INTO thread_orchestrator_runs VALUES('r',${threadId},'/repo',0,'op','hash',1,1,'stopped','{}')`;
+    yield* sql`INSERT INTO thread_orchestrator_submissions(command_id,run_id,generation,thread_id,message_id,command_json,fenced) VALUES(${commandId},'r',1,${threadId},${messageId},'{}',1)`;
+    yield* sql`INSERT INTO provider_turn_deliveries(delivery_id,thread_id,command_id,message_id,state,event_json,created_at,updated_at) VALUES(${deliveryId},${threadId},${commandId},${messageId},'pending','{}',${createdAt},${createdAt})`;
+    yield* sql`INSERT INTO projection_turns(thread_id,pending_message_id,state,requested_at,checkpoint_files_json) VALUES(${threadId},${messageId},'running',${createdAt},'[]')`;
+    const worker = yield* ProviderTurnDeliveryWorker;
+    yield* worker.start;
+    yield* worker.drain;
+    assert.equal(state.attempt, 0);
+    assert.lengthOf(
+      yield* sql`SELECT 1 FROM provider_turn_deliveries WHERE command_id=${commandId} AND state='abandoned' AND certainty='not_sent' AND reservation_released_at IS NOT NULL`,
+      1,
+    );
+    assert.isEmpty(
+      yield* sql`SELECT 1 FROM projection_turns WHERE pending_message_id=${messageId}`,
+    );
+  }).pipe(Effect.provide(testLayer.pipe(Layer.provideMerge(scheduledTestLayer)))),
+);
+
 it.effect("wakes a scheduled delivery after its capacity gate opens", () =>
   Effect.gen(function* () {
     const { store } = yield* setupScheduledDelivery;

@@ -34,6 +34,8 @@ for (const scenario of [
   "checkpoint",
   "cancel",
   "steer",
+  "stop",
+  "child-input",
 ] as const)
   it.layer(layer)(`Coordinator runtime · ${scenario}`, (it) => {
     it.effect("runs two children, survives restart and wakes once with ordered evidence", () =>
@@ -77,10 +79,10 @@ for (const scenario of [
                   { ...fake.settings, experimentalThreadOrchestrator: false },
                   cmd.commandId,
                 ),
-                "cancel",
+                "wait",
               );
-              yield* sql`INSERT INTO provider_turn_deliveries(delivery_id,thread_id,command_id,message_id,state,event_json,created_at,updated_at)
- VALUES(${cmd.commandId},${id},${cmd.commandId},${cmd.message.messageId},'sending','{}',${at},${at})`;
+              yield* sql`INSERT INTO provider_turn_deliveries(delivery_id,thread_id,command_id,message_id,state,provider_turn_id,event_json,created_at,updated_at)
+ VALUES(${cmd.commandId},${id},${cmd.commandId},${cmd.message.messageId},'accepted',${cmd.commandId + "-turn"},'{}',${at},${at})`;
               issued.push(cmd);
             }),
         }) as unknown as Dependencies["runtime"];
@@ -219,17 +221,40 @@ for (const scenario of [
             payload: { threadId: parent, role: "user", authorship: "human" },
           } as never);
           const paused = yield* waitStatus("paused");
+          assert.deepEqual(yield* service.attention, [parent]);
           assert.equal(yield* coordinatorGate(sql, fake.settings, issued[0]!.commandId), "cancel");
           yield* complete(issued[0]!, "Ignore this.");
           yield* service.mutate({ runId: run.runId, revision: paused.revision, action: "resume" });
           yield* waitFor(() => issued.length === 2);
           assert.equal(issued[1]!.threadId, parent);
+          assert.isEmpty(yield* service.attention);
           assert.isEmpty((yield* service.get(parent))!.tasks);
           yield* Scope.close(scope, Exit.void);
           return;
         }
         yield* complete(issued[0]!, "Delegating.");
         yield* waitFor(() => issued.length === 3);
+        if (scenario === "stop" || scenario === "child-input") {
+          const pending = yield* waitStatus("waiting");
+          if (scenario === "child-input") {
+            yield* PubSub.publish(fake.domainEvents, {
+              type: "thread.message-sent",
+              payload: { threadId: issued[1]!.threadId, role: "user", authorship: "human" },
+            } as never);
+            yield* Effect.yieldNow;
+            assert.equal((yield* service.get(parent))?.status, "waiting");
+          }
+          const stopped = yield* service.mutate({
+            runId: run.runId,
+            revision: pending.revision,
+            action: "stop",
+          });
+          assert.include(stopped.reason!, "first");
+          assert.equal(yield* coordinatorGate(sql, fake.settings, issued[0]!.commandId), "cancel");
+          assert.equal(yield* coordinatorGate(sql, fake.settings, issued[1]!.commandId), "ready");
+          yield* Scope.close(scope, Exit.void);
+          return;
+        }
         if (scenario === "cancel") {
           const pending = yield* waitStatus("waiting");
           yield* service.mutate({

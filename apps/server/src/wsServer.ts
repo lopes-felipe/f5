@@ -3876,6 +3876,7 @@ export const createServer = Effect.fn(function* (
       }),
   });
   coordinator = orchestrator;
+  yield* registerShutdown("thread-orchestrator", "producers", () => orchestrator.drain);
   yield* orchestrator.start.pipe(
     Effect.provideService(Scope.Scope, subscriptionsScope),
     Effect.catchCause((cause) => Effect.logError("Coordinator startup failed", cause)),
@@ -4707,6 +4708,8 @@ export const createServer = Effect.fn(function* (
       return yield* answerFromTable(routeTable, request.body, ws);
     }
     switch (request.body._tag) {
+      case WS_METHODS.threadOrchestratorAttention:
+        return yield* orchestrator.attention.pipe(Effect.mapError(coordinatorError));
       case WS_METHODS.threadOrchestratorGet:
         return yield* orchestrator
           .get(request.body.threadId)

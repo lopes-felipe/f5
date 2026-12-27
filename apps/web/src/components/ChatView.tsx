@@ -8861,6 +8861,31 @@ export default memo(function ChatView({
             <ThreadOrchestrator
               threadId={activeThread.id}
               model={activeThread.model ?? "Choose a model"}
+              ineligible={
+                !activeThread.modelSelection ||
+                !providerStatuses.some(
+                  (provider) =>
+                    provider.instanceId === activeThread.modelSelection?.instanceId &&
+                    (provider.driver === "codex" || provider.driver === "claudeAgent") &&
+                    provider.enabled &&
+                    provider.installed &&
+                    provider.status === "ready" &&
+                    provider.auth.status !== "unauthenticated" &&
+                    provider.runtimeCapabilities?.readOnlyWorkflowTurns !== false &&
+                    provider.models.some(
+                      (model) => model.slug === activeThread.modelSelection?.model,
+                    ),
+                )
+                  ? "Select an available Codex or Claude model first."
+                  : workspaceCwd !== activeProject?.cwd ||
+                      activeThread.archivedAt ||
+                      activeThread.settledAt ||
+                      !activeProject?.cwd
+                    ? "Choose an active thread in a local project checkout."
+                    : activeThread.latestTurn?.state === "running"
+                      ? "Finish the current turn first."
+                      : undefined
+              }
               checkout={activeProject?.cwd ?? ""}
             />
           )}

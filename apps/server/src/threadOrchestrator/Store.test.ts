@@ -4,7 +4,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { CoordinatorRun, CoordinatorDecision, ThreadId } from "@t3tools/contracts";
 import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
 import { makeStore } from "./Store.ts";
-import { ownsWorkflowStage } from "./gate.ts";
+import { linkRecovery, ownsWorkflowStage } from "./gate.ts";
 import { account, extend, next, reserve, validate } from "./decisions.ts";
 import { assertScheduledThreadPurgeable } from "../storage/threadPurgePolicy.ts";
 
@@ -38,6 +38,49 @@ const decision = Schema.decodeUnknownSync(CoordinatorDecision)({
   },
 });
 it.layer(SqlitePersistenceMemory)("Coordinator store", (it) => {
+  it.effect("invalidates an interrupted proposal and counts its replacement only once", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const store = makeStore(sql);
+      const r = {
+        ...run,
+        runId: "recovery",
+        limits: { ...run.limits, turns: 2 },
+        checkout: "/recovery",
+        threadId: ThreadId.makeUnsafe("recovery-parent"),
+      };
+      yield* store.create(r, "recovery", "hash");
+      yield* sql`INSERT INTO thread_orchestrator_submissions(command_id,run_id,generation,thread_id,message_id,command_json) VALUES('before','recovery',1,${r.threadId},'message','{}')`;
+      yield* sql`INSERT INTO provider_turn_deliveries(delivery_id,thread_id,command_id,message_id,state,provider_turn_id,event_json,created_at,updated_at) VALUES('before',${r.threadId},'before','message','accepted','original','{}','now','now')`;
+      yield* store.stage(r, decision, "before", "original");
+      const successor = {
+        threadId: r.threadId,
+        commandId: "resume",
+        message: { messageId: "message-2" },
+      } as import("@t3tools/contracts").ThreadTurnStartCommand;
+      yield* linkRecovery(sql, "original", successor);
+      yield* linkRecovery(sql, "original", successor);
+      assert.equal((yield* store.load(r.runId)).turns, 2);
+      assert.isNull(yield* store.staged(r, "before", "original"));
+      assert.isTrue(yield* Effect.isFailure(store.stage(r, decision, "before", "original")));
+      yield* sql`INSERT INTO provider_turn_deliveries(delivery_id,thread_id,command_id,message_id,state,provider_turn_id,event_json,created_at,updated_at) VALUES('resume',${r.threadId},'resume','message-2','accepted','replacement','{}','now','now')`;
+      yield* store.stage(r, { ...decision, requestId: "replacement" }, "resume", "replacement");
+      assert.equal((yield* store.staged(r, "resume", "replacement"))?.requestId, "replacement");
+      yield* linkRecovery(sql, "replacement", {
+        ...successor,
+        commandId: "over-limit",
+        message: { messageId: "third-message" },
+      } as unknown as typeof successor);
+      const stopped = yield* store.load(r.runId);
+      assert.equal(stopped.turns, 2);
+      assert.equal(stopped.status, "paused");
+      assert.isNull(yield* store.staged(r, "resume", "replacement"));
+      assert.lengthOf(
+        yield* sql`SELECT 1 FROM thread_orchestrator_submissions WHERE command_id='over-limit' AND fenced=1`,
+        1,
+      );
+    }),
+  );
   it.effect("serializes reservations, replays receipts and fences stale writes", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -54,13 +97,17 @@ it.layer(SqlitePersistenceMemory)("Coordinator store", (it) => {
           ),
         ),
       );
-      const first = yield* store.stage(run, decision);
-      assert.deepEqual(yield* store.stage(run, decision), first);
-      assert.isTrue(yield* Effect.isFailure(store.stage(run, { ...decision, requestId: "new" })));
+      yield* sql`INSERT INTO thread_orchestrator_submissions(command_id,run_id,generation,thread_id,message_id,command_json) VALUES('decision-command','run',1,'parent','decision-message','{}')`;
+      yield* sql`INSERT INTO provider_turn_deliveries(delivery_id,thread_id,command_id,message_id,state,provider_turn_id,event_json,created_at,updated_at) VALUES('decision-command','parent','decision-command','decision-message','accepted','decision-turn','{}','now','now')`;
+      const propose = (input = decision) =>
+        store.stage(run, input, "decision-command", "decision-turn");
+      const first = yield* propose();
+      assert.deepEqual(yield* propose(), first);
+      assert.isTrue(yield* Effect.isFailure(propose({ ...decision, requestId: "new" })));
       let n = 0;
       const r = yield* store.save(reserve(run, decision.action, () => String(++n)));
       assert.isTrue(yield* Effect.isFailure(store.save(run)));
-      assert.isTrue(yield* Effect.isFailure(store.stage(run, decision)));
+      assert.isTrue(yield* Effect.isFailure(propose()));
       assert.deepEqual(yield* store.find(r.tasks[0]!.threadId!), r);
       assert.isTrue(
         yield* Effect.isFailure(assertScheduledThreadPurgeable(sql, r.tasks[0]!.threadId!)),
@@ -88,8 +135,14 @@ it.layer(SqlitePersistenceMemory)("Coordinator store", (it) => {
       assert.isTrue(yield* ownsWorkflowStage(sql, "coordinated-plan", stage));
       assert.isFalse(yield* ownsWorkflowStage(sql, "other", stage));
       const paused = yield* store.save({ ...workflow, status: "paused" });
-      assert.isFalse(yield* ownsWorkflowStage(sql, "coordinated-plan", stage));
-      yield* store.save({ ...paused, status: "stopped" });
+      assert.isTrue(yield* ownsWorkflowStage(sql, "coordinated-plan", stage));
+      const failed = { ...workflow.tasks[0]!, status: "failed" as const };
+      const retry = { ...failed, id: "replay", retryOf: failed.id, status: "dispatching" as const };
+      const replayed = yield* store.save({ ...paused, tasks: [failed, retry] });
+      yield* store.save({ ...replayed, status: "stopped" });
+      yield* sql`UPDATE provider_turn_deliveries SET state='ambiguous' WHERE command_id='decision-command'`;
+      assert.isTrue(yield* Effect.isFailure(assertScheduledThreadPurgeable(sql, r.threadId)));
+      yield* sql`UPDATE provider_turn_deliveries SET state='abandoned' WHERE command_id='decision-command'`;
       yield* assertScheduledThreadPurgeable(sql, r.threadId);
     }),
   );
@@ -125,7 +178,63 @@ it("rejects mixed batches, unavailable targets and excess authority", () => {
     ),
   );
 });
+it("keeps the last successful patch after declined corrections and preserves workflow retry identity", () => {
+  const target = {
+    threadId: ThreadId.makeUnsafe("impl"),
+    id: "i",
+    generation: 1,
+    status: "succeeded" as const,
+    preview: "ok",
+    evidence: { worktree: "/impl", sourceId: "1", hash: "hash" },
+    request: {
+      kind: "implementation" as const,
+      title: "Implement",
+      model: run.model,
+      target: "plan",
+    },
+  };
+  const correction = { kind: "follow_up" as const, target: "i", title: "Repair", prompt: "repair" };
+  const declined = {
+    ...target,
+    status: "cancelled" as const,
+    request: correction,
+    evidence: undefined,
+  };
+  const r = { ...run, tasks: [target, { ...declined, id: "one" }, { ...declined, id: "two" }] };
+  assert.equal(
+    reserve(r, { kind: "delegate", rationale: "fix", tasks: [correction] }, () => "new").status,
+    "dispatching",
+  );
+  assert.lengthOf(
+    validate(r, {
+      kind: "delegate",
+      rationale: "review",
+      tasks: [
+        {
+          kind: "code_review",
+          target: "i",
+          title: "Review",
+          reviewers: [run.model, run.model],
+          consolidation: run.model,
+        },
+      ],
+    }),
+    1,
+  );
+  const retried = reserve(
+    { ...run, tasks: [{ ...target, status: "failed" }] },
+    {
+      kind: "delegate",
+      rationale: "retry",
+      tasks: [{ kind: "retry", title: "Retry", target: "i" }],
+    },
+    () => "retry",
+  );
+  assert.equal(retried.tasks[1]?.threadId, target.threadId);
+  assert.equal(retried.tasks[1]?.retryOf, target.id);
+});
 it("counts reservations once and excludes overnight decisions", () => {
+  assert.isAtMost(account(run, 86400000).activeMs, 75000);
   assert.equal(account({ ...run, status: "awaiting_user" }, 86400000).activeMs, 0);
   assert.equal(next({ ...run, turns: 12 }).status, "paused");
   assert.equal(

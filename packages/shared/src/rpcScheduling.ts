@@ -399,6 +399,7 @@ export const RPC_METHOD_POLICY = {
   "scheduledTasks.runNow": MUTATION,
   "scheduledTasks.setEnabled": MUTATION,
   "scheduledTasks.update": MUTATION_RT,
+  "threadOrchestrator.attention": READ,
   "threadOrchestrator.get": MUTATION,
   "threadOrchestrator.start": MUTATION_RT,
   "threadOrchestrator.control": MUTATION_RT,

@@ -33,7 +33,15 @@ export function openCoordinator(id: ThreadId) {
   window.dispatchEvent(new CustomEvent("f5:start-orchestrator", { detail: id }));
 }
 
-export function ThreadOrchestrator(props: { threadId: ThreadId; model: string; checkout: string }) {
+function label(value: string) {
+  return value.charAt(0).toUpperCase() + value.slice(1).replaceAll("_", " ");
+}
+export function ThreadOrchestrator(props: {
+  threadId: ThreadId;
+  model: string;
+  checkout: string;
+  ineligible?: string | undefined;
+}) {
   const supported = useServerCapability("thread-orchestrator");
   return supported ? <ConnectedPanel key={props.threadId} {...props} /> : null;
 }
@@ -41,7 +49,9 @@ function ConnectedPanel({
   threadId,
   model,
   checkout,
+  ineligible,
 }: {
+  ineligible?: string | undefined;
   threadId: ThreadId;
   model: string;
   checkout: string;
@@ -79,6 +89,7 @@ function ConnectedPanel({
     };
     window.addEventListener("f5:start-orchestrator", start);
     const off = api.onChanged((e) => {
+      const r = client.getQueryData<CoordinatorRun | null>(["coordinator", threadId]);
       if (
         (e.threadId === threadId || e.runId === r?.runId) &&
         !(e.runId === r?.runId && e.revision <= r.revision)
@@ -89,7 +100,7 @@ function ConnectedPanel({
       off();
       window.removeEventListener("f5:start-orchestrator", start);
     };
-  }, [api, client, r, threadId]);
+  }, [api, client, threadId]);
   const execute = async (fn: () => Promise<CoordinatorRun>) => {
     setBusy(true);
     setError("");
@@ -100,7 +111,7 @@ function ConnectedPanel({
       );
       setOpen(false);
       setAnswer("");
-      setExpanded(true);
+      if (open) setExpanded(true);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not update orchestration.");
       void query.refetch();
@@ -182,7 +193,9 @@ function ConnectedPanel({
       ? "Needs you"
       : r?.status === "waiting"
         ? `Waiting for ${remaining.length} ${remaining.length === 1 ? "task" : "tasks"}`
-        : r?.status;
+        : r
+          ? label(r.status)
+          : "";
   return (
     <>
       <Dialog open={open && enabled} onOpenChange={setOpen}>
@@ -191,6 +204,7 @@ function ConnectedPanel({
             className="flex min-h-0 flex-col"
             onSubmit={(e) => {
               e.preventDefault();
+              if (ineligible || !connected) return;
               const data = new FormData(e.currentTarget);
               const cost = Number(data.get("cost"));
               void execute(() =>
@@ -259,13 +273,14 @@ function ConnectedPanel({
                 Up to two research tasks at once. Workflow stages can run in parallel. Incomplete
                 provider reporting means a total spending limit cannot be guaranteed.
               </p>
+              {ineligible && <p role="alert">{ineligible}</p>}
               {error && <p role="alert">{error}</p>}
             </DialogPanel>
             <DialogFooter>
               <Button variant="outline" onClick={() => setOpen(false)}>
                 Cancel
               </Button>
-              <Button disabled={busy} type="submit">
+              <Button disabled={busy || !!ineligible || !connected} type="submit">
                 Start orchestrator
               </Button>
             </DialogFooter>
@@ -392,8 +407,8 @@ function ConnectedPanel({
                                     ? [...t.request.reviewers, t.request.consolidation]
                                         .map((x) => x.model)
                                         .join(" / ")
-                                    : t.request.kind}{" "}
-                            · {t.status === "blocked" ? "Needs you" : t.status}
+                                    : label(t.request.kind)}{" "}
+                            · {t.status === "blocked" ? "Needs you" : label(t.status)}
                             {" · Cost "}
                             {t.costUsd === undefined ? "Unknown" : `$${t.costUsd.toFixed(2)}`}
                           </span>
@@ -426,7 +441,10 @@ function ConnectedPanel({
               ))}
               {live && (
                 <div className="flex flex-wrap gap-2">
-                  {r.status === "paused" && enabled && control("extend", "Extend and resume")}
+                  {r.status === "paused" &&
+                    enabled &&
+                    (r.limits.turns < 30 || r.limits.tasks < 30 || r.limits.hours < 8) &&
+                    control("extend", "Extend and resume")}
                   {control("stop_all", "Stop orchestration and active work")}
                 </div>
               )}

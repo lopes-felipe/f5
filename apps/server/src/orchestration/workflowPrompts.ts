@@ -271,6 +271,9 @@ export function buildImplementationPromptSections(input: {
   readonly legacyFormatting?: boolean;
 }): ReadonlyArray<string | null | undefined> {
   return [
+    input.workflow.id.startsWith("coordinated-")
+      ? "This is an approved, supervised worktree implementation. Do not publish, push, open a pull request, merge or delegate. Leave the changes for independent review."
+      : null,
     "Please implement the following plan. The plan was produced by a multi-model planning workflow and has been reviewed, revised, and merged. Implement it thoroughly.",
     `## Original Requirement
 

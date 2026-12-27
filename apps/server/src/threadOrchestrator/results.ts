@@ -9,6 +9,9 @@ import {
   deriveCodeReviewWorkflowStatus,
   deriveInvestigationWorkflowStatus,
 } from "@t3tools/shared/workflowStatus";
+import type { GitCoreShape } from "../git/Services/GitCore.ts";
+import { canonicalJsonHash } from "../canonicalJsonHash.ts";
+import { canRetryFailedPlanningWorkflow } from "@t3tools/shared/planningWorkflow";
 import { planningBranches } from "@t3tools/shared/workflowParticipants";
 import {
   threadIdsForPlanningWorkflow,
@@ -24,7 +27,7 @@ export const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 export const failure = (t: CoordinatorTask, preview: string): CoordinatorTask => ({
   ...t,
   status: "failed",
-  preview: preview.slice(0, 1000),
+  preview: truncateUtf8(preview, 1000).text,
 });
 export function pin(
   t: CoordinatorTask,
@@ -38,7 +41,7 @@ export function pin(
     ...t,
     status: "succeeded",
     threadId,
-    preview: text.slice(0, 1000),
+    preview: truncateUtf8(text, 1000).text,
     evidence: { hash: hash(text), sourceId, turnId, updatedAt },
   };
 }
@@ -87,7 +90,10 @@ export function workflowResult(t: CoordinatorTask, m: OrchestrationReadModel): C
     ...(w.totalCostUsd && w.totalCostUsd > 0 ? { costUsd: w.totalCostUsd } : {}),
   };
   if (plan) {
-    if (plan.merge.status === "error" || planningBranches(plan).some((b) => b.status === "error"))
+    if (
+      (!plan.implementation && canRetryFailedPlanningWorkflow(plan)) ||
+      planningBranches(plan).some((b) => b.status === "error")
+    )
       return failure(t, plan.merge.error ?? "Planning failed.");
     if (plan.merge.status !== "manual_review") return t;
     const thread = m.threads.find((x) => x.id === plan.merge.threadId);
@@ -111,18 +117,40 @@ export function workflowResult(t: CoordinatorTask, m: OrchestrationReadModel): C
     ? answer(t, thread, stage.pinnedTurnId, stage.pinnedAssistantMessageId)
     : failure(t, "Missing pinned workflow output.");
 }
-export function patchFor(thread: OrchestrationThread, diff: CheckpointDiffQueryShape) {
+export function patchFor(
+  thread: OrchestrationThread,
+  diff: CheckpointDiffQueryShape,
+  git: Pick<GitCoreShape, "inspectCheckout">,
+) {
   return Effect.gen(function* () {
     const turn = thread.latestTurn;
     const checkpoint = thread.checkpoints.find((c) => c.turnId === turn?.turnId);
     if (
-      !checkpoint ||
+      checkpoint?.status !== "ready" ||
       !turn?.processingQuiescedAt ||
       turn.state !== "completed" ||
       !thread.worktreePath ||
       !thread.branch
     )
       return yield* Effect.fail(new Error("Implementation checkpoint unavailable."));
+    const live = yield* git.inspectCheckout(thread.worktreePath, { changesFingerprint: true });
+    if (
+      live.operation ||
+      !live.headSha ||
+      live.branch !== thread.branch ||
+      live.canonicalRoot !== thread.worktreePath ||
+      !live.changesFingerprint
+    )
+      return yield* Effect.fail(
+        new Error("Implementation checkout changed or could not be verified."),
+      );
+    const checkoutFingerprint = canonicalJsonHash({
+      root: live.canonicalRoot,
+      common: live.commonDir,
+      head: live.headSha,
+      branch: live.branch,
+      changes: live.changesFingerprint,
+    });
     const patch = yield* diff.getImplementationReviewPatch({
       threadId: thread.id,
       toTurnCount: checkpoint.checkpointTurnCount,
@@ -136,6 +164,7 @@ export function patchFor(thread: OrchestrationThread, diff: CheckpointDiffQueryS
       evidence: {
         sourceId: String(checkpoint.checkpointTurnCount),
         hash: patch.fullPatchHash,
+        checkoutFingerprint,
         turnId: turn.turnId,
         branch: thread.branch,
         worktree: thread.worktreePath,
@@ -147,15 +176,18 @@ export const readEvidence = (
   t: CoordinatorTask,
   m: OrchestrationReadModel,
   diff: CheckpointDiffQueryShape,
+  git: Pick<GitCoreShape, "inspectCheckout">,
 ) =>
   Effect.gen(function* () {
     const e = t.evidence;
     const thread = m.threads.find((x) => x.id === t.threadId && !x.deletedAt);
     if (!e || !thread || e.unavailable) return yield* Effect.fail(new Error("Source unavailable."));
     if (e.worktree) {
-      const patch = yield* patchFor(thread, diff);
+      const patch = yield* patchFor(thread, diff, git);
       if (
         patch.evidence.hash !== e.hash ||
+        patch.evidence.checkoutFingerprint !== e.checkoutFingerprint ||
+        patch.evidence.sourceId !== e.sourceId ||
         thread.worktreePath !== e.worktree ||
         thread.branch !== e.branch ||
         patch.evidence.turnId !== e.turnId
@@ -166,8 +198,19 @@ export const readEvidence = (
     const content =
       thread.messages.find((x) => x.role === "assistant" && x.id === e.sourceId && !x.streaming)
         ?.text ??
-      thread.proposedPlans.find((p) => p.id === e.sourceId && p.updatedAt === e.updatedAt)
-        ?.planMarkdown;
+      thread.proposedPlans.find(
+        (p) =>
+          p.id === e.sourceId &&
+          (p.updatedAt === e.updatedAt ||
+            (p.updatedAt === p.implementedAt &&
+              m.planningWorkflows.some(
+                (w) =>
+                  w.id === t.workflowId &&
+                  w.implementation?.threadId === p.implementationThreadId &&
+                  w.implementation?.coordinatorApproval?.planHash === e.hash &&
+                  w.implementation.coordinatorApproval.updatedAt === e.updatedAt,
+              ))),
+      )?.planMarkdown;
     if (!content || hash(content) !== e.hash)
       return yield* Effect.fail(new Error("Pinned artifact changed."));
     return content;

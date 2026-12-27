@@ -35,9 +35,17 @@ import {
   terminal,
   validate,
 } from "./decisions.ts";
-import { makeDispatch, supervisor, targetFor, type Dependencies } from "./dispatch.ts";
+import { threadWorkspaceCwd } from "@t3tools/shared/threadWorkspace";
+import {
+  ReviewBudgetError,
+  makeDispatch,
+  stageIds,
+  supervisor,
+  targetFor,
+  type Dependencies,
+} from "./dispatch.ts";
 import { makeStore, automationId, invalid, CoordinatorError } from "./Store.ts";
-import { select, validateModels } from "./prompts.ts";
+import { capabilities, select, validateModels } from "./prompts.ts";
 import { coordinatedWorkflow } from "./gate.ts";
 import { answer, failure, page, patchFor, readEvidence, workflowResult } from "./results.ts";
 
@@ -68,6 +76,9 @@ export function makeCoordinator(deps: Options) {
   const store = makeStore(sql);
   const dispatch = makeDispatch(deps);
   const gate = makeOperationGate<string>();
+  let draining = false;
+  const indexedRevision = new Map<string, number>();
+  const parents = new Set<ThreadId>();
   const owners = new Map<string, string>();
   const active = new Set<string>();
   const dirty = new Set<string>();
@@ -81,10 +92,14 @@ export function makeCoordinator(deps: Options) {
     for (const [key, id] of owners) if (id === r.runId) owners.delete(key);
     if (roles.get(r.threadId) === r.runId) roles.delete(r.threadId);
     if (terminal(r)) {
+      indexedRevision.delete(r.runId);
+      parents.delete(r.threadId);
       active.delete(r.runId);
       return;
     }
     active.add(r.runId);
+    indexedRevision.set(r.runId, r.revision);
+    parents.add(r.threadId);
     owners.set(r.threadId, r.runId);
     for (const t of r.tasks) {
       if (t.threadId) owners.set(t.threadId, r.runId);
@@ -92,15 +107,23 @@ export function makeCoordinator(deps: Options) {
     }
     if (r.status === "deciding") roles.set(r.threadId, r.runId);
   };
+  const indexStages = (r: CoordinatorRun, m: OrchestrationReadModel) => {
+    for (const task of batch(r))
+      for (const id of stageIds(m, task.workflowId)) owners.set(id, r.runId);
+  };
   const changed = (r: CoordinatorRun) =>
     Effect.gen(function* () {
       index(r);
+      if (!terminal(r) && batch(r).some((t) => t.workflowId)) {
+        indexStages(r, yield* host.readSnapshot);
+      }
       yield* deps.publish(r);
       // Re-evaluate dispatchers sleeping on a paused gate, including fenced queued work.
       if (r.status === "paused" || terminal(r) || r.status === "dispatching") {
         const queued = yield* sql<{ id: ThreadId }>`SELECT DISTINCT s.thread_id AS id
-          FROM thread_orchestrator_submissions s JOIN next_turn_queue q ON q.command_id=s.command_id
-          WHERE s.run_id=${r.runId} AND q.deleted_at IS NULL AND q.status IN ('queued','dispatching')`;
+          FROM thread_orchestrator_submissions s
+          WHERE s.run_id=${r.runId} AND (EXISTS(SELECT 1 FROM next_turn_queue q WHERE q.command_id=s.command_id AND q.deleted_at IS NULL AND q.status IN ('queued','dispatching'))
+          OR EXISTS(SELECT 1 FROM provider_turn_deliveries d WHERE d.command_id=s.command_id AND d.state='pending'))`;
         if (queued.length) {
           const runtime = yield* deps.runtime;
           for (const row of queued) yield* runtime.notify(row.id);
@@ -134,7 +157,7 @@ export function makeCoordinator(deps: Options) {
       const pending =
         yield* sql`SELECT 1 FROM provider_terminal_events WHERE thread_id=${thread.id} AND applied_at IS NULL
  UNION ALL SELECT 1 FROM restart_turn_markers WHERE thread_id=${thread.id}
- UNION ALL SELECT 1 FROM next_turn_queue WHERE thread_id=${thread.id} AND deleted_at IS NULL AND (schedule_reason='usage_limit_reset' OR command_id LIKE 'resume:%')`;
+ UNION ALL SELECT 1 FROM next_turn_queue WHERE thread_id=${thread.id} AND deleted_at IS NULL AND status IN ('queued','dispatching','awaiting_delivery') AND (schedule_reason='usage_limit_reset' OR command_id LIKE 'resume:%')`;
       if (
         pending.length ||
         thread.session?.activeTurnId ||
@@ -191,20 +214,30 @@ export function makeCoordinator(deps: Options) {
         if (!repair) {
           if (
             (t && supervisor(r, t)) ||
-            (!t && (r.turns >= r.limits.turns || !!(yield* store.staged(r))))
+            (!t && (r.turns >= r.limits.turns || !!(yield* store.staged(r, predecessor, turn))))
           )
             return { kind: "hold", reason: "Inspect background work before continuing." } as const;
           // Give a native continuation priority over the single explicit recovery turn.
           if (Date.now() - Date.parse(latest.processingQuiescedAt) < 5000)
             return { kind: "pending" } as const;
-          yield* dispatch.enqueue(r, thread, t, { predecessor, items: missing.map((x) => x.item) });
+          if (
+            (yield* dispatch.enqueue(r, thread, t, {
+              predecessor,
+              items: missing.map((x) => x.item),
+            })) &&
+            !t
+          )
+            yield* changed(yield* store.load(r.runId));
           return { kind: "pending" } as const;
         }
-        const status = yield* resolveTurnSubmissionStatus(host, {
-          thread,
-          submissionId: repairId,
-          knownTurnId: predecessor === repairId ? turn : null,
-        });
+        const status = yield* resolveTurnSubmissionStatus(
+          { ...host, getThreadDetails: host.getSubmissionThreadDetails ?? host.getThreadDetails },
+          {
+            thread,
+            submissionId: repairId,
+            knownTurnId: predecessor === repairId ? turn : null,
+          },
+        );
         if (status.status === "queued" || status.status === "running")
           return { kind: "pending" } as const;
         const visible = yield* sql<{
@@ -221,14 +254,21 @@ export function makeCoordinator(deps: Options) {
             reason: "Background work could not be verified after recovery.",
           } as const;
       }
-      return { kind: "complete", turn } as const;
+      return { kind: "complete", turn, predecessor } as const;
     });
   const progress = (r: CoordinatorRun, t: CoordinatorTask, m: OrchestrationReadModel) =>
     Effect.gen(function* () {
       if (t.workflowId) {
         const result = workflowResult(t, m);
-        if (t.request.kind === "code_review" && result.status === "succeeded")
-          yield* readEvidence(targetFor(r, t)!, m, deps.diff);
+        if (
+          t.request.kind === "code_review" &&
+          result.status === "succeeded" &&
+          (yield* Effect.isFailure(readEvidence(targetFor(r, t)!, m, deps.diff, deps.git)))
+        )
+          return failure(
+            t,
+            "Review target changed. Inspect the worktree and request a fresh checkpoint.",
+          );
         return result;
       }
       const thread = m.threads.find((x) => x.id === t.threadId);
@@ -261,7 +301,7 @@ export function makeCoordinator(deps: Options) {
         if (!targetFor(r, t)?.evidence?.worktree) return answer(t, thread, result.turn);
       }
       if (!thread) return failure(t, "Implementation thread missing.");
-      const patch = yield* patchFor(thread, deps.diff);
+      const patch = yield* patchFor(thread, deps.diff, deps.git);
       return {
         ...t,
         status: "succeeded" as const,
@@ -292,25 +332,29 @@ export function makeCoordinator(deps: Options) {
         yield* changed(saved);
         return;
       }
+      // Queue recovery and human steering can update the ledger in another transaction.
+      if (indexedRevision.get(id) !== saved.revision) yield* changed(saved);
       const r = account(saved, Date.now());
       const m = yield* host.readSnapshot;
+      indexStages(r, m);
       const parent = m.threads.find((x) => x.id === r.threadId);
       if (!parent || parent.archivedAt || parent.deletedAt || parent.settledAt)
         return yield* save({ ...r, status: "stopped", reason: "Parent closed." });
-      if (interrupted.delete(id))
-        return r.status === "paused"
-          ? yield* changed(r)
-          : yield* save(paused(r, "Conversation changed. Resume to reconsider."));
+      if (interrupted.delete(id) && r.status !== "paused")
+        return yield* save(
+          paused({ ...r, checkpoint: undefined }, "Conversation changed. Resume to reconsider."),
+        );
       if (r.status === "paused") return;
       if (!(yield* enabled)) return yield* save(paused(r, "Experiment disabled."));
       if (r.status === "awaiting_user") return;
+      if (r.turns > r.limits.turns) return yield* save(paused(r, "Decision turn limit reached."));
       if (r.activeMs >= r.limits.hours * 3600000)
         return yield* save(paused(r, "Active time limit reached."));
       const project = m.projects.find((x) => x.id === r.projectId && !x.deletedAt);
       if (
         !project ||
         parent.projectId !== r.projectId ||
-        parent.worktreePath ||
+        threadWorkspaceCwd(parent, project) !== project.workspaceRoot ||
         (yield* canonical(project.workspaceRoot)) !== r.checkout ||
         canonicalJsonHash(r.model) !== canonicalJsonHash(parent.modelSelection)
       )
@@ -321,15 +365,18 @@ export function makeCoordinator(deps: Options) {
           yield* dispatch.enqueue(r, parent);
           return;
         }
-        if (result.kind === "pending") return;
+        if (result.kind === "pending")
+          return r.updatedAt - saved.updatedAt >= 60000 ? yield* save(r) : undefined;
         if (result.kind === "unknown") return yield* save(recovery(r));
         if (result.kind !== "complete") return yield* save(paused(r, result.reason));
-        const d = yield* store.staged(r);
+        const d = yield* store.staged(r, result.predecessor, result.turn);
         if (!d)
           return yield* save(
             r.reason === "Submit one valid decision."
               ? paused(r, "Two turns omitted a decision.")
-              : { ...next(r), reason: "Submit one valid decision." },
+              : r.turns >= r.limits.turns
+                ? next(r)
+                : { ...next(r), reason: "Submit one valid decision." },
           );
         return yield* save(
           reserve(
@@ -366,12 +413,26 @@ export function makeCoordinator(deps: Options) {
           }
           return yield* save(replace(r, { ...launch, status: "dispatching" }));
         }
-        const sent = yield* dispatch.launch(r, launch, m);
+        const sent = yield* dispatch.launch(r, launch, m).pipe(
+          Effect.catchIf(
+            (error) => error instanceof ReviewBudgetError,
+            (error) => Effect.succeed(error),
+          ),
+        );
+        if (sent instanceof ReviewBudgetError)
+          return yield* save(replace(r, failure(launch, sent.message)));
+        if (sent === "confirmation")
+          return yield* save(recovery(replace(r, { ...launch, status: "unknown" }), launch));
         if (sent) return yield* save(replace(r, { ...launch, status: "running" }));
         return;
       }
       if (tasks.every(done)) {
-        if (r.tasks.slice(-3).filter((t) => t.status === "failed").length === 3)
+        if (
+          r.tasks
+            .slice(r.acknowledgedTasks ?? 0)
+            .slice(-3)
+            .filter((t) => t.status === "failed").length === 3
+        )
           return yield* save(
             paused(r, "Three consecutive failures. Acknowledge before continuing."),
           );
@@ -394,13 +455,14 @@ export function makeCoordinator(deps: Options) {
     const scope = yield* Effect.scope;
     const run = (id: string) =>
       Effect.gen(function* () {
+        if (draining) return;
         dirty.add(id);
         if (workers.has(id)) return;
         workers.add(id);
         yield* pool
           .withPermit(
             Effect.gen(function* () {
-              while (dirty.delete(id) && active.has(id)) {
+              while (!draining && dirty.delete(id) && active.has(id)) {
                 yield* gate(
                   id,
                   step(id).pipe(
@@ -459,6 +521,7 @@ export function makeCoordinator(deps: Options) {
         if (
           e.type === "thread.reverted" ||
           (e.type === "thread.message-sent" &&
+            parents.has(e.payload.threadId) &&
             e.payload.role === "user" &&
             e.payload.authorship !== "automation")
         )
@@ -484,7 +547,10 @@ export function makeCoordinator(deps: Options) {
       Effect.ignore,
       Effect.forkIn(scope),
     );
-    for (const row of yield* store.active) index(yield* store.load(row.id));
+    for (const row of yield* store.active) {
+      yield* sql`UPDATE thread_orchestrator_runs SET state_json=json_set(state_json,'$.run.updatedAt',${Date.now()}) WHERE id=${row.id} AND active=1`;
+      yield* changed(yield* store.load(row.id));
+    }
     yield* all();
     yield* Effect.forever(
       Effect.sleep("60 seconds").pipe(Effect.andThen(Effect.suspend(all))),
@@ -505,7 +571,7 @@ export function makeCoordinator(deps: Options) {
         if (
           !project ||
           !t ||
-          t.worktreePath ||
+          threadWorkspaceCwd(t, project) !== project.workspaceRoot ||
           t.archivedAt ||
           t.deletedAt ||
           t.settledAt ||
@@ -597,7 +663,14 @@ export function makeCoordinator(deps: Options) {
             ...r,
             status: stop ? "stopped" : r.status === "paused" ? "paused" : "waiting",
             checkpoint: undefined,
-            reason: stop && !cancel ? "Already accepted work can finish independently." : undefined,
+            reason:
+              stop && !cancel
+                ? "Already accepted work can finish independently. " +
+                  targets
+                    .filter((t) => t.status !== "reserved")
+                    .map((t) => t.request.title)
+                    .join(", ")
+                : undefined,
           });
           const failures: string[] = [];
           if (cancel)
@@ -631,6 +704,18 @@ export function makeCoordinator(deps: Options) {
             );
           } else if (input.action === "confirm") {
             if (c.kind !== "recovery") return yield* fail("Expected recovery confirmation.");
+            if (!t && r.turns >= r.limits.turns)
+              return yield* fail("Pause and extend the decision turn limit before retrying.");
+            if (t?.retryOf && (t.workflowId || t.request.kind === "implementation")) {
+              const updated = yield* save(
+                replace(
+                  { ...r, status: "dispatching", checkpoint: undefined },
+                  { ...t, status: "dispatching", duplicateConfirmed: true },
+                ),
+              );
+              yield* wake(r.runId);
+              return updated;
+            }
             const runtime = yield* deps.runtime;
             if (t) r = replace(r, { ...t, status: "running" });
             r = yield* sql
@@ -640,6 +725,7 @@ export function makeCoordinator(deps: Options) {
                     yield* sql`DELETE FROM thread_orchestrator_decisions WHERE run_id=${r.runId} AND generation=${r.generation}`;
                   return yield* store.save({
                     ...r,
+                    turns: t ? r.turns : r.turns + 1,
                     status: t ? "waiting" : "deciding",
                     checkpoint: undefined,
                   });
@@ -676,12 +762,31 @@ export function makeCoordinator(deps: Options) {
           }
         } else {
           if (r.status !== "paused") return yield* fail("Pause the run before resuming.");
+          const reason = r.reason;
+          // Steering supersedes an unanswered execution proposal.
+          if (reason === "Conversation changed. Resume to reconsider." && !r.checkpoint)
+            for (const task of batch(r))
+              if (task.status === "reserved")
+                r = replace(r, {
+                  ...task,
+                  status: "cancelled",
+                  preview: "Superseded by parent input.",
+                });
           if (input.action === "extend") r = extend(r);
+          r = { ...r, acknowledgedTasks: r.tasks.length };
           r = r.checkpoint
             ? { ...r, status: "awaiting_user", reason: undefined }
             : batch(r).some((t) => !done(t))
               ? { ...r, status: "dispatching", reason: undefined }
               : next(r);
+          if (r.status === "deciding" && reason)
+            r = {
+              ...r,
+              reason:
+                "Resumed after: " +
+                reason +
+                " Reconsider the previous decision. Unreserved work was not dispatched.",
+            };
         }
         const updated = yield* save(r);
         yield* wake(r.runId);
@@ -695,15 +800,18 @@ export function makeCoordinator(deps: Options) {
       const r = yield* store.load(request.runId);
       if (r.threadId !== threadId || r.status !== "deciding")
         return yield* fail("No active decision.");
-      const owned =
-        yield* sql`SELECT 1 FROM thread_orchestrator_submissions s JOIN provider_turn_deliveries d ON d.command_id=s.command_id
- WHERE s.thread_id=${threadId} AND s.command_id=${automationId(r)} AND s.fenced=0 AND d.state IN ('sending','accepted')`;
-      if (!owned.length) return yield* fail("No matching provider submission.");
+      const owned = (yield* sql<{
+        id: string;
+        turn: string;
+      }>`SELECT s.command_id AS id,d.provider_turn_id AS turn FROM thread_orchestrator_submissions s JOIN provider_turn_deliveries d ON d.command_id=s.command_id
+ WHERE s.thread_id=${threadId} AND s.run_id=${r.runId} AND s.generation=${r.generation} AND s.task_id IS NULL AND s.fenced=0 AND d.state='accepted'
+ AND NOT EXISTS(SELECT 1 FROM thread_orchestrator_submissions n WHERE n.predecessor=s.command_id) ORDER BY d.rowid DESC LIMIT 1`)[0];
+      if (!owned?.turn) return yield* fail("No matching provider submission.");
       if (request.name === "orchestrator_read_result") {
         const t = r.tasks.find((x) => x.id === request.taskId && x.status === "succeeded");
         if (!t) return yield* fail("No owned result.");
         return page(
-          yield* readEvidence(t, yield* host.readSnapshot, deps.diff),
+          yield* readEvidence(t, yield* host.readSnapshot, deps.diff, deps.git),
           request.offset ?? 0,
         );
       }
@@ -723,13 +831,32 @@ export function makeCoordinator(deps: Options) {
             status: t.status,
             preview: t.preview.slice(0, 300),
           })),
-          providers: providers
-            .filter((p) => p.enabled && p.installed && p.status === "ready")
-            .map((p) => ({
-              instanceId: p.instanceId,
-              driver: p.driver,
-              models: p.models.slice(0, 25).map((x) => x.slug),
-            })),
+          providers: yield* Effect.forEach(
+            providers.filter(
+              (p) =>
+                p.enabled &&
+                p.installed &&
+                p.status === "ready" &&
+                p.auth.status !== "unauthenticated",
+            ),
+            (p) =>
+              Effect.gen(function* () {
+                const chromeReady =
+                  deps.desktop &&
+                  p.driver === "claudeAgent" &&
+                  !!p.models[0] &&
+                  (yield* deps
+                    .chrome(r, { instanceId: p.instanceId, model: p.models[0].slug })
+                    .pipe(Effect.orElseSucceed(() => false)));
+                return {
+                  ...capabilities(p),
+                  chromeReady,
+                  instanceId: p.instanceId,
+                  driver: p.driver,
+                  models: p.models.slice(0, 25).map((x) => x.slug),
+                };
+              }),
+          ),
         };
       yield* Effect.try({
         try: () =>
@@ -738,7 +865,7 @@ export function makeCoordinator(deps: Options) {
           ),
         catch: invalid,
       });
-      return yield* store.stage(r, request.input);
+      return yield* store.stage(r, request.input, owned.id, owned.turn);
     }).pipe(
       Effect.mapError(
         (e) =>
@@ -757,5 +884,17 @@ export function makeCoordinator(deps: Options) {
       const workflow = coordinatedWorkflow(yield* host.readSnapshot, thread);
       return workflow ? yield* store.find(thread, workflow.id) : null;
     });
-  return { start, begin, mutate, tool, get };
+  const drain = Effect.gen(function* () {
+    draining = true;
+    while (workers.size) yield* Effect.sleep("10 millis");
+  });
+  // Derive attention from the same committed state as the checkpoint, including after reconnect.
+  const attention = sql<{
+    thread_id: ThreadId;
+  }>`SELECT thread_id FROM thread_orchestrator_runs r WHERE active=1 AND
+    (status='awaiting_user' OR (status='paused' AND json_extract(state_json,'$.run.reason') IS NOT 'Paused by user.')
+     OR EXISTS(SELECT 1 FROM thread_orchestrator_tasks t WHERE t.run_id=r.id AND t.status='blocked'))`.pipe(
+    Effect.map((rows) => rows.map((row) => row.thread_id)),
+  );
+  return { start, begin, mutate, tool, get, drain, attention };
 }

@@ -25,6 +25,89 @@ vi.mock("../../lib/splitThreads", () => ({
 }));
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }));
 
+it("shows the eligibility issue before submitting a start request", async () => {
+  const threadId = ThreadId.makeUnsafe("unavailable");
+  api.get.mockResolvedValue(null);
+  const screen = await render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ThreadOrchestrator
+        threadId={threadId}
+        model="Unavailable"
+        checkout="/demo"
+        ineligible="Finish the current turn first."
+      />
+    </QueryClientProvider>,
+  );
+  try {
+    openCoordinator(threadId);
+    await expect.element(page.getByText("Finish the current turn first.")).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Start orchestrator" })).toBeDisabled();
+  } finally {
+    await screen.unmount();
+  }
+});
+
+it.each(["execution", "recovery", "paused", "child"])(
+  "presents %s controls outside a new run",
+  async (kind) => {
+    const threadId = ThreadId.makeUnsafe("parent");
+    const run = {
+      threadId,
+      runId: "run",
+      parentTitle: "Roadmap",
+      revision: 3,
+      generation: 1,
+      goal: "Improve navigation",
+      activeMs: 2000,
+      turns: 30,
+      limits: { tasks: 30, turns: 30, hours: 8 },
+      status: kind === "paused" ? "paused" : "awaiting_user",
+      checkpoint: { kind, id: "approval", taskId: "impl", question: "Verify the checkout." },
+      decisions: [],
+      tasks: [
+        { id: "plan", threadId: "merge", request: { kind: "planning" } },
+        {
+          id: "impl",
+          generation: 1,
+          status: "reserved",
+          request: { kind: "implementation", target: "plan" },
+        },
+      ],
+    };
+    api.get.mockResolvedValue(run);
+    const screen = await render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ThreadOrchestrator
+          threadId={kind === "child" ? ThreadId.makeUnsafe("child") : threadId}
+          model="Codex"
+          checkout="/demo"
+        />
+      </QueryClientProvider>,
+    );
+    try {
+      if (kind === "child") {
+        await expect.element(page.getByText("Coordinated by Roadmap")).toBeVisible();
+        await expect.element(page.getByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+      } else if (kind === "paused") {
+        await page.getByText("Orchestrator · Paused").click();
+        await expect
+          .element(page.getByRole("button", { name: "Resume", exact: true }))
+          .toBeVisible();
+        await expect.element(page.getByText("Extend and resume")).not.toBeInTheDocument();
+      } else {
+        await expect.element(page.getByText("Verify the checkout.")).toBeVisible();
+        await expect.element(page.getByText("Open merged plan")).toBeVisible();
+        await expect
+          .element(
+            page.getByRole("button", { name: kind === "execution" ? "Approve" : "Confirm retry" }),
+          )
+          .toBeVisible();
+      }
+    } finally {
+      await screen.unmount();
+    }
+  },
+);
 it.each([900, 375])("starts and resolves a persistent decision at %i px", async (width) => {
   await page.viewport(width, 680);
   const threadId = ThreadId.makeUnsafe("parent");
@@ -96,7 +179,7 @@ it.each([900, 375])("starts and resolves a persistent decision at %i px", async 
       action: "answer",
       answer: "Compact tabs",
     });
-    await expect.element(page.getByText("Orchestrator · deciding")).toBeVisible();
+    await expect.element(page.getByText("Orchestrator · Deciding")).toBeVisible();
   } finally {
     await screen.unmount();
   }

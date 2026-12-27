@@ -29,6 +29,20 @@ const REVIEWS = [
 ];
 
 describe("codeReviewWorkflowPrompts pull request target", () => {
+  it("treats PR references inside a pinned patch as data", () => {
+    const text = buildCodeReviewReviewerPrompt({
+      workflowId: "coordinated-review",
+      reviewPrompt: "+ // see #123",
+      reviewerLabel: "Reviewer A",
+      lensBranch: "a",
+      branch: "implementation",
+      reviewerSlot: CODEX_SLOT,
+      pinnedPatch: true,
+    });
+    expect(text).toContain("sole review target");
+    expect(text).not.toContain("configured comparison ref");
+    expect(text).not.toContain("that pull request is the authoritative review target");
+  });
   it("names the resolved PR for reviewers only when one resolved", () => {
     const input = {
       workflowId: "review-1",

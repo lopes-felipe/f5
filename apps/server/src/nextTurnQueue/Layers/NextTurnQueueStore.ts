@@ -1,4 +1,4 @@
-import { linkRecovery } from "../../threadOrchestrator/gate.ts";
+import { linkRecovery, linked } from "../../threadOrchestrator/gate.ts";
 import { timeOrderedUuid } from "@t3tools/shared/ids";
 import {
   linkScheduledContinuation,
@@ -439,13 +439,20 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
     );
 
   const requireEditable = (item: NextTurnQueueItem) =>
-    item.submissionId.startsWith("workflow:results:")
-      ? Effect.fail(
-          new NextTurnQueueConflictError({
-            message: "This turn processes workflow results. Cancel it or retry the workflow step.",
-          }),
-        )
-      : Effect.void;
+    Effect.gen(function* () {
+      if (yield* linked(sql, item.command.commandId))
+        return yield* new NextTurnQueueConflictError({
+          message: "Coordinator turns can only be changed through the parent thread.",
+        });
+      return yield* item.submissionId.startsWith("workflow:results:")
+        ? Effect.fail(
+            new NextTurnQueueConflictError({
+              message:
+                "This turn processes workflow results. Cancel it or retry the workflow step.",
+            }),
+          )
+        : Effect.void;
+    });
 
   const rejectAcceptedMutation = (item: NextTurnQueueItem) =>
     item.command.presentation === "continuation" &&

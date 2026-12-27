@@ -23,7 +23,9 @@ and can run several internal stages in parallel. The parent chooses models expli
 Expand **Orchestrator** under the header for decisions, results and limits. Click a task to
 read its source or use **Open beside**. A child links back to its parent. **Needs you** in a
 child means you should open that thread and handle its native permission or input request.
-Answer product questions in the parent using a choice or free text, or dismiss them.
+Home and the sidebar list the parent under **Needs you** for unresolved questions, approvals,
+recovery confirmations and unexpected pauses. Answer product questions in the parent using
+a choice or free text, or dismiss them.
 
 ## Permissions and evidence
 
@@ -35,8 +37,9 @@ Answer product questions in the parent using a choice or free text, or dismiss t
   worktree and setup command. The worktree starts from the committed base. Uncommitted
   changes in the original checkout stay there.
 - Review uses the implementation's cumulative checkpoint patch. Corrections require fresh
-  approval in the same worktree. Request a new review after edits. Missing or changed
-  evidence can require intervention.
+  approval in the same worktree. F5 checks the branch, commit and local changes at review
+  launch and completion. A patch that cannot fit with the plan needs a smaller change.
+  After a failed writable correction, inspect the checkout before continuing.
 - Desktop Chrome exploration requires a ready Claude integration, the project's Chrome
   setting and your approval. It may trigger further permission requests.
 - F5 restricts coordination tools and suppresses automatic shipping. Approved provider
@@ -53,11 +56,13 @@ failures and a third correction on one target trigger safeguards. The optional U
 applies separately to each workflow. Parallel stages and missing reports make the total
 expense uncertain. **Unknown** means the provider has supplied no usable cost.
 
-**Pause** prevents new dispatches. Admitted work may finish. Sending your own message
-interrupts automation. **Resume** rechecks the run. Turning the experiment off also pauses
+**Pause** holds the next provider dispatch, including the next stage of a workflow.
+Admitted work may finish. Sending a message in the parent interrupts automation and
+dismisses any pending question or approval. **Resume** rechecks the run. Turning the experiment off also pauses
 unfinished runs. Turn it back on and resume explicitly. After a restart F5 checks saved
 submissions and outcomes. If delivery is uncertain, inspect the source before confirming a
-retry because it could repeat work.
+retry because it could repeat work. A workflow retry stays in its original workflow.
+An implementation retry requires a new approval. A rejected correction can be proposed again.
 
 **Cancel task** targets a single delegation. **Stop** ends coordination and leaves accepted
 work to finish independently. **Stop orchestration and active work** also requests

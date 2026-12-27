@@ -1286,6 +1286,7 @@ export function createWsNativeApi(): NativeApi {
       },
     },
     threadOrchestrator: {
+      attention: () => transport.request(WS_METHODS.threadOrchestratorAttention),
       get: requestMethod(WS_METHODS.threadOrchestratorGet),
       start: requestMethod(WS_METHODS.threadOrchestratorStart),
       control: requestMethod(WS_METHODS.threadOrchestratorControl),

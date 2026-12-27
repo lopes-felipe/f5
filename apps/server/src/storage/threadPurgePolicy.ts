@@ -7,9 +7,17 @@ export class ScheduledThreadPurgeBlocked extends Data.TaggedError("ScheduledThre
 }> {}
 export const assertScheduledThreadPurgeable = (sql: SqlClient.SqlClient, threadId: ThreadId) =>
   Effect.gen(function* () {
-    const coordinated = yield* sql`SELECT 1 FROM thread_orchestrator_runs r WHERE active=1 AND
-      (thread_id=${threadId} OR EXISTS(SELECT 1 FROM thread_orchestrator_tasks t
-      WHERE t.run_id=r.id AND t.thread_id=${threadId})) LIMIT 1`;
+    const coordinated = yield* sql`SELECT 1 FROM thread_orchestrator_runs r WHERE
+      (active=1 AND (thread_id=${threadId} OR EXISTS(SELECT 1 FROM thread_orchestrator_tasks t
+      WHERE t.run_id=r.id AND (t.thread_id=${threadId} OR t.workflow_id IN (
+        SELECT workflow_id FROM projection_planning_workflows w,json_tree(w.workflow_json) j WHERE j.atom=${threadId}
+        UNION ALL SELECT workflow_id FROM projection_investigation_workflows w,json_tree(w.workflow_json) j WHERE j.atom=${threadId}
+        UNION ALL SELECT workflow_id FROM projection_code_review_workflows w,json_tree(w.workflow_json) j WHERE j.atom=${threadId}
+      ))))) OR EXISTS (
+        SELECT 1 FROM thread_orchestrator_submissions s WHERE s.run_id=r.id AND (r.thread_id=${threadId} OR s.thread_id=${threadId})
+        AND (EXISTS(SELECT 1 FROM next_turn_queue q WHERE q.command_id=s.command_id AND q.deleted_at IS NULL AND q.status!='failed')
+          OR EXISTS(SELECT 1 FROM provider_turn_deliveries d WHERE d.command_id=s.command_id AND d.state IN ('pending','sending','ambiguous')))
+      ) LIMIT 1`;
     if (coordinated.length)
       return yield* new ScheduledThreadPurgeBlocked({
         threadId,

@@ -1057,6 +1057,7 @@ type EnvironmentPathInput<Input> = Input & { readonly environmentId: string };
 
 export interface NativeApi {
   threadOrchestrator: {
+    attention: () => Promise<ReadonlyArray<ThreadId>>;
     get: (
       input: typeof Coordinator.CoordinatorGet.Type,
     ) => Promise<Coordinator.CoordinatorRun | null>;

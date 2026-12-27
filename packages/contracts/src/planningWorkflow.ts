@@ -226,6 +226,18 @@ export const WorkflowStageCompletion = Schema.Struct({
 export type WorkflowStageCompletion = typeof WorkflowStageCompletion.Type;
 
 export const WorkflowImplementation = Schema.Struct({
+  coordinatorApproval: Schema.optional(
+    Schema.Struct({
+      threadId: ThreadId,
+      planId: Schema.String,
+      planHash: Schema.String,
+      updatedAt: Schema.String,
+      head: Schema.String,
+      branch: Schema.String,
+      destination: Schema.String,
+      setup: Schema.NullOr(Schema.String),
+    }),
+  ),
   stageDeclarationMessageIds: Schema.optional(Schema.Array(MessageId)),
   retryDispatch: Schema.optional(
     Schema.Struct({

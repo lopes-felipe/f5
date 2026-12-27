@@ -1,4 +1,8 @@
-import { coordinatedWorkflow, ownsWorkflowStage } from "../threadOrchestrator/gate.ts";
+import {
+  coordinatedWorkflow,
+  ownsWorkflowStage,
+  workflowReleased,
+} from "../threadOrchestrator/gate.ts";
 import type { OrchestrationCommand, OrchestrationReadModel } from "@t3tools/contracts";
 import { OrchestrationEvent } from "@t3tools/contracts";
 import { Effect, Option, Schema } from "effect";
@@ -55,11 +59,11 @@ export function makeCommitSideEffects({
         const affected = yield* sql<{
           id: string;
         }>`UPDATE thread_orchestrator_runs SET active=${closing ? 0 : 1},status=${status},revision=revision+1,
-          state_json=json_set(state_json,'$.run.status',${status},'$.run.revision',revision+1,'$.run.reason',${reason})
+          state_json=json_set(json_remove(state_json,'$.run.checkpoint'),'$.run.status',${status},'$.run.revision',revision+1,'$.run.reason',${reason})
           WHERE active=1 AND (thread_id=${id} OR (${savedEvent.type === "thread.reverted" ? 1 : 0}=1 AND EXISTS
           (SELECT 1 FROM thread_orchestrator_tasks t WHERE t.run_id=thread_orchestrator_runs.id AND t.thread_id=${id}))) RETURNING id`;
         for (const row of affected)
-          yield* sql`UPDATE thread_orchestrator_submissions SET fenced=1 WHERE run_id=${row.id} AND (task_id IS NULL OR ${closing ? 1 : 0}=1)`;
+          yield* sql`UPDATE thread_orchestrator_submissions SET fenced=1 WHERE run_id=${row.id} AND task_id IS NULL`;
       }
       if (savedEvent.type === "thread.archived" || savedEvent.type === "thread.deleted") {
         if (Option.isSome(transitions))
@@ -204,7 +208,7 @@ export function makeCommitSideEffects({
           const stage = yield* ownsWorkflowStage(sql, workflow.id, savedEvent.payload.threadId);
           const human =
             yield* sql`SELECT 1 FROM provider_submission_provenance WHERE command_id=${savedEvent.commandId} AND source='human'`;
-          if (!stage && !human.length)
+          if (!stage && !human.length && !(yield* workflowReleased(sql, workflow.id)))
             return yield* new OrchestrationCommandInvariantError({
               commandType,
               detail: "The coordinator no longer owns this workflow stage.",

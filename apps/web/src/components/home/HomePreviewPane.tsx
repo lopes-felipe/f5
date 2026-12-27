@@ -24,7 +24,7 @@ import { cn } from "../../lib/utils";
 import { ensureNativeApi, readNativeApi } from "../../nativeApi";
 import { useNextTurnQueueBadge, useNextTurnQueueCount } from "../../nextTurnQueueStore";
 import { useStore } from "../../store";
-import { selectThreadById } from "../../threadSelectors";
+import { selectThreadById, useCoordinatorAttention } from "../../threadSelectors";
 import { pillForStatus } from "../../threadStatus";
 import type { Project, Thread } from "../../types";
 import ChatMarkdown from "../ChatMarkdown";
@@ -277,7 +277,14 @@ function QuestionBody(props: {
   readonly decision: HomeThreadDecision;
   readonly cwd: string | undefined;
 }) {
+  const coordinator = useCoordinatorAttention((ids) => ids.has(props.threadId));
   const input = props.decision.userInputs[0];
+  if (!input && coordinator)
+    return (
+      <p className="text-sm">
+        Open the parent thread to review the orchestrator checkpoint or pause.
+      </p>
+    );
   if (!input) {
     return <p className="text-sm text-muted-foreground">This question was already answered.</p>;
   }
