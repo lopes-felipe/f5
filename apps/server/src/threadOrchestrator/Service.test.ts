@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { Effect, Layer, Stream, PubSub, Scope, Exit } from "effect";
+import { Effect, Layer, Stream, PubSub, Queue, Scope, Exit } from "effect";
+import { describe } from "vitest";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import {
   ProviderInstanceId,
@@ -37,7 +38,7 @@ for (const scenario of [
   "stop",
   "child-input",
 ] as const)
-  it.layer(layer)(`Coordinator runtime · ${scenario}`, (it) => {
+  describe(`Coordinator runtime · ${scenario}`, () => {
     it.effect("runs two children, survives restart and wakes once with ordered evidence", () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
@@ -58,6 +59,9 @@ for (const scenario of [
           });
         yield* add(parent);
         const issued: ThreadTurnStartCommand[] = [];
+        // Recheck state on publication or delivery, including changes that raced the waiter.
+        const changes = yield* Queue.sliding<void>(1);
+        const signal = Queue.offer(changes, undefined).pipe(Effect.asVoid);
         const runtime = Effect.succeed({
           engine: {
             dispatch: (c: OrchestrationCommand) =>
@@ -84,6 +88,7 @@ for (const scenario of [
               yield* sql`INSERT INTO provider_turn_deliveries(delivery_id,thread_id,command_id,message_id,state,provider_turn_id,event_json,created_at,updated_at)
  VALUES(${cmd.commandId},${id},${cmd.commandId},${cmd.message.messageId},'accepted',${cmd.commandId + "-turn"},'{}',${at},${at})`;
               issued.push(cmd);
+              yield* signal;
             }),
         }) as unknown as Dependencies["runtime"];
         const make = () =>
@@ -99,13 +104,13 @@ for (const scenario of [
             desktop: false,
             chrome: () => Effect.succeed(false),
             settingsChanges: Stream.empty,
-            publish: () => Effect.void,
+            publish: () => signal,
             runtime,
             git: {} as Dependencies["git"],
             diff: {} as Dependencies["diff"],
           });
         let service = make();
-        const scope = yield* Scope.make();
+        const scope = yield* Scope.fork(yield* Effect.scope);
         yield* service.start.pipe(Effect.provideService(Scope.Scope, scope));
         const run = yield* service.begin({
           threadId: parent,
@@ -114,11 +119,7 @@ for (const scenario of [
         });
         const waitFor = (check: () => boolean) =>
           Effect.gen(function* () {
-            for (let n = 0; n < 500 && !check(); n++) yield* Effect.yieldNow;
-            if (!check())
-              assert.fail(
-                JSON.stringify({ issued: issued.length, run: yield* service.get(parent) }),
-              );
+            while (!check()) yield* Queue.take(changes);
           });
         const complete = (cmd: ThreadTurnStartCommand, text: string) =>
           Effect.gen(function* () {
@@ -155,12 +156,11 @@ for (const scenario of [
         yield* waitFor(() => issued.length === 1);
         const waitStatus = (status: string) =>
           Effect.gen(function* () {
-            for (let i = 0; i < 500; i++) {
+            while (true) {
               const saved = yield* service.get(parent);
               if (saved?.status === status) return saved;
-              yield* Effect.yieldNow;
+              yield* Queue.take(changes);
             }
-            return assert.fail(JSON.stringify(yield* service.get(parent)));
           });
         if (scenario === "checkpoint") {
           yield* service.tool(parent, {
@@ -234,8 +234,8 @@ for (const scenario of [
         }
         yield* complete(issued[0]!, "Delegating.");
         yield* waitFor(() => issued.length === 3);
+        const pending = yield* waitStatus("waiting");
         if (scenario === "stop" || scenario === "child-input") {
-          const pending = yield* waitStatus("waiting");
           if (scenario === "child-input") {
             yield* PubSub.publish(fake.domainEvents, {
               type: "thread.message-sent",
@@ -256,7 +256,6 @@ for (const scenario of [
           return;
         }
         if (scenario === "cancel") {
-          const pending = yield* waitStatus("waiting");
           yield* service.mutate({
             runId: run.runId,
             revision: pending.revision,
@@ -308,12 +307,10 @@ for (const scenario of [
           },
         });
         yield* complete(issued[3]!, "Done.");
-        for (let n = 0; n < 100 && (yield* service.get(parent))?.status !== "completed"; n++)
-          yield* Effect.yieldNow;
-        assert.equal((yield* service.get(parent))?.status, "completed");
+        yield* waitStatus("completed");
         assert.lengthOf(issued, 4);
         assert.lengthOf(yield* sql`SELECT * FROM thread_orchestrator_events WHERE delivered=1`, 2);
-      }),
+      }).pipe(Effect.provide(layer)),
     );
   });
 it("limits authenticated catalogs to coordinator operations and read-only tools", async () => {

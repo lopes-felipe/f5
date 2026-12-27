@@ -50,7 +50,8 @@ const run = Schema.decodeUnknownSync(CoordinatorRun)({
 });
 const at = "2026-12-01T00:00:00.000Z";
 it("detects live edits and commits in an approved symlinked worktree even when checkpoint metadata is unchanged", async () => {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), "coordinator-drift-")));
+  // Resolve Windows short names in TEMP just as fs.promises.realpath does for the junction.
+  const home = realpathSync.native(mkdtempSync(join(tmpdir(), "coordinator-drift-")));
   const repo = join(home, "repo");
   const git = (cwd: string, ...args: string[]) =>
     execFileSync(

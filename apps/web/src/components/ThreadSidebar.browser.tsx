@@ -448,6 +448,7 @@ function resolveWsRpc(body: WsRequestEnvelope["body"]): unknown {
       detailSequence: fixture.snapshot.snapshotSequence,
     };
   }
+  if (tag === PR_HUB_WS_METHODS.listAccounts) return [];
   if (tag === PR_HUB_WS_METHODS.getOverview) {
     return {
       status: "ok",
@@ -884,6 +885,8 @@ async function mountApp(options: {
       initialEntries: options.initialEntries,
     }),
   );
+  // Keep the first lazy route's cold Vite transform out of the sidebar assertion window.
+  await router.load();
   const screen = await render(<RouterProvider router={router} />, {
     container: host,
   });
@@ -6382,10 +6385,7 @@ describe("Thread sidebar", () => {
       },
     });
     try {
-      await vi.waitFor(
-        () => expect(querySidebarThreadRowByTitle("Other conversation")).toBeTruthy(),
-        { timeout: 20000 },
-      );
+      await waitForSidebarThreadRow("Other conversation");
       setServerBootstrap({
         ...serverBootstrapFixture,
         capabilities: [...serverBootstrapFixture.capabilities, "thread-orchestrator-attention"],

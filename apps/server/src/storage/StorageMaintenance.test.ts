@@ -347,8 +347,9 @@ async function writeGitWorktreeMetadata(input: {
   await NodeFS.writeFile(NodePath.join(worktreeGitDir, "commondir"), "../..\n");
 }
 
-for (const categoryId of ["inactiveF5Worktrees", "legacyT3Worktrees"] as const) {
-  it.effect(`continues ${categoryId} cleanup after a deleted session refuses to stop`, () => {
+it.effect.each(["inactiveF5Worktrees", "legacyT3Worktrees"] as const)(
+  "continues %s cleanup after a deleted session refuses to stop",
+  (categoryId) => {
     const threadId = ThreadId.makeUnsafe(`stop-failed-${categoryId}`);
     let blockedPath = "";
     const providers: ProviderServiceShape = {
@@ -407,8 +408,10 @@ for (const categoryId of ["inactiveF5Worktrees", "legacyT3Worktrees"] as const) 
         );
       }).pipe(Effect.provide(makeStorageTestLayer({ providerService: providers }))),
     );
-  });
-}
+  },
+  // The full scan and both worktree preflights can exceed 30s on a loaded Windows runner.
+  process.platform === "win32" ? 60_000 : undefined,
+);
 
 const awaitOperation = (
   storage: import("./StorageMaintenance.ts").StorageMaintenanceShape,
