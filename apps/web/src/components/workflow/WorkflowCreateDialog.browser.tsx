@@ -1937,12 +1937,11 @@ describe("WorkflowCreateDialog", () => {
         const request = nativeApiMocks.createRun.mock.calls[0]![0];
         expect(request.templateId).toBe("builtin." + destination + ".dual");
         expect(request.input.title).toContain(continuation.title);
-        if ("requirementPrompt" in request.input) {
-          expect(request.input.requirementPrompt).toContain(continuation.result);
-          expect(request.input.requirementPrompt.includes(continuation.originalRequest!)).toBe(
-            destination === "planning",
-          );
-        }
+        const prompt = "requirementPrompt" in request.input && request.input.requirementPrompt;
+        expect(prompt).toBeTypeOf("string");
+        expect(prompt).toContain(continuation.result);
+        if (destination === "planning") expect(prompt).toContain(continuation.originalRequest);
+        else expect(prompt).not.toContain(continuation.originalRequest);
       } finally {
         await screen.unmount();
         await page.viewport(1280, 900);
