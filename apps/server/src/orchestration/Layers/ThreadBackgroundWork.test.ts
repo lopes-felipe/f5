@@ -69,7 +69,9 @@ const migrateBackgroundWork = Effect.gen(function* () {
   yield* sql`CREATE TABLE IF NOT EXISTS projection_planning_workflows (workflow_json TEXT, summary_json TEXT, deleted_at TEXT)`;
   yield* sql`CREATE TABLE IF NOT EXISTS thread_orchestrator_runs (id TEXT PRIMARY KEY, active INTEGER)`;
   yield* sql`CREATE TABLE IF NOT EXISTS thread_orchestrator_submissions (run_id TEXT,thread_id TEXT,fenced INTEGER)`;
-  yield* sql`CREATE TABLE IF NOT EXISTS provider_turn_deliveries (thread_id TEXT, command_id TEXT, provider_turn_id TEXT, state TEXT)`;
+  yield* sql`CREATE TABLE IF NOT EXISTS projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT, latest_turn_id TEXT)`;
+  yield* sql`CREATE TABLE IF NOT EXISTS provider_turn_deliveries (thread_id TEXT, command_id TEXT, provider_turn_id TEXT, state TEXT, created_at TEXT)`;
+  yield* sql`CREATE TABLE IF NOT EXISTS provider_submission_provenance (thread_id TEXT, command_id TEXT, source TEXT)`;
   yield* sql`CREATE TABLE IF NOT EXISTS provider_terminal_events (thread_id TEXT, turn_id TEXT, event_type TEXT, applied_at TEXT)`;
   yield* sql`CREATE TABLE IF NOT EXISTS projection_turns (thread_id TEXT, turn_id TEXT, completed_at TEXT)`;
   yield* sql`CREATE TABLE IF NOT EXISTS provider_session_runtime (thread_id TEXT PRIMARY KEY, status TEXT, provider_instance_id TEXT, runtime_payload_json TEXT)`;
@@ -349,6 +351,40 @@ it.layer(testLayer)("ThreadBackgroundWork", (it) => {
         (yield* read).launches.map((l) => l.needsResult),
         [0, 1],
       );
+    }),
+  );
+  it.effect("protects silent human follow-up work only while its provider is live", () =>
+    Effect.gen(function* () {
+      yield* migrateBackgroundWork;
+      const sql = yield* SqlClient.SqlClient;
+      const work = yield* ThreadBackgroundWork;
+      const id = ThreadId.makeUnsafe("follow-up-thread");
+      const followup = TurnId.makeUnsafe("human-edit");
+      const workflow = JSON.stringify({
+        implementation: { threadId: id, status: "implementing", completion: { turns: [turnId] } },
+      });
+      yield* sql`INSERT INTO projection_planning_workflows VALUES (${workflow},${workflow},NULL)`;
+      yield* sql`INSERT INTO projection_threads (thread_id,latest_turn_id) VALUES (${id},'later')`;
+      yield* sql`INSERT INTO provider_turn_deliveries VALUES (${id},'edit',${followup},'accepted',NULL)`;
+      yield* sql`INSERT INTO provider_submission_provenance VALUES (${id},'edit','human')`;
+      for (const turn of [turnId, followup]) {
+        yield* sql`INSERT INTO workflow_background_turns(thread_id,turn_id) VALUES (${id},${turn})`;
+      }
+      yield* work.recordProviderEvent({
+        ...eventBase(1),
+        threadId: id,
+        turnId: followup,
+        type: "task.started",
+        payload: { taskType: "shell", taskId: RuntimeTaskId.makeUnsafe("build") },
+      });
+      const freshSince = "2026-01-02T00:00:00.000Z";
+      const expire = work.expireStale({ freshSince, expiredAt: freshSince });
+      const read = work.readWorkflowWork(id, [followup]);
+      yield* expire;
+      assert.equal((yield* read).launches[0]?.outcome, "active");
+      yield* sql`INSERT INTO provider_session_runtime (thread_id,status) VALUES (${id},'stopped')`;
+      yield* expire;
+      assert.equal((yield* read).launches[0]?.outcome, "expired");
     }),
   );
   it.effect(
@@ -1068,9 +1104,8 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* sql`CREATE TABLE IF NOT EXISTS projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT)`;
-      yield* sql`INSERT OR REPLACE INTO projection_threads (thread_id) VALUES (${threadId})`;
       yield* migrateBackgroundWork;
+      yield* sql`INSERT OR REPLACE INTO projection_threads (thread_id) VALUES (${threadId})`;
       const work = yield* ThreadBackgroundWork;
       const taskId = RuntimeTaskId.make("own-effort");
       yield* work.recordProviderEvent({

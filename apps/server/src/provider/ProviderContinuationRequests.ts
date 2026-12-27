@@ -6,7 +6,7 @@ import type {
   ThreadId,
   TurnId,
 } from "@t3tools/contracts";
-import { Effect, Layer, Option, Queue, ServiceMap, PubSub, Stream } from "effect";
+import { Effect, Layer, Option, Queue, ServiceMap, PubSub, Schedule, Stream } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { workflowBackgroundWork } from "../persistence/Layers/WorkflowBackgroundWork.ts";
 
@@ -50,6 +50,7 @@ const makeRequests = (record?: ReturnType<typeof workflowBackgroundWork>["native
     const reject = (request: ProviderContinuationRequest) =>
       record
         ? record(request, true).pipe(
+            Effect.retry({ times: 2, schedule: Schedule.spaced("100 millis") }),
             Effect.catch((error) =>
               Effect.logError("Unable to record rejected native wake", error),
             ),

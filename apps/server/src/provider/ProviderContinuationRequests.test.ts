@@ -1,5 +1,6 @@
 import { ProviderInstanceId, ThreadId, TurnId } from "@t3tools/contracts";
 import { Deferred, Effect, Exit, Fiber, Layer, Option, Scope } from "effect";
+import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as SqliteClient from "../persistence/NodeSqliteClient.ts";
 import { expect, it } from "vitest";
@@ -113,8 +114,20 @@ it("keeps a replacement Pi wake pending while the previous rejection is being re
         { item_id: "thread", outcome: "interrupted" },
         { item_id: "replacement", outcome: "completed" },
       ]);
+      // The worker must retain ownership during a transient rejection write failure.
+      yield* sql`CREATE TRIGGER transient_failure BEFORE UPDATE ON workflow_background_launches
+        BEGIN SELECT RAISE(ABORT, 'busy'); END`;
+      const rejecting = yield* broker.settle(next).pipe(Effect.forkChild);
+      yield* TestClock.adjust("50 millis");
+      expect(broker.pendingFor(next.threadId)).toBe(next);
+      yield* sql`DROP TRIGGER transient_failure`;
+      yield* TestClock.adjust("200 millis");
+      yield* Fiber.join(rejecting);
+      expect(broker.pendingFor(next.threadId)).toBeUndefined();
+      expect(
+        yield* sql`SELECT outcome FROM workflow_background_launches WHERE item_id='replacement'`,
+      ).toEqual([{ outcome: "interrupted" }]);
       // Settled requests may still occupy queue slots when the worker is behind.
-      yield* broker.settle(next);
       for (let i = 1; i < MAX_NATIVE_CONTINUATION_REQUESTS; i++) {
         const entry = request(`queued-${i}`);
         expect(yield* broker.offer(entry)).toBe(true);
@@ -128,8 +141,12 @@ it("keeps a replacement Pi wake pending while the previous rejection is being re
       ).toEqual([{ outcome: "interrupted" }]);
     }).pipe(
       Effect.provide(
-        ProviderContinuationRequestsLive.pipe(Layer.provideMerge(SqliteClient.layerMemory())),
+        Layer.merge(
+          ProviderContinuationRequestsLive.pipe(Layer.provideMerge(SqliteClient.layerMemory())),
+          TestClock.layer(),
+        ),
       ),
+      Effect.scoped,
     ),
   ));
 

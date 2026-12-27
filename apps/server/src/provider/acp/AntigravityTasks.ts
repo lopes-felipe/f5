@@ -36,7 +36,7 @@ export class AntigravityTasks {
           type: "task.completed",
           payload: {
             taskId: RuntimeTaskId.make(id),
-            status: outcome ?? "stopped",
+            status: outcome ?? (parentCompleted && !detached ? "completed" : "stopped"),
             ...(!outcome && detached
               ? { disposition: "unknown" as const }
               : !outcome && parentCompleted

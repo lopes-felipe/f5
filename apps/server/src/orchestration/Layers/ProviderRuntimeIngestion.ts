@@ -103,6 +103,7 @@ import { ProviderTerminalEventRepositoryLive } from "../../persistence/Layers/Pr
 import {
   isProviderTerminalRuntimeEvent,
   ProviderTerminalEventRepository,
+  type ProviderTerminalRuntimeEvent,
 } from "../../persistence/Services/ProviderTerminalEvents.ts";
 import { resolveThreadWorkspaceCwd } from "@t3tools/shared/threadWorkspace";
 import { isGitRepository } from "../../git/isRepo.ts";
@@ -2667,6 +2668,12 @@ const make = Effect.gen(function* () {
     });
   };
 
+  // Any pending receipt fences completion, even one from a retired session.
+  const acknowledgeTerminal = (event: ProviderTerminalRuntimeEvent) =>
+    providerTerminalEventRepository
+      .markApplied(event.eventId)
+      .pipe(Effect.andThen(() => threadBackgroundWork.terminalApplied(event.threadId)));
+
   const processRuntimeEvent = (incomingEvent: ProviderRuntimeEvent) =>
     Effect.gen(function* () {
       const coalescible =
@@ -2697,7 +2704,7 @@ const make = Effect.gen(function* () {
       if (!thread || thread.deletedAt !== null) {
         streamingDeltas.forgetThread(incomingEvent.threadId);
         if (isProviderTerminalRuntimeEvent(incomingEvent))
-          yield* providerTerminalEventRepository.markApplied(incomingEvent.eventId);
+          yield* acknowledgeTerminal(incomingEvent);
         return;
       }
       // A provider's own compaction (Codex's compaction item, Claude's compact boundary) can
@@ -2717,8 +2724,7 @@ const make = Effect.gen(function* () {
         thread.compaction?.retiredSessionGeneration !== undefined &&
         event.sessionGeneration <= thread.compaction.retiredSessionGeneration
       ) {
-        if (isProviderTerminalRuntimeEvent(event))
-          yield* providerTerminalEventRepository.markApplied(event.eventId);
+        if (isProviderTerminalRuntimeEvent(event)) yield* acknowledgeTerminal(event);
         return;
       }
       if (isProviderTerminalRuntimeEvent(event)) {
@@ -2736,7 +2742,7 @@ const make = Effect.gen(function* () {
           typeof runtimePayload.compactionRetiredGeneration === "number" &&
           event.sessionGeneration <= runtimePayload.compactionRetiredGeneration
         ) {
-          yield* providerTerminalEventRepository.markApplied(event.eventId);
+          yield* acknowledgeTerminal(event);
           return;
         }
         const legacyTurnMatches =
@@ -2828,7 +2834,7 @@ const make = Effect.gen(function* () {
               usageFact,
               createdAt: event.createdAt,
             });
-          yield* providerTerminalEventRepository.markApplied(event.eventId);
+          yield* acknowledgeTerminal(event);
           return;
         }
       }
@@ -4994,10 +5000,7 @@ const make = Effect.gen(function* () {
           );
         }
       }
-      if (isProviderTerminalRuntimeEvent(event)) {
-        yield* providerTerminalEventRepository.markApplied(event.eventId);
-        yield* threadBackgroundWork.terminalApplied(event.threadId);
-      }
+      if (isProviderTerminalRuntimeEvent(event)) yield* acknowledgeTerminal(event);
       if (
         (event.type === "runtime.error" || event.type === "turn.completed") &&
         event.payload?.usageLimit &&

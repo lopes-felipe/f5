@@ -173,6 +173,21 @@ describe("implementation and Apply Reviews completion", () => {
     );
     expect(evaluate({ ...next, root: CommandId.makeUnsafe("retry") }).kind).toBe("ready");
   });
+  it("clears an untracked wait only after verifying the late launch record", () => {
+    const pending = evaluate({ output: output({ waiting: ["render"] }) });
+    if (pending.kind !== "await-results") throw new Error("Expected untracked work");
+    const next = {
+      previous: pending.completion,
+      turn: { ...turn, turnId: consumer },
+      output: output({ resolved: ["render"] }, "verified"),
+      launches: [{ ...shell, outcome: "completed" }],
+    };
+    expect(evaluate(next).kind).toBe("recoverable-error");
+    expect(evaluate({ ...next, delivered: [shell.id] })).toMatchObject({
+      kind: "ready",
+      completion: { waiting: [], processed: [shell.id] },
+    });
+  });
   it.each(["expired", "interrupted", "unknown"])("fails closed on %s", (outcome) => {
     expect(evaluate({ launches: [{ ...shell, outcome }] }).kind).toBe("recoverable-error");
   });
