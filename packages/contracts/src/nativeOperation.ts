@@ -120,6 +120,7 @@ export const NativeFileRewindPreview = /* @__PURE__ */ Schema.Struct({
   filesChanged: /* @__PURE__ */ Schema.optional(Schema.Array(Schema.String)),
   insertions: /* @__PURE__ */ Schema.optional(NonNegativeInt),
   deletions: /* @__PURE__ */ Schema.optional(NonNegativeInt),
+  skippedForFailedBackup: /* @__PURE__ */ Schema.optional(NonNegativeInt),
   skippedLinks: /* @__PURE__ */ Schema.optional(NonNegativeInt),
 });
 export type NativeFileRewindPreview = typeof NativeFileRewindPreview.Type;

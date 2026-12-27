@@ -556,6 +556,10 @@ export type TaskProgressPayload = typeof TaskProgressPayload.Type;
 
 const TaskCompletedPayload = Schema.Struct({
   disposition: Schema.optional(Schema.Literals(["parent", "unobserved", "unknown"])),
+  durationMs: Schema.optional(NonNegativeInt),
+  taskType: Schema.optional(TrimmedNonEmptyStringSchema),
+  reason: Schema.optional(TrimmedNonEmptyStringSchema),
+  outputFile: Schema.optional(TrimmedNonEmptyStringSchema),
   runId: Schema.optional(TrimmedNonEmptyStringSchema),
   taskId: RuntimeTaskId,
   status: Schema.Literals(["completed", "failed", "stopped"]),

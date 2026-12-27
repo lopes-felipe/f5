@@ -2,13 +2,17 @@ import { Effect, Schema, SchemaTransformation } from "effect";
 import { TrimmedNonEmptyString } from "./baseSchemas";
 import { ProviderKind } from "./orchestration";
 
-export const CODEX_REASONING_EFFORT_OPTIONS = [
+export const CODEX_STATIC_REASONING_EFFORT_OPTIONS = [
   "ultra",
   "max",
   "xhigh",
   "high",
   "medium",
   "low",
+] as const;
+export const CODEX_REASONING_EFFORT_OPTIONS = [
+  "persistent",
+  ...CODEX_STATIC_REASONING_EFFORT_OPTIONS,
 ] as const;
 export type CodexReasoningEffort = (typeof CODEX_REASONING_EFFORT_OPTIONS)[number];
 export const CLAUDE_CODE_EFFORT_OPTIONS = [
@@ -235,6 +239,10 @@ export const MODEL_OPTIONS_BY_PROVIDER = {
   codex: [
     // NOTE: first codex entry must equal DEFAULT_MODEL_BY_PROVIDER.codex.
     { slug: "gpt-6.1-sol", name: "GPT-6.1 Sol" },
+    { slug: "gpt-6.3-astra", name: "GPT-6.3 Astra" },
+    { slug: "gpt-6.2-sol", name: "GPT-6.2 Sol" },
+    { slug: "gpt-6.2-astra", name: "GPT-6.2 Astra" },
+    { slug: "gpt-6.1-terra", name: "GPT-6.1 Terra" },
     { slug: "gpt-6-astra", name: "GPT-6 Astra" },
     { slug: "gpt-6-sol", name: "GPT-6 Sol" },
     { slug: "gpt-6-luna", name: "GPT-6 Luna" },
@@ -329,6 +337,14 @@ export const MODEL_SLUG_ALIASES_BY_PROVIDER = {
     "6": "gpt-6-sol",
     "gpt-6": "gpt-6-sol",
     "6-luna": "gpt-6-luna",
+    "6.3-astra": "gpt-6.3-astra",
+    "6.2-sol": "gpt-6.2-sol",
+    "6.2-astra": "gpt-6.2-astra",
+    "6.1-terra": "gpt-6.1-terra",
+    "6.3": "gpt-6.3-astra",
+    "gpt-6.3": "gpt-6.3-astra",
+    "6.2": "gpt-6.2-sol",
+    "gpt-6.2": "gpt-6.2-sol",
     "6.1": "gpt-6.1-sol",
     "gpt-6.1": "gpt-6.1-sol",
     "5.6": "gpt-5.6-sol",
@@ -420,7 +436,7 @@ export const PROVIDER_DISPLAY_NAMES = {
 } as const satisfies Record<ProviderKind, string>;
 
 export const REASONING_EFFORT_OPTIONS_BY_PROVIDER = {
-  codex: CODEX_REASONING_EFFORT_OPTIONS,
+  codex: CODEX_STATIC_REASONING_EFFORT_OPTIONS,
   claudeAgent: CLAUDE_CODE_EFFORT_OPTIONS,
   cursor: CURSOR_REASONING_OPTIONS,
   opencode: [],

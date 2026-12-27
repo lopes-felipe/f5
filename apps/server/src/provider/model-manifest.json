@@ -1,8 +1,12 @@
 {
   "version": 1,
-  "updatedAt": "2026-11-14T15:58:47Z",
+  "updatedAt": "2026-12-17T00:00:00Z",
   "currentModels": {
     "codex": [
+      "gpt-6.3-astra",
+      "gpt-6.2-sol",
+      "gpt-6.2-astra",
+      "gpt-6.1-terra",
       "gpt-6-astra",
       "gpt-6.1-sol",
       "gpt-6-luna",

@@ -10,7 +10,11 @@ import {
   parseCodexModelList,
   readCodexReportedModelCapabilities,
 } from "./codexModelCatalog.ts";
-import { normalizeCodexModelOptions, resolveCodexFastMode } from "@t3tools/shared/model";
+import {
+  normalizeCodexModelOptions,
+  resolveCodexFastMode,
+  resolveCodexEffectiveReasoningEffort,
+} from "@t3tools/shared/model";
 import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -117,6 +121,32 @@ it("bounds global config reads and keeps the catalog on missing, failed or stall
 }, 6_000);
 
 describe("parseCodexModelList", () => {
+  it.each([undefined, "0.177.4", "0.178.0"])(
+    "requires reported Persistent support on a compatible CLI (%s)",
+    (version) => {
+      const model = "gpt-6.3-astra";
+      const read = (efforts: string[]) =>
+        readCodexReportedModelCapabilities(
+          {
+            data: [
+              {
+                model,
+                supportedReasoningEfforts: efforts.map((reasoningEffort) => ({ reasoningEffort })),
+              },
+            ],
+          },
+          version,
+        ).get(model);
+      const caps = read(["persistent", "ultra", "low"]);
+      expect(resolveCodexEffectiveReasoningEffort(model, "persistent", caps)).toBe(
+        version === "0.178.0" ? "persistent" : "ultra",
+      );
+      expect(resolveCodexEffectiveReasoningEffort(model, undefined, caps)).toBe("ultra");
+      expect(
+        resolveCodexEffectiveReasoningEffort(model, "persistent", read(["ultra", "low"])),
+      ).toBe("ultra");
+    },
+  );
   it("inherits only advertised global tiers across models and preserves explicit off", () => {
     const { models } = parseCodexModelList([
       ...MODEL_LIST.data,

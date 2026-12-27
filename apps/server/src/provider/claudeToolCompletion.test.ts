@@ -8,6 +8,7 @@ import {
   buildClaudeToolCompletion,
   claudeSubagentTaskToolOutput,
   isClaudeTaskToolName,
+  claudeToolResultMeta,
   readClaudeToolNonExecutionKind,
   storeClaudeToolCompletionArtifact,
 } from "./claudeToolCompletion.ts";
@@ -133,10 +134,12 @@ describe("claudeSubagentTaskToolOutput", () => {
   it("reads the non-execution kind of one result and fails Task calls that never ran", () => {
     const message = {
       tool_result_meta: [
-        { id: "other", non_execution_kind: "skipped" },
+        { id: "other", non_execution_kind: "skipped", rewritten_by_plugin: true },
         { id: "toolu_1", non_execution_kind: "cancelled" },
       ],
     };
+    expect(claudeToolResultMeta(message, "other")?.rewritten_by_plugin).toBe(true);
+    expect(claudeToolResultMeta(message, "toolu_1")?.rewritten_by_plugin).toBeUndefined();
     expect(readClaudeToolNonExecutionKind(message, "toolu_1")).toBe("cancelled");
     expect(readClaudeToolNonExecutionKind(message, "missing")).toBeUndefined();
     expect(readClaudeToolNonExecutionKind({}, "toolu_1")).toBeUndefined();

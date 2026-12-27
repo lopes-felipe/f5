@@ -1,0 +1,1 @@
+- Keep interrupted Claude replies visible while reporting the actual outcome after a retry or an API failure.

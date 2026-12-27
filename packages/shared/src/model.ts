@@ -1,6 +1,7 @@
 import {
   CLAUDE_CODE_EFFORT_OPTIONS,
   CODEX_REASONING_EFFORT_OPTIONS,
+  CODEX_STATIC_REASONING_EFFORT_OPTIONS,
   DEFAULT_MODEL_BY_PROVIDER,
   DEFAULT_REASONING_EFFORT_BY_PROVIDER,
   MODEL_OPTIONS_BY_PROVIDER,
@@ -158,6 +159,26 @@ const CODEX_MODEL_METADATA: Record<string, CodexModelMetadata> = {
   "gpt-6-luna": {
     contextWindowTokens: 1_050_000,
     effortOptions: ["max", "xhigh", "high", "medium", "low"],
+  },
+  "gpt-6.3-astra": {
+    contextWindowTokens: 272000,
+    effortOptions: CODEX_STATIC_REASONING_EFFORT_OPTIONS,
+    defaultEffort: "low",
+  },
+  "gpt-6.2-sol": {
+    contextWindowTokens: 500000,
+    effortOptions: CODEX_STATIC_REASONING_EFFORT_OPTIONS,
+    defaultEffort: "low",
+  },
+  "gpt-6.2-astra": {
+    contextWindowTokens: 272000,
+    effortOptions: CODEX_STATIC_REASONING_EFFORT_OPTIONS,
+    defaultEffort: "low",
+  },
+  "gpt-6.1-terra": {
+    contextWindowTokens: 500000,
+    effortOptions: CODEX_STATIC_REASONING_EFFORT_OPTIONS,
+    defaultEffort: "low",
   },
   "gpt-6.1-sol": { contextWindowTokens: 1_050_000 },
   "gpt-6-astra": {
@@ -839,7 +860,10 @@ export function resolveReasoningEffortForProvider(
     return null;
   }
 
-  const options = REASONING_EFFORT_OPTIONS_BY_PROVIDER[provider] as ReadonlyArray<string>;
+  const options: ReadonlyArray<string> =
+    provider === "codex"
+      ? CODEX_REASONING_EFFORT_OPTIONS
+      : REASONING_EFFORT_OPTIONS_BY_PROVIDER[provider];
   return options.includes(trimmed) ? (trimmed as ProviderReasoningEffort) : null;
 }
 
@@ -1108,11 +1132,13 @@ export function resolveModelCapabilities(
     const reportedDefault = effortDescriptor ? descriptorDefault(effortDescriptor) : undefined;
     const builtInDefault = getDefaultReasoningEffort("codex", slug);
     const defaultEffort =
-      reportedDefault && effortOptions.includes(reportedDefault as CodexReasoningEffort)
+      reportedDefault &&
+      reportedDefault !== "persistent" &&
+      effortOptions.includes(reportedDefault as CodexReasoningEffort)
         ? (reportedDefault as CodexReasoningEffort)
         : effortOptions.includes(builtInDefault)
           ? builtInDefault
-          : effortOptions[0];
+          : effortOptions.find((effort) => effort !== "persistent");
     // `undefined` when the model has no effort at all.
     return {
       ...base,
@@ -1339,6 +1365,7 @@ export interface ReportedCodexModelInfo {
 }
 
 const CODEX_EFFORT_LABELS: Record<CodexReasoningEffort, string> = {
+  persistent: "Persistent",
   ultra: "Ultra",
   max: "Max",
   xhigh: "Extra High",
@@ -1369,9 +1396,11 @@ export function createReportedCodexModelCapabilities(
   );
   const reportedDefault = nonEmptyString(info.defaultReasoningEffort);
   const defaultEffort =
-    reportedDefault && efforts.includes(reportedDefault as CodexReasoningEffort)
+    reportedDefault &&
+    reportedDefault !== "persistent" &&
+    efforts.includes(reportedDefault as CodexReasoningEffort)
       ? reportedDefault
-      : efforts[0];
+      : efforts.find((effort) => effort !== "persistent");
   const serviceTiers = (info.serviceTiers ?? []).flatMap((tier): ModelServiceTier[] => {
     const id = nonEmptyString(tier?.id);
     if (!id) return [];

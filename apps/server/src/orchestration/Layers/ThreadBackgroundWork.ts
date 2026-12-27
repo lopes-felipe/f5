@@ -201,7 +201,23 @@ function taskTransition(
     turnId: event.turnId ?? null,
     status: event.payload.status,
     active: false,
-    latestOutput: event.payload.summary ?? undefined,
+    // task_notification.duration_ms is the full command runtime, including
+    // time spent in the foreground before Claude backgrounded the command.
+    latestOutput:
+      event.payload.durationMs === undefined
+        ? (event.payload.summary ?? undefined)
+        : [
+            event.payload.summary,
+            event.payload.durationMs >= 3600000
+              ? `${(event.payload.durationMs / 3600000).toFixed(1)} h`
+              : event.payload.durationMs >= 60000
+                ? `${(event.payload.durationMs / 60000).toFixed(1)} min`
+                : event.payload.durationMs < 1000
+                  ? `${event.payload.durationMs} ms`
+                  : `${(event.payload.durationMs / 1000).toFixed(1)} s`,
+          ]
+            .filter(Boolean)
+            .join(" · "),
     occurredAt: event.createdAt,
   };
 }

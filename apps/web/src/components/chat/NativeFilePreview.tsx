@@ -1,3 +1,4 @@
+import { nativeFileSummary } from "./nativeFileSummary";
 import { useState } from "react";
 import { FileDiffIcon, GitForkIcon, LoaderCircleIcon } from "lucide-react";
 import type { NativeFileRewindPreview, ThreadId } from "@t3tools/contracts";
@@ -104,7 +105,7 @@ export function NativeFilePreview(props: {
       {preview && (
         <span className="basis-full">
           {preview.canRewind
-            ? `${preview.filesChanged?.join(", ") || "No tracked changes"} · +${preview.insertions ?? 0} −${preview.deletions ?? 0}`
+            ? nativeFileSummary(preview)
             : (preview.error ?? "No native checkpoint is available.")}
         </span>
       )}

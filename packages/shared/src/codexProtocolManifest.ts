@@ -3,7 +3,7 @@
  * audited. Keep this list exhaustive: a new method or item must receive an
  * explicit disposition before it can be treated as understood.
  */
-export const CODEX_PROTOCOL_BASELINE_VERSION = "0.170.0" as const;
+export const CODEX_PROTOCOL_BASELINE_VERSION = "0.178.0" as const;
 
 /**
  * Oldest release whose full surface F5 audited before 0.170.0. Older CLIs are
@@ -33,6 +33,8 @@ export const CODEX_NOTIFICATION_METHODS = [
   "thread/deleted",
   "thread/unarchived",
   "thread/closed",
+  "thread/sample/textDelta",
+  "thread/search/partial",
   "thread/reverted",
   "skills/changed",
   "thread/name/updated",
@@ -128,6 +130,8 @@ export const CODEX_NOTIFICATION_DISPOSITIONS = {
   "thread/closed": "canonical",
   // F5 validates retained history through its own paged read-back after
   // thread/revert, so the announcement only mirrors state F5 already owns.
+  "thread/sample/textDelta": "state-only",
+  "thread/search/partial": "state-only",
   "thread/reverted": "state-only",
   "skills/changed": "state-only",
   "thread/name/updated": "state-only",
@@ -230,7 +234,6 @@ export const CODEX_SERVER_REQUEST_METHODS = [
   "item/tool/call",
   "account/chatgptAuthTokens/refresh",
   "attestation/generate",
-  "currentTime/read",
   "applyPatchApproval",
   "execCommandApproval",
 ] as const;
@@ -246,7 +249,6 @@ export const CODEX_SERVER_REQUEST_DISPOSITIONS = {
   "item/tool/call": "capability-gated",
   "account/chatgptAuthTokens/refresh": "unsupported",
   "attestation/generate": "capability-gated",
-  "currentTime/read": "canonical",
   applyPatchApproval: "canonical",
   execCommandApproval: "canonical",
 } as const satisfies Record<CodexServerRequestMethod, CodexProtocolDisposition>;
@@ -259,6 +261,7 @@ export const CODEX_SERVER_REQUEST_DISPOSITIONS = {
  */
 export const CODEX_CLIENT_REQUEST_METHODS = [
   ["modelProvider/list"],
+  ["modelProvider/default/set"],
   ["modelProvider/config/write"],
   ["account/securitySetup/read"],
   ["account/gatewayOAuth/read"],
