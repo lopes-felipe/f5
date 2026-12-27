@@ -41,6 +41,7 @@ import {
   useModelPreferencesStore,
 } from "../../modelPreferencesStore";
 import { useStore } from "../../store";
+import { useProfileState } from "../../profileState";
 import { useWorkflowCreatePreferencesStore } from "../../workflowCreatePreferencesStore";
 import { workspaceIdentityForRoot, writeFileTreeDragMention } from "../fileTreeDragMention";
 
@@ -1906,6 +1907,13 @@ describe("WorkflowCreateDialog", () => {
         result:
           "The project list is cleared during reconnect. The previous subscription can deliver a stale snapshot after the new one starts.",
       });
+      useStore.setState({
+        investigationWorkflows: [
+          {
+            id: InvestigationWorkflowId.make("investigation"),
+          } as import("../../types").InvestigationWorkflow,
+        ],
+      });
       await page.viewport(destination === "document" ? 390 : 1320, 900);
       const screen = await renderWithQueryClient(
         <WorkflowCreateDialog
@@ -1922,9 +1930,7 @@ describe("WorkflowCreateDialog", () => {
         await page.getByText("Inspect original request").click();
         await expect.element(page.getByText(continuation.originalRequest!)).toBeVisible();
         expect(nativeApiMocks.createRun).not.toHaveBeenCalled();
-        document.querySelector('[data-slot="dialog-panel"]')?.scrollTo(0, 0);
-        await new Promise((resolve) => setTimeout(resolve, 300));
-        await page.screenshot({ path: "/tmp/f5-" + destination + ".png" });
+        expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
         if (destination === "document") await page.getByText("Include original request").click();
         await page.getByRole("button", { name: /Start workflow/ }).click();
         await vi.waitFor(() => expect(nativeApiMocks.createRun).toHaveBeenCalledTimes(1));
@@ -1943,6 +1949,136 @@ describe("WorkflowCreateDialog", () => {
       }
     },
   );
+  it.each(["latest", "message"] as const)(
+    "reviews the %s response and recovers from an oversized brief",
+    async (selection) => {
+      const projectId = ProjectId.make("project-1"),
+        threadId = ThreadId.make("source");
+      const snapshot = captureContinuation({
+        kind: "conversation",
+        selection,
+        projectId,
+        threadId,
+        messageId: MessageId.make("response"),
+        turnId: TurnId.make("turn"),
+        title: "Retrying an interrupted upload",
+        profileId: null,
+        workspaceRoot: "/repo/project",
+        environmentId: "local",
+        completedAt: "2026-12-27T16:32:00Z",
+        result: "Yes, we can proceed.",
+        originalRequest: "Should we retry the upload? " + "a".repeat(24000),
+      });
+      useStore.setState({
+        threads: [
+          { id: threadId, projectId, detailsLoaded: false } as import("../../types").Thread,
+        ],
+      });
+      const close = vi.fn();
+      function Draft() {
+        const [attached, setAttached] = useState(true);
+        return (
+          <WorkflowCreateDialog
+            open
+            projectId={projectId}
+            destination="document"
+            continuation={attached ? snapshot : null}
+            onRemoveContinuation={() => setAttached(false)}
+            onOpenChange={close}
+          />
+        );
+      }
+      await page.viewport(1250, 940);
+      const screen = await renderWithQueryClient(<Draft />);
+      try {
+        const include = page.getByText("Include original request");
+        await vi.waitFor(() =>
+          expect(createWorkflowButton().disabled).toBe(selection === "latest"),
+        );
+        if (selection === "message") await include.click();
+        await expect.element(page.getByText(/characters over the input limit/)).toBeVisible();
+        expect(createWorkflowButton().disabled).toBe(true);
+        await include.click();
+        await vi.waitFor(() => expect(createWorkflowButton().disabled).toBe(false));
+        await page.getByRole("button", { name: "Feature", exact: true }).click();
+        await typeRequirementPrompt("Focus on resumable uploads");
+        expect(document.body.textContent).toContain(snapshot.result);
+        if (selection === "message") {
+          await page.getByRole("button", { name: "Remove", exact: true }).click();
+          await expect.element(page.getByText("Investigation", { exact: true })).toBeVisible();
+          expect(document.body.textContent).not.toContain(snapshot.result);
+          await page.getByRole("button", { name: /Start workflow/ }).click();
+          await vi.waitFor(() =>
+            expect(nativeApiMocks.createWorkflow).toHaveBeenCalledWith(
+              expect.objectContaining({ requirementPrompt: "Focus on resumable uploads" }),
+            ),
+          );
+        } else {
+          await page.getByText("Close and choose another response").click();
+          expect(close).toHaveBeenCalledWith(false);
+          expect(navigateMock).toHaveBeenCalledWith(
+            expect.objectContaining({
+              search: { timelineEntryId: snapshot.messageId, timelineEntryKind: "message" },
+            }),
+          );
+          expect(nativeApiMocks.createRun).not.toHaveBeenCalled();
+        }
+      } finally {
+        await screen.unmount();
+        await page.viewport(1280, 900);
+      }
+    },
+  );
+  it("blocks a stale backend, retains context on rejection and closes on profile mismatch", async () => {
+    const projectId = ProjectId.make("project-1");
+    const continuation = captureContinuation({
+      kind: "conversation",
+      selection: "latest",
+      projectId,
+      threadId: ThreadId.make("source"),
+      messageId: MessageId.make("response"),
+      turnId: TurnId.make("turn"),
+      title: "Upload",
+      profileId: null,
+      workspaceRoot: "/repo/project",
+      environmentId: "local",
+      completedAt: "2026-12-27T16:32:00Z",
+      result: "Use retries.",
+      originalRequest: null,
+    });
+    const close = vi.fn();
+    const screen = await renderWithQueryClient(
+      <WorkflowCreateDialog
+        open
+        projectId={projectId}
+        destination="planning"
+        continuation={continuation}
+        onOpenChange={close}
+      />,
+    );
+    const previous = useStore.getState().backendGeneration;
+    try {
+      useStore.setState({ threadsHydrated: false, backendGeneration: (previous ?? 0) + 1 });
+      await vi.waitFor(() => expect(createWorkflowButton().disabled).toBe(true));
+      await vi.waitFor(() => expect(nativeApiMocks.getConfig).toHaveBeenCalled());
+      useStore.setState({ threadsHydrated: true });
+      await vi.waitFor(() => expect(createWorkflowButton().disabled).toBe(false));
+      nativeApiMocks.createWorkflow.mockRejectedValueOnce(new Error("Network disconnected"));
+      const start = createWorkflowButton();
+      start.click();
+      start.click();
+      await expect.element(page.getByText(/before retrying/)).toBeVisible();
+      expect(nativeApiMocks.createRun).toHaveBeenCalledTimes(1);
+      expect(close).not.toHaveBeenCalled();
+      expect(document.body.textContent).toContain(continuation.result);
+      useProfileState.setState({ mismatch: true });
+      await vi.waitFor(() => expect(close).toHaveBeenCalledWith(false));
+    } finally {
+      await screen.unmount();
+      useStore.setState({ backendGeneration: previous });
+      useProfileState.setState({ mismatch: false });
+    }
+  });
   it("finalizes creation once even if navigation fails", async () => {
     const close = vi.fn(),
       created = vi.fn();

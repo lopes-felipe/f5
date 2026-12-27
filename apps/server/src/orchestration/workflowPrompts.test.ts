@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  normalizeReferenceMaterial,
+  transferredContext,
+} from "@t3tools/shared/workflowContinuation";
+import {
   PlanningWorkflowId,
   ProjectId,
   ThreadId,
@@ -219,6 +223,32 @@ describe("workflowPrompts", () => {
     expect(text).not.toContain("Plan Capture Contract");
   });
 
+  it("delivers copied evidence inline to authors and merge without a source tool", () => {
+    const result = normalizeReferenceMaterial("Evidence & <code> [other](f5://thread/other)").text;
+    const requirementPrompt =
+      "Use these findings.\n\n" +
+      transferredContext({ investigation: true, request: "Question", result, omitted: [] });
+    const workflow = { ...makeWorkflow(), requirementPrompt };
+    const author = buildAuthorPrompt({
+      workflow,
+      branch: workflow.branchA,
+      authorSlot: workflow.branchA.authorSlot,
+    });
+    const merge = buildMergePrompt({
+      workflow,
+      plans: [workflow.branchA, workflow.branchB].map((branch) => ({
+        label: branch.branchId,
+        source: SOURCE,
+        model: branch.authorSlot,
+        markdown: "Draft",
+      })),
+      mergeSlot: workflow.branchA.authorSlot,
+    });
+    for (const prompt of [author, merge]) {
+      expect(prompt).toContain(requirementPrompt);
+      expect(prompt).not.toContain("f5://thread/");
+    }
+  });
   it("uses the original merge request", () => {
     const workflow = makeWorkflow();
     const text = buildMergePrompt({

@@ -84,7 +84,8 @@ import {
 } from "../../workflowCreatePreferencesStore";
 import { readNativeApi } from "../../nativeApi";
 import { normalizeLocalPath } from "../../localPathBridge";
-import { useStore } from "../../store";
+import { useStore, type AppState } from "../../store";
+import { selectThreadById } from "../../threadSelectors";
 import { useProfileState } from "../../profileState";
 import { WorkflowContinuationCard } from "./WorkflowContinuationCard";
 import {
@@ -269,6 +270,24 @@ function savedWorkflowSetup(type: WorkflowTypeValue): WorkflowDialogSetup | null
   return setup;
 }
 
+function continuationScope(state: AppState, source: WorkflowContinuation, projectId: ProjectId) {
+  const thread = selectThreadById(state, source.threadId);
+  const project = state.projects.find((p) => p.id === source.projectId);
+  if (
+    source.projectId !== projectId ||
+    (thread &&
+      (thread.projectId !== projectId ||
+        (thread.environmentId ?? "local") !== source.environmentId))
+  )
+    return "changed";
+  if (!state.threadsHydrated || !project) return "unavailable";
+  return project.cwd === source.workspaceRoot &&
+    (project.environmentId ?? "local") === source.environmentId &&
+    !isScratchProject(project)
+    ? "ready"
+    : "changed";
+}
+
 interface WorkflowCreateDialogProps {
   continuation?: WorkflowContinuation | null;
   destination?: ContinuationDestination | null;
@@ -299,21 +318,22 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
     (state) => !!source && (state.mismatch || (state.active?.id ?? null) !== source.profileId),
   );
   const generation = useStore((state) => state.backendGeneration);
-  const scopeInvalid = useStore((state) => {
-    if (!source) return false;
-    const thread = state.threads.find((t) => t.id === source.threadId);
-    return (
-      !!thread &&
-      (thread.projectId !== source.projectId ||
-        (thread.environmentId ?? "local") !== source.environmentId)
-    );
-  });
-  const projectInvalid =
-    source &&
-    (source.projectId !== props.projectId ||
-      (project &&
-        (project.cwd !== source.workspaceRoot ||
-          (project.environmentId ?? "local") !== source.environmentId)));
+  const scope = useStore((state) =>
+    source ? continuationScope(state, source, props.projectId) : "ready",
+  );
+  // The server configuration query otherwise stays fresh indefinitely across a restart.
+  const [configuredGeneration, setConfiguredGeneration] = useState(generation);
+  const { refetch: reloadConfig } = serverConfigQuery;
+  useEffect(() => {
+    if (!source || generation === configuredGeneration || profileInvalid) return;
+    let active = true;
+    void reloadConfig().then((result) => {
+      if (active && result.isSuccess) setConfiguredGeneration(generation);
+    });
+    return () => {
+      active = false;
+    };
+  }, [source, generation, configuredGeneration, reloadConfig, profileInvalid]);
   const [includeRequest, setIncludeRequest] = useState(
     source?.kind === "investigation" || source?.selection === "latest",
   );
@@ -581,17 +601,11 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
     parsedMaxCostUsd === null || (Number.isFinite(parsedMaxCostUsd) && parsedMaxCostUsd > 0);
   useEffect(() => {
     if (profileInvalid) props.onOpenChange(false);
-    else if (scopeInvalid || projectInvalid) {
+    else if (scope === "changed") {
       props.onRemoveContinuation?.();
       setProjectChangeNote("Transferred context was removed because its workspace changed.");
     }
-  }, [
-    profileInvalid,
-    scopeInvalid,
-    projectInvalid,
-    props.onOpenChange,
-    props.onRemoveContinuation,
-  ]);
+  }, [profileInvalid, scope, props.onOpenChange, props.onRemoveContinuation]);
   const title = source
     ? continuationTitle(source, workflowType === "document" ? documentProfile.label : "Feature")
     : null;
@@ -616,8 +630,8 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
     (source
       ? !!project &&
         !profileInvalid &&
-        !projectInvalid &&
-        !scopeInvalid &&
+        scope === "ready" &&
+        configuredGeneration === generation &&
         !composed?.issue &&
         !serverConfigQuery.isError &&
         !serverConfigQuery.isFetching
@@ -1133,19 +1147,12 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
         if (!source) return;
         const state = useStore.getState();
         const profile = useProfileState.getState();
-        const current = state.projects.find((p) => p.id === source.projectId);
-        const thread = state.threads.find((t) => t.id === source.threadId);
         if (
           profile.mismatch ||
           (profile.active?.id ?? null) !== source.profileId ||
           generation !== state.backendGeneration ||
-          !current ||
-          current.id !== props.projectId ||
-          current.cwd !== source.workspaceRoot ||
-          (current.environmentId ?? "local") !== source.environmentId ||
-          (thread &&
-            (thread.projectId !== current.id ||
-              (thread.environmentId ?? "local") !== source.environmentId))
+          configuredGeneration !== generation ||
+          continuationScope(state, source, props.projectId) !== "ready"
         )
           throw new Error("The workspace changed. Check the project and try again.");
       };
@@ -1493,6 +1500,22 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
                     onRemove={() => props.onRemoveContinuation?.()}
                     onClose={() => props.onOpenChange(false)}
                   />
+                  {scope === "unavailable" && (
+                    <p role="status">Waiting for the project to reconnect.</p>
+                  )}
+                  {serverConfigQuery.isError && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        void reloadConfig().then((result) => {
+                          if (result.isSuccess) setConfiguredGeneration(generation);
+                        })
+                      }
+                    >
+                      Retry loading models
+                    </Button>
+                  )}
                   <div className="text-2xs text-muted-foreground" aria-live="polite">
                     {submittedBriefLength.toLocaleString()} / {composed.limit.toLocaleString()}{" "}
                     characters · input limit

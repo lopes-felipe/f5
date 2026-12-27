@@ -11,15 +11,17 @@ function Inspector({
   text,
   label,
   expanded = false,
+  preview = false,
 }: {
   text: string;
   label: string;
   expanded?: boolean;
+  preview?: boolean;
 }) {
   const [open, setOpen] = useState(expanded);
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
-      {!open && label === "Inspect full response" && (
+      {!open && preview && (
         <p className="mb-2 line-clamp-2 [overflow-wrap:anywhere]">{text.slice(0, 240)}</p>
       )}
       <CollapsibleTrigger className="group flex w-full items-center gap-1 text-start font-medium">
@@ -116,7 +118,7 @@ export function WorkflowContinuationCard({
         · {new Date(source.completedAt).toLocaleString()}
       </p>
 
-      <Inspector text={source.result} expanded={latest} label="Inspect full response" />
+      <Inspector text={source.result} preview expanded={latest} label="Inspect full response" />
       {source.originalRequest && (
         <>
           <WorkflowOptionCheckbox

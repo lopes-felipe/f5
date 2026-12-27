@@ -60,12 +60,16 @@ const WorkflowCreateDialog = lazy(() =>
 );
 
 function WorkflowCreateDialogHost() {
-  const { revision, continuation, destination, removeContinuation } =
-    useWorkflowCreateDialogStore();
-  const projectId = useWorkflowCreateDialogStore((state) => state.projectId);
-  const close = useWorkflowCreateDialogStore((state) => state.close);
-  const notifyCreated = useWorkflowCreateDialogStore((state) => state.notifyCreated);
-  const setProject = useWorkflowCreateDialogStore((state) => state.setProject);
+  const {
+    revision,
+    continuation,
+    destination,
+    removeContinuation,
+    projectId,
+    close,
+    notifyCreated,
+    setProject,
+  } = useWorkflowCreateDialogStore();
   if (!projectId) return null;
   return (
     <Suspense fallback={null}>

@@ -1,4 +1,6 @@
 import { expect, it } from "vitest";
+import { formatMcpResourceContext } from "@t3tools/shared/mcpComposer";
+import { buildTerminalContextBlock } from "./terminalContext";
 import { MessageId, ProjectId, ThreadId, TurnId } from "@t3tools/contracts";
 import { serializeAssistantResponseContext } from "@t3tools/shared/assistantResponseContext";
 import {
@@ -26,6 +28,29 @@ const source = {
   originalRequest: "question",
   result: "answer",
 } as const;
+it("removes auxiliary material from an initiating request", () => {
+  const terminal = buildTerminalContextBlock([
+    {
+      terminalLabel: "Shell",
+      terminalId: "term",
+      lineStart: 1,
+      lineEnd: 1,
+      text: "private terminal",
+    },
+  ]);
+  const resources = formatMcpResourceContext([
+    { serverName: "server", uri: "file:///a", text: "private resource", truncated: false },
+  ]);
+  const copy = captureContinuation({
+    ...source,
+    originalRequest: appendAttachedFilesToPrompt(
+      ["Explain @shell:1", resources, terminal].join("\n\n"),
+      ["/private"],
+    ),
+  });
+  expect(copy.originalRequest?.trim()).toBe("Explain");
+  expect(copy.omitted).toEqual(["attachments", "terminal captures", "resources"]);
+});
 it("only includes requested material, preserving destination attachments", () => {
   const quote = serializeAssistantResponseContext({
     version: 1,
@@ -64,6 +89,6 @@ it.each([true, false])(
     const { prompt, limit } = compose(1);
     const available = limit - prompt.length + 1;
     expect(compose(available).issue).toBeNull();
-    expect(compose(available + 1).issue).toContain("1 characters over");
+    expect(compose(available + 1).issue).toContain("1 character over");
   },
 );

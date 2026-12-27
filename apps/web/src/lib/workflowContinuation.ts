@@ -119,7 +119,7 @@ export function composeContinuation(
   const issue =
     excess > 0
       ? [
-          excess + " characters over the input limit.",
+          excess + (excess === 1 ? " character" : " characters") + " over the input limit.",
           saving ? "Excluding the original request saves " + saving + " characters." : "",
           sections.resultOnly.length + 3 > limit
             ? "The complete result cannot fit this workflow. Change type or remove context."

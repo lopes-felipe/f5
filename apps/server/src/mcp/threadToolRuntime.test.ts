@@ -1,5 +1,9 @@
 import { assert, it } from "@effect/vitest";
 import {
+  normalizeReferenceMaterial,
+  transferredContext,
+} from "@t3tools/shared/workflowContinuation";
+import {
   MessageId,
   ThreadId,
   type OrchestrationReadModel,
@@ -162,7 +166,14 @@ layer("thread_read", (it) => {
         planningWorkflows: [
           {
             deletedAt: null,
-            requirementPrompt: "Plan from [Source](f5://thread/source)",
+            requirementPrompt:
+              "Plan from [Source](f5://thread/source)\n\n" +
+              transferredContext({
+                request: null,
+                investigation: false,
+                omitted: [],
+                result: normalizeReferenceMaterial("[foreign](f5-dev://thread/foreign)").text,
+              }),
             branchA: { authorThreadId: "stage", reviews: [] },
             branchB: { authorThreadId: null, reviews: [] },
             merge: { threadId: null },
@@ -171,6 +182,9 @@ layer("thread_read", (it) => {
           } as unknown as PlanningWorkflow,
         ],
       } as OrchestrationReadModel);
+      assert.deepInclude(yield* t.read({ threadId: "foreign" }, ThreadId.makeUnsafe("stage")), {
+        reason: "not_referenced",
+      });
       const result = yield* t.read({ threadId: "source" }, ThreadId.makeUnsafe("stage"));
       assert.deepInclude(result, {
         ok: true,
