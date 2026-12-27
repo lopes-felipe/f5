@@ -83,7 +83,11 @@ describe("Phone access", () => {
     largeTranscript = false,
     providerLayer?: Layer.Layer<ProviderService, never>,
   ) {
-    let engine: OrchestrationEngineShape | undefined;
+    const ready = Promise.withResolvers<OrchestrationEngineShape>();
+    const progress = (stage: string) => {
+      if (identityFile) console.info("[phone fixture]", stage);
+    };
+    progress("Starting server");
     const cwd = h.makeTempDir("f5-phone-project-");
     h.server = await h.createTestServer({
       cwd,
@@ -92,14 +96,15 @@ describe("Phone access", () => {
       createServerFactory: () =>
         createServer({
           detectMobileInterface: async () => ({ address, detection: "cli" }),
-          onOrchestrationReady: (value) => {
-            engine = value;
-          },
+          onOrchestrationReady: ready.resolve,
         }),
     });
     const mainPort = port(h.server);
-    const [desktop] = await connectAndAwaitWelcome(mainPort, mainToken);
-    h.connections.push(desktop);
+    // The server starts listening before the runtime is ready. Keep cold startup
+    // and fixture creation outside the desktop socket's welcome deadline.
+    progress("Listening, waiting for orchestration");
+    const engine = await ready.promise;
+    progress("Seeding conversation");
     const createdAt = new Date().toISOString();
     const projectId = "mobile-fixture-project";
     for (const command of [
@@ -181,18 +186,17 @@ describe("Phone access", () => {
         },
       })),
     ]) {
-      await expect.poll(() => !!engine).toBe(true);
       const parsed = Schema.decodeUnknownSync(OrchestrationCommand)({
         ...command,
         commandId: "mobile-command-" + (command.activity?.id ?? command.type),
         createdAt,
       });
-      await Effect.runPromise(engine!.dispatch(parsed));
+      await Effect.runPromise(engine.dispatch(parsed));
     }
     if (largeTranscript) {
       for (let index = 0; index < 20; index++) {
         await Effect.runPromise(
-          engine!.dispatch(
+          engine.dispatch(
             Schema.decodeUnknownSync(OrchestrationCommand)({
               type: "thread.message.assistant.delta",
               commandId: "large-mobile-delta-" + index,
@@ -205,6 +209,10 @@ describe("Phone access", () => {
         );
       }
     }
+    progress("Connecting desktop");
+    const [desktop] = await connectAndAwaitWelcome(mainPort, mainToken);
+    h.connections.push(desktop);
+    progress("Enabling phone access");
     const enabled = await sendRequest(desktop, WS_METHODS.mobileAccessSetEnabled, {
       enabled: true,
     });
@@ -213,7 +221,7 @@ describe("Phone access", () => {
     expect(code.error).toBeUndefined();
     const pairing = code.result as MobilePairingCode;
     const origin = new URL(pairing.url).searchParams.get("o")!;
-    return { desktop, mainPort, pairing, origin, engine: engine! };
+    return { desktop, mainPort, pairing, origin, engine };
   }
 
   it("pairs and resolves a pre-existing decision over the isolated mobile listener", async () => {
