@@ -171,12 +171,17 @@ function ConnectedPanel({
         {label}
       </Button>
     );
+  const remaining =
+    r?.tasks.filter(
+      (t) =>
+        t.generation === r.generation && !["failed", "cancelled", "succeeded"].includes(t.status),
+    ) ?? [];
   const status =
     r?.status === "awaiting_user" ||
-    r?.tasks.some((t) => t.generation === r.generation && t.status === "blocked")
+    (r?.status === "waiting" && remaining.some((t) => t.status === "blocked"))
       ? "Needs you"
       : r?.status === "waiting"
-        ? `Waiting for ${r.tasks.filter((t) => t.generation === r.generation && !["failed", "cancelled", "succeeded"].includes(t.status)).length} active`
+        ? `Waiting for ${remaining.length} ${remaining.length === 1 ? "task" : "tasks"}`
         : r?.status;
   return (
     <>

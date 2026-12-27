@@ -74,6 +74,9 @@ test_root=$(mktemp -d)
 HOME="$test_root" F5_STATE_DIR="$test_root/state" CODEX_HOME="$test_root/codex" CLAUDE_CONFIG_DIR="$test_root/claude" F5_DEV_INSTANCE=coordinator bun run dev
 ```
 
+If your Bun runtime fails during WebSocket negotiation, use the Node server build. Run
+`bun run --cwd apps/web build` and `bun run --cwd apps/server build`, then run
+`node apps/server/dist/index.mjs` with the same isolated environment variables.
 Use `bun run dev:desktop` with the same isolation for the Chrome exercise. Add a separate
 disposable Git repository with a named branch, a committed frontend roadmap, sample data
 and a known navigation defect. Repeat the research objective above and this Review Merge

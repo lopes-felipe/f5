@@ -11,7 +11,10 @@ import {
   isControlEvent,
 } from "../commandAdmission.ts";
 import { readPersistedSessionGeneration } from "../../provider/sessionCapabilities.ts";
-import { readSubmissionSource } from "../../provider/submissionProvenance.ts";
+import {
+  readSubmissionSource,
+  stampSubmissionSource,
+} from "../../provider/submissionProvenance.ts";
 import { registerShutdown, AcceptedShutdownWork } from "../../shutdown.ts";
 import {
   WorkspaceWriteContext,
@@ -49,7 +52,7 @@ import {
   ServiceMap,
   Stream,
 } from "effect";
-import { managedThread } from "../../threadOrchestrator/gate.ts";
+import { coordinatedWorkflow, managedThread } from "../../threadOrchestrator/gate.ts";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as NodeFS from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -905,6 +908,21 @@ const makeOrchestrationEngine = Effect.gen(function* () {
               let nextReadModel = commandReadModel;
 
               for (const nextEvent of eventBases) {
+                // Workflow stages bypass the ordinary submission queue. Keep an existing
+                // human receipt, and identify generated prompts before projecting them.
+                if (
+                  nextEvent.type === "thread.message-sent" &&
+                  nextEvent.payload.role === "user" &&
+                  nextEvent.commandId &&
+                  envelope.command.type === "thread.turn.start" &&
+                  coordinatedWorkflow(nextReadModel, nextEvent.payload.threadId)
+                ) {
+                  yield* stampSubmissionSource(
+                    nextEvent.commandId,
+                    nextEvent.payload.threadId,
+                    "automation",
+                  ).pipe(Effect.provideService(SqlClient.SqlClient, sql));
+                }
                 // Stamp the durable event as well as the live push so recall behaves
                 // identically before and after reconnecting or replaying history.
                 const authorship =

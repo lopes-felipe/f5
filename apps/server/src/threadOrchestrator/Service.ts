@@ -504,7 +504,7 @@ export function makeCoordinator(deps: Options) {
         const project = m.projects.find((x) => x.id === t?.projectId && !x.deletedAt);
         if (
           !project ||
-          !t?.modelSelection ||
+          !t ||
           t.worktreePath ||
           t.archivedAt ||
           t.deletedAt ||
@@ -513,6 +513,13 @@ export function makeCoordinator(deps: Options) {
           ownedStages(m).includes(t.id)
         )
           return yield* fail("Choose an existing ordinary local project thread.");
+        if (!t.modelSelection)
+          return yield* fail(
+            "Select an available Codex or Claude model in this thread before starting.",
+          );
+        const owner = yield* store.find(t.id);
+        if (owner && owner.threadId !== t.id)
+          return yield* fail("A delegated child cannot become a coordinator.");
         const providers = yield* host.listProviderInstances;
         const slot = yield* Effect.try({
           try: () => select(t.modelSelection!, providers),

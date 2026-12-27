@@ -39,7 +39,7 @@ export function makeClaudeThreadMcpServer(input: {
               (!input.coordinatorRun ||
                 input.broker.coordinatorRuns?.get(input.threadId) !== input.coordinatorRun)
                 ? "read-only"
-                : input.access;
+                : (input.access ?? "full");
             const result = await callThreadTool(
               { ...input, access, claudeSdk: true },
               definition.name,
