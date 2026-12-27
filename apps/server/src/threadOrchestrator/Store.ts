@@ -1,0 +1,141 @@
+import { Effect, Schema } from "effect";
+import type * as SqlClient from "effect/unstable/sql/SqlClient";
+import {
+  CoordinatorRun,
+  CoordinatorTask,
+  CoordinatorDecision,
+  type ThreadId,
+  type ThreadTurnStartCommand,
+} from "@t3tools/contracts";
+import { canonicalJsonHash } from "../canonicalJsonHash.ts";
+import { terminal, validate } from "./decisions.ts";
+
+const state = Schema.Struct({ version: Schema.Literal(1), run: CoordinatorRun });
+const encode = (run: CoordinatorRun) => JSON.stringify({ version: 1, run: { ...run, tasks: [] } });
+export const automationId = (r: CoordinatorRun, t?: CoordinatorTask) =>
+  `orchestrator:${r.runId}:${r.generation}:${t?.id ?? "parent"}`;
+export function makeStore(sql: SqlClient.SqlClient) {
+  const load = (id: string) =>
+    Effect.gen(function* () {
+      const row = (yield* sql<{
+        state_json: string;
+      }>`SELECT state_json FROM thread_orchestrator_runs WHERE id=${id}`)[0];
+      if (!row) return yield* Effect.fail(new Error("Unknown orchestration."));
+      const { run } = Schema.decodeUnknownSync(state)(JSON.parse(row.state_json));
+      const tasks = yield* sql<{
+        task_json: string;
+      }>`SELECT task_json FROM thread_orchestrator_tasks WHERE run_id=${id} ORDER BY rowid`;
+      return {
+        ...run,
+        tasks: tasks.map((t) => Schema.decodeUnknownSync(CoordinatorTask)(JSON.parse(t.task_json))),
+      };
+    });
+  const find = (thread: ThreadId) =>
+    Effect.gen(function* () {
+      const row = (yield* sql<{
+        id: string;
+      }>`SELECT r.id FROM thread_orchestrator_runs r WHERE r.thread_id=${thread}
+ OR EXISTS (SELECT 1 FROM thread_orchestrator_tasks t WHERE t.run_id=r.id AND t.thread_id=${thread}) ORDER BY active DESC,r.rowid DESC LIMIT 1`)[0];
+      return row ? yield* load(row.id) : null;
+    });
+  const receipt = (operation: string, hash: string) =>
+    Effect.gen(function* () {
+      const row = (yield* sql<{
+        id: string;
+        request_hash: string;
+      }>`SELECT id,request_hash FROM thread_orchestrator_runs WHERE operation_id=${operation}`)[0];
+      if (row && row.request_hash !== hash)
+        return yield* Effect.fail(new Error("Operation ID already used."));
+      return row ? yield* load(row.id) : null;
+    });
+  const create = (r: CoordinatorRun, operation: string, hash: string) =>
+    sql.withTransaction(
+      Effect.gen(function* () {
+        const existing = yield* receipt(operation, hash);
+        if (existing) return existing;
+        const current = yield* find(r.threadId);
+        if (current && !terminal(current))
+          return yield* Effect.fail(new Error("Already coordinated."));
+        const rows = yield* sql`INSERT OR IGNORE INTO thread_orchestrator_runs VALUES
+ (${r.runId},${r.threadId},${r.checkout},1,${operation},${hash},${r.revision},${r.generation},${r.status},${encode(r)}) RETURNING id`;
+        if (!rows.length)
+          return yield* Effect.fail(new Error("Another coordinator owns this checkout."));
+        return r;
+      }),
+    );
+  const save = (input: CoordinatorRun) =>
+    sql.withTransaction(
+      Effect.gen(function* () {
+        const r = { ...input, revision: input.revision + 1 };
+        const rows =
+          yield* sql`UPDATE thread_orchestrator_runs SET revision=${r.revision},generation=${r.generation},status=${r.status},active=${terminal(r) ? 0 : 1},state_json=${encode(r)}
+ WHERE id=${r.runId} AND revision=${input.revision} AND active=1 RETURNING id`;
+        if (!rows.length)
+          return yield* Effect.fail(new Error("Run changed. Refresh and try again."));
+        for (const t of r.tasks) {
+          yield* sql`INSERT INTO thread_orchestrator_tasks VALUES(${t.id},${r.runId},${t.threadId ?? null},${t.workflowId ?? null},${t.status},${canonicalJsonHash(t.request)},${JSON.stringify(t)})
+ ON CONFLICT(id) DO UPDATE SET status=excluded.status,thread_id=excluded.thread_id,task_json=excluded.task_json
+ WHERE run_id=excluded.run_id AND task_json<>excluded.task_json`;
+          if (t.status === "cancelled")
+            yield* sql`UPDATE thread_orchestrator_submissions SET fenced=1 WHERE task_id=${t.id}`;
+        }
+        if (terminal(r) || r.status === "paused")
+          yield* sql`UPDATE thread_orchestrator_submissions SET fenced=1 WHERE run_id=${r.runId} AND (task_id IS NULL OR ${terminal(r) ? 1 : 0}=1)`;
+        return r;
+      }),
+    );
+  const staged = (r: CoordinatorRun) =>
+    Effect.gen(function* () {
+      const row = (yield* sql<{
+        decision_json: string;
+      }>`SELECT decision_json FROM thread_orchestrator_decisions WHERE run_id=${r.runId} AND generation=${r.generation}`)[0];
+      return row
+        ? Schema.decodeUnknownSync(CoordinatorDecision)(JSON.parse(row.decision_json))
+        : null;
+    });
+  const stage = (r: CoordinatorRun, d: CoordinatorDecision) =>
+    sql.withTransaction(
+      Effect.gen(function* () {
+        const live = yield* load(r.runId);
+        if (live.status !== "deciding" || live.generation !== d.generation)
+          return yield* Effect.fail(new Error("Decision generation expired."));
+        const hash = canonicalJsonHash(d);
+        const prior = yield* staged(live);
+        if (prior && canonicalJsonHash(prior) !== hash)
+          return yield* Effect.fail(new Error("Conflicting decision."));
+        if (!prior) {
+          yield* Effect.try({ try: () => validate(live, d.action), catch: (e) => e as Error });
+          yield* sql`INSERT INTO thread_orchestrator_decisions VALUES(${r.runId},${d.generation},${d.requestId},${hash},${JSON.stringify(d)})`;
+        }
+        return {
+          requestId: d.requestId,
+          generation: d.generation,
+          staged: true,
+          instruction: "End this turn now. F5 dispatches after successful completion.",
+        };
+      }),
+    );
+  const record = (
+    r: CoordinatorRun,
+    c: ThreadTurnStartCommand,
+    t?: CoordinatorTask,
+    expectedWorktree?: string | null,
+  ) =>
+    Effect.gen(function* () {
+      yield* sql`INSERT INTO thread_orchestrator_submissions(command_id,run_id,generation,thread_id,task_id,message_id,command_json)
+ VALUES(${c.commandId},${r.runId},${r.generation},${c.threadId},${t?.id ?? null},${c.message.messageId},${JSON.stringify({ ...c, expectedWorktree })})`;
+      if (!t)
+        yield* sql`INSERT INTO thread_orchestrator_events(run_id,generation,wake_id) VALUES(${r.runId},${r.generation},${c.commandId})`;
+    });
+  return {
+    load,
+    find,
+    receipt,
+    create,
+    save,
+    stage,
+    staged,
+    record,
+    active: sql<{ id: string }>`SELECT id FROM thread_orchestrator_runs WHERE active=1`,
+  };
+}

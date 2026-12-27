@@ -71,6 +71,7 @@ export * from "./workflowSummary";
 export * from "./worktrees";
 
 export * from "./scheduledTasks";
+export * from "./threadOrchestrator";
 export * from "./upstreamPorts";
 
 export * from "./threadSettlement";

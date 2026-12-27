@@ -1285,6 +1285,16 @@ export function createWsNativeApi(): NativeApi {
         };
       },
     },
+    threadOrchestrator: {
+      get: requestMethod(WS_METHODS.threadOrchestratorGet),
+      start: requestMethod(WS_METHODS.threadOrchestratorStart),
+      control: requestMethod(WS_METHODS.threadOrchestratorControl),
+      respond: requestMethod(WS_METHODS.threadOrchestratorRespond),
+      onChanged: (callback) =>
+        transport.subscribe(WS_CHANNELS.threadOrchestratorChanged, (message) =>
+          callback(message.data),
+        ),
+    },
     scheduledTasks: {
       list: requestMethod(WS_METHODS.scheduledTasksList),
       get: requestMethod(WS_METHODS.scheduledTasksGet),

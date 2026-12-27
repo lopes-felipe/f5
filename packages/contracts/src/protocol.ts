@@ -2,7 +2,7 @@ import { Schema } from "effect";
 import { NonNegativeInt } from "./baseSchemas";
 
 /** Bump when a client must decode a new union variant or persisted state shape. */
-export const F5_PROTOCOL_VERSION = 60;
+export const F5_PROTOCOL_VERSION = 61;
 /**
  * Oldest client protocol this server still accepts. Raise it when a server change stops older
  * clients from decoding pushes or responses, or removes or tightens a request they send.
@@ -30,6 +30,10 @@ export const F5_PROTOCOL_REQUEST_HEADERS: Readonly<Record<string, string>> = {
  * inside the window. Clients refuse to send a listed method to an older remote server.
  */
 export const WS_METHOD_SINCE_PROTOCOL: Readonly<Record<string, number>> = {
+  "threadOrchestrator.get": 61,
+  "threadOrchestrator.start": 61,
+  "threadOrchestrator.control": 61,
+  "threadOrchestrator.respond": 61,
   // Copy settings from another profile (Settings > Data & backup).
   "profiles.readSettingsTransfer": 56,
   "environments.test": 57,

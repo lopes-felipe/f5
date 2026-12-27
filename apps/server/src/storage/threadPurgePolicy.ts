@@ -7,6 +7,14 @@ export class ScheduledThreadPurgeBlocked extends Data.TaggedError("ScheduledThre
 }> {}
 export const assertScheduledThreadPurgeable = (sql: SqlClient.SqlClient, threadId: ThreadId) =>
   Effect.gen(function* () {
+    const coordinated = yield* sql`SELECT 1 FROM thread_orchestrator_runs r WHERE active=1 AND
+      (thread_id=${threadId} OR EXISTS(SELECT 1 FROM thread_orchestrator_tasks t
+      WHERE t.run_id=r.id AND t.thread_id=${threadId})) LIMIT 1`;
+    if (coordinated.length)
+      return yield* new ScheduledThreadPurgeBlocked({
+        threadId,
+        message: "Stop orchestration before purging this thread.",
+      });
     const owners =
       yield* sql`SELECT id FROM scheduled_task_runs WHERE thread_id=${threadId} AND owns_execution=1 LIMIT 1`;
     if (owners.length)
@@ -23,6 +31,18 @@ export const threadPurgePolicy: Readonly<
     { readonly kind: "root" | "cascade" | "explicit" | "retain"; readonly reason?: string }
   >
 > = {
+  thread_orchestrator_runs: {
+    kind: "retain",
+    reason: "The coordinator purge trigger removes terminal runs with their parent.",
+  },
+  thread_orchestrator_tasks: {
+    kind: "retain",
+    reason: "Keep the bounded outcome and mark purged evidence unavailable.",
+  },
+  thread_orchestrator_submissions: {
+    kind: "retain",
+    reason: "Preserve delivery fences until the parent is purged.",
+  },
   scheduled_task_quarantine: {
     kind: "retain",
     reason: "Malformed scheduled execution evidence requires explicit recovery.",

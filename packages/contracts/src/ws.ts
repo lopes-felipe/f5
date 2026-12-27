@@ -40,6 +40,7 @@ import {
   GitStatusProgressPayload,
 } from "./git";
 import { McpStatusUpdatedPayload } from "./mcp";
+import { CoordinatorChanged } from "./threadOrchestrator";
 import { ScheduledTasksChanged } from "./scheduledTasks";
 import {
   NextTurnQueueHoldPlacement,
@@ -69,6 +70,7 @@ export { WebSocketRequest } from "./wsRequests";
 
 export const WS_CHANNELS = {
   environmentsUpdated: "environments.updated",
+  threadOrchestratorChanged: "threadOrchestrator.changed",
   scheduledTasksChanged: "scheduledTasks.changed",
   profilesUpdated: "profiles.updated",
   providerAccountEvent: "providerAccount.event",
@@ -221,6 +223,7 @@ export interface WsPushPayloadByChannel {
   readonly [WS_CHANNELS.storageInvalidated]: StorageInvalidatedPayload;
   readonly [WS_CHANNELS.storageStatusUpdated]: StorageStatus;
   readonly [WS_CHANNELS.storageDiskSpaceUpdated]: typeof DiskSpaceStatus.Type;
+  readonly [WS_CHANNELS.threadOrchestratorChanged]: typeof CoordinatorChanged.Type;
   readonly [WS_CHANNELS.scheduledTasksChanged]: typeof ScheduledTasksChanged.Type;
   readonly [WS_CHANNELS.nextTurnQueueUpdated]: typeof NextTurnQueueSnapshot.Type;
   readonly [WS_CHANNELS.nextTurnQueueSummaryUpdated]: typeof NextTurnQueueSummary.Type;
@@ -424,6 +427,10 @@ export const WsPushStorageDiskSpaceUpdated = makeWsPushSchema(
   WS_CHANNELS.storageDiskSpaceUpdated,
   DiskSpaceStatus,
 );
+export const WsPushCoordinatorChanged = makeWsPushSchema(
+  WS_CHANNELS.threadOrchestratorChanged,
+  CoordinatorChanged,
+);
 export const WsPushScheduledTasksChanged = makeWsPushSchema(
   WS_CHANNELS.scheduledTasksChanged,
   ScheduledTasksChanged,
@@ -488,6 +495,7 @@ export const WsPushChannelSchema = Schema.Literals([
   WS_CHANNELS.storageInvalidated,
   WS_CHANNELS.storageStatusUpdated,
   WS_CHANNELS.storageDiskSpaceUpdated,
+  WS_CHANNELS.threadOrchestratorChanged,
   WS_CHANNELS.scheduledTasksChanged,
   WS_CHANNELS.nextTurnQueueUpdated,
   WS_CHANNELS.nextTurnQueueSummaryUpdated,
@@ -536,6 +544,7 @@ export const WsPush = Schema.Union([
   WsPushStorageInvalidated,
   WsPushStorageStatusUpdated,
   WsPushStorageDiskSpaceUpdated,
+  WsPushCoordinatorChanged,
   WsPushScheduledTasksChanged,
   WsPushNextTurnQueueUpdated,
   WsPushNextTurnQueueSummaryUpdated,

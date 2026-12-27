@@ -1,3 +1,4 @@
+import * as Coordinator from "./threadOrchestrator";
 import * as Scheduled from "./scheduledTasks";
 import {
   RemoteEnvironmentSettings,
@@ -749,6 +750,10 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.storageAutomationDryRun, StorageAutomationDryRunInput),
   tagRequestBody(WS_METHODS.storageAutomationAudit, StorageAutomationAuditInput),
   tagRequestBody(WS_METHODS.storageGetDiskSpace, StorageGetDiskSpaceRequest),
+  tagRequestBody(WS_METHODS.threadOrchestratorGet, Coordinator.CoordinatorGet),
+  tagRequestBody(WS_METHODS.threadOrchestratorStart, Coordinator.CoordinatorStart),
+  tagRequestBody(WS_METHODS.threadOrchestratorControl, Coordinator.CoordinatorControl),
+  tagRequestBody(WS_METHODS.threadOrchestratorRespond, Coordinator.CoordinatorRespond),
   tagRequestBody(Scheduled.SCHEDULED_TASK_WS_METHODS.list, Scheduled.ScheduledTaskListInput),
   tagRequestBody(Scheduled.SCHEDULED_TASK_WS_METHODS.get, Scheduled.ScheduledTaskGetInput),
   tagRequestBody(Scheduled.SCHEDULED_TASK_WS_METHODS.create, Scheduled.ScheduledTaskCreateInput),

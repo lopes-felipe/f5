@@ -223,6 +223,7 @@ import Migration0187 from "./Migrations/187_CheckpointCaptureAttempts.ts";
 import Migration0188 from "./Migrations/188_QueueSendConditions.ts";
 import Migration0189 from "./Migrations/189_QueueSessionFailureAcknowledgement.ts";
 import Migration0190 from "./Migrations/190_WorkflowBackgroundWork.ts";
+import Migration0191 from "./Migrations/191_ThreadOrchestrator.ts";
 
 import Migration0100 from "./Migrations/100_ProjectionThreadTitleState.ts";
 
@@ -253,6 +254,7 @@ export const MIGRATIONS = {
   "188_QueueSendConditions": Migration0188,
   "189_QueueSessionFailureAcknowledgement": Migration0189,
   "190_WorkflowBackgroundWork": Migration0190,
+  "191_ThreadOrchestrator": Migration0191,
   "168_ProviderExtensionStatuses": Migration0168,
   "161_UsageNativeIdentity": Migration0161,
   "154_DesktopActivityPendingIndex": Migration0154,

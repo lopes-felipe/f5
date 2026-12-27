@@ -718,6 +718,7 @@ export const ServerSettings = Schema.Struct({
    * before it runs, or before it answers the agent's permission request for it. Not a sandbox.
    */
   endpointSafeCommands: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+  experimentalThreadOrchestrator: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   autoResumeUsageLimitedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   resumeActiveTurnsAfterRestart: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   defaultRuntimeMode: RuntimeMode.pipe(Schema.withDecodingDefault(() => "full-access" as const)),
@@ -987,6 +988,7 @@ export const ServerSettingsPatch = Schema.Struct({
   usageMonthlyBudget: Schema.optionalKey(Schema.NullOr(UsageMonthlyBudget)),
   usageBackgroundSampling: Schema.optionalKey(Schema.Boolean),
   endpointSafeCommands: Schema.optionalKey(Schema.Boolean),
+  experimentalThreadOrchestrator: Schema.optionalKey(Schema.Boolean),
   autoResumeUsageLimitedThreads: Schema.optionalKey(Schema.Boolean),
   resumeActiveTurnsAfterRestart: Schema.optionalKey(Schema.Boolean),
   defaultRuntimeMode: Schema.optionalKey(RuntimeMode),

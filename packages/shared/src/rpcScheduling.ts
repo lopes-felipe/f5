@@ -399,6 +399,10 @@ export const RPC_METHOD_POLICY = {
   "scheduledTasks.runNow": MUTATION,
   "scheduledTasks.setEnabled": MUTATION,
   "scheduledTasks.update": MUTATION_RT,
+  "threadOrchestrator.get": MUTATION,
+  "threadOrchestrator.start": MUTATION_RT,
+  "threadOrchestrator.control": MUTATION_RT,
+  "threadOrchestrator.respond": MUTATION_RT,
 
   "server.addKeybinding": MUTATION,
   "server.checkProviderUpdates": MUTATION,

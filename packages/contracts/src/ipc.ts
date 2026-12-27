@@ -1050,11 +1050,27 @@ export interface DesktopPreviewBridge {
   onStateChange: (listener: (tabId: string, state: DesktopPreviewTabState) => void) => () => void;
 }
 
+import type * as Coordinator from "./threadOrchestrator";
 import type * as Scheduled from "./scheduledTasks";
 
 type EnvironmentPathInput<Input> = Input & { readonly environmentId: string };
 
 export interface NativeApi {
+  threadOrchestrator: {
+    get: (
+      input: typeof Coordinator.CoordinatorGet.Type,
+    ) => Promise<Coordinator.CoordinatorRun | null>;
+    start: (input: typeof Coordinator.CoordinatorStart.Type) => Promise<Coordinator.CoordinatorRun>;
+    respond: (
+      input: typeof Coordinator.CoordinatorRespond.Type,
+    ) => Promise<Coordinator.CoordinatorRun>;
+    control: (
+      input: typeof Coordinator.CoordinatorControl.Type,
+    ) => Promise<Coordinator.CoordinatorRun>;
+    onChanged: (
+      callback: (payload: typeof Coordinator.CoordinatorChanged.Type) => void,
+    ) => () => void;
+  };
   scheduledTasks: {
     list: (
       input: (typeof Scheduled.ScheduledTaskListInput)["Type"],
