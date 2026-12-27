@@ -1,5 +1,5 @@
 import type { CodexAccountRateLimit } from "@t3tools/contracts";
-import { asRecord, asNonNegativeInteger } from "./accountUsageJson.ts";
+import { asRecord, asNonNegativeInteger, resetDate } from "./accountUsageJson.ts";
 
 const decimal = (value: unknown): value is string =>
   typeof value === "string" && /^\d+(?:\.\d+)?$/.test(value);
@@ -9,7 +9,7 @@ export function codexSpend(value: unknown, reached: unknown): CodexAccountRateLi
   const limit = asRecord(value);
   if (!limit || !decimal(limit.used) || (!decimal(limit.limit) && limit.limit !== "unlimited"))
     return undefined;
-  const unit = limit.unit === undefined ? "credit" : limit.unit;
+  const unit = limit.unit ?? "credit";
   if (unit !== "credit" && unit !== "usd") return undefined;
   const cap = limit.limit === "unlimited" ? null : limit.limit;
   return {
@@ -28,14 +28,20 @@ export function codexSpendOwners(
   const owners = new Map<string, number>();
   buckets.forEach(({ id, spend }, index) => {
     if (!spend) return;
-    const key = JSON.stringify([
-      spend.unit,
-      spend.limit,
-      spend.used,
-      spend.resetsAt,
-      spend.reached,
-    ]);
+    const key = JSON.stringify([spend.unit, spend.limit, spend.resetsAt]);
     if (!owners.has(key) || id === "codex") owners.set(key, index);
   });
   return new Set(owners.values());
+}
+
+export function codexSpendWindow({ id, spend }: CodexAccountRateLimit) {
+  if (!spend) return undefined;
+  return {
+    id: `${id}:spend`,
+    // Older stops identified the main bucket's monthly credit as a percentage.
+    legacyId: id === "codex" && spend.unit === "credit" ? "codex:individual" : undefined,
+    label: spend.unit === "credit" ? "monthly credit" : "monthly spend",
+    reached: spend.reached,
+    resetsAt: resetDate(spend.resetsAt, "s"),
+  };
 }

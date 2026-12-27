@@ -1300,7 +1300,7 @@ export function mapToRuntimeEvents(
           })
         : null;
     const errorMessage = rawErrorMessage
-      ? formatCodexUsageError(rawErrorMessage, limits, event.createdAt, errorInfo)
+      ? formatCodexUsageError(rawErrorMessage, limits, event.createdAt, errorInfo, usageLimit)
       : undefined;
     // A failure the `error` notification already reported keeps its class; only an
     // unannounced expired login needs its own typed error so the thread can offer sign-in.
@@ -2209,6 +2209,7 @@ export function mapToRuntimeEvents(
                 limits,
                 event.createdAt,
                 asObject(payload?.error)?.codexErrorInfo,
+                usageLimit,
               ),
           ...(!willRetry
             ? { class: authFailure ? ("auth_error" as const) : ("provider_error" as const) }

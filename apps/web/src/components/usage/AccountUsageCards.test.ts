@@ -36,6 +36,35 @@ const account = (
   sections: [section],
 });
 
+it("shows the amount and exhaustion in a spend-only Codex overview", () => {
+  const codex = account(
+    {
+      kind: "codex-limits",
+      outcome: "available",
+      lastAttemptAt: null,
+      errorCode: null,
+      snapshot: {
+        fetchedAt: "2026-12-01T10:00:00.000Z",
+        data: {
+          rateLimits: [
+            {
+              id: "codex",
+              name: null,
+              planType: null,
+              primary: null,
+              secondary: null,
+              credits: null,
+              spend: { unit: "usd", used: "10.00", limit: "10", resetsAt: null, reached: true },
+            },
+          ],
+        },
+      },
+    },
+    "codex",
+  );
+  expect(accountStatusText(codex)).toBe("Monthly spend (USD) · 10.00 / 10 · Limit reached");
+});
+
 describe("Antigravity limits text", () => {
   it("names the real reason instead of an unsupported CLI version", () => {
     expect(accountStatusText(account(limits({ readsDisabled: true })))).toBe(
