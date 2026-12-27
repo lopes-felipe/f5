@@ -53,8 +53,10 @@ export function extractTrailingAttachedFiles(prompt: string): {
     filePaths = [];
   }
 
+  let end = start;
+  while (end > 0 && prompt[end - 1] === "\n") end--;
   return {
-    promptText: prompt.slice(0, start).replace(/\n+$/, ""),
+    promptText: prompt.slice(0, end),
     filePaths,
   };
 }
