@@ -1,3 +1,4 @@
+import { stoppedWorkflowTurn } from "../testUtils/stoppedWorkflowTurn.ts";
 import { applyArchiveTestCommand } from "../workflowArchive.testUtils.ts";
 import {
   buildInvestigationWorkflowRecord,
@@ -648,6 +649,42 @@ async function createHarness(
 
 describe("InvestigationWorkflowService", () => {
   let harness: Awaited<ReturnType<typeof createHarness>> | null = null;
+
+  it("makes a stopped investigator retryable without consuming partial output", async () => {
+    const commandId = CommandId.makeUnsafe("investigate");
+    let accepted = TurnId.makeUnsafe("other-turn");
+    harness = await createHarness(makeReadModel({}), {
+      getDeliveryByCommandId: () =>
+        Effect.succeed({
+          state: "accepted",
+          providerTurnId: accepted,
+          commandId,
+        } as ProviderTurnDelivery),
+    });
+    await harness.start();
+    const base = makeWorkflow();
+    const workflow = makeWorkflow({
+      ...base,
+      investigatorA: {
+        ...base.investigatorA,
+        investigationStatus: "running",
+        investigationDispatchCommandId: commandId,
+      },
+    });
+    const { thread, payload } = stoppedWorkflowTurn(
+      workflow.investigatorA.investigationThreadId!,
+      NOW,
+    );
+    harness.setSnapshot(makeReadModel({ workflow, threads: [makeThread(thread)] }));
+    const current = () => harness!.getSnapshot().investigationWorkflows[0]!.investigatorA;
+    await harness.emit(makeEvent("thread.session-set", payload));
+    await harness.drain();
+    expect(current().investigationStatus).toBe("running");
+    accepted = payload.settledTurnId;
+    await harness.emit(makeEvent("thread.session-set", payload));
+    await waitFor(() => current().investigationStatus === "error");
+    expect(current().error).toContain("interrupted");
+  });
 
   afterEach(async () => {
     if (harness) {

@@ -112,6 +112,9 @@ import {
 import type { WorkflowRetryContext } from "../workflowPromptFragments.ts";
 import {
   makeWorkflowStageDispatchResolver,
+  stageDispatchAllowsTurn,
+  STAGE_INTERRUPTED,
+  isInterruptedStageSettlement,
   STARTUP_DISPATCH_RECHECK_TIMEOUT,
 } from "../workflowStageDispatch.ts";
 import {
@@ -1222,12 +1225,34 @@ export const makeCodeReviewWorkflowService = Effect.gen(function* () {
   ) =>
     Effect.gen(function* () {
       const thread = snapshot.threads.find((entry) => entry.id === threadId);
+      const reviewer = reviewerMatch(workflow, threadId);
+      if (thread?.latestTurn?.state === "interrupted") {
+        const stage = reviewer?.reviewer ?? workflow.consolidation;
+        if (
+          stage.threadId !== threadId ||
+          stage.status !== "running" ||
+          !stageDispatchAllowsTurn(
+            yield* resolveRunningStageDispatch(stage),
+            thread.latestTurn.turnId,
+          )
+        )
+          return workflow;
+        const failed = reviewer
+          ? withReviewerError({
+              workflow,
+              reviewerId: reviewer.reviewerId,
+              error: STAGE_INTERRUPTED,
+              updatedAt,
+            })
+          : withConsolidationError(workflow, STAGE_INTERRUPTED, updatedAt);
+        yield* upsertWorkflow(orchestrationEngine, failed, updatedAt);
+        return failed;
+      }
       const completedTurn = getFinishedConsumableLatestTurn(thread);
       if (!completedTurn) {
         return workflow;
       }
 
-      const reviewer = reviewerMatch(workflow, threadId);
       if (
         reviewer &&
         canConsumeCompletedStageTurn(
@@ -1615,7 +1640,8 @@ export const makeCodeReviewWorkflowService = Effect.gen(function* () {
             }
             if (
               event.payload.session.status === "ready" &&
-              isLatestTurnFinishedAndConsumable(thread)
+              (isLatestTurnFinishedAndConsumable(thread) ||
+                isInterruptedStageSettlement(event.payload, readModel))
             ) {
               const nextWorkflow = yield* maybeAdvanceWorkflowFromCompletedThread(
                 workflow,
@@ -1689,9 +1715,10 @@ export const makeCodeReviewWorkflowService = Effect.gen(function* () {
           }
           if (
             event.payload.session.status === "ready" &&
-            isLatestTurnFinishedAndConsumable(
-              readModel.threads.find((entry) => entry.id === event.payload.threadId),
-            )
+            (isInterruptedStageSettlement(event.payload, readModel) ||
+              isLatestTurnFinishedAndConsumable(
+                readModel.threads.find((entry) => entry.id === event.payload.threadId),
+              ))
           ) {
             yield* maybeAdvanceWorkflowFromCompletedThread(
               consolidationWorkflow,

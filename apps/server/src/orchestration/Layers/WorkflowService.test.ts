@@ -1,3 +1,4 @@
+import { stoppedWorkflowTurn } from "../testUtils/stoppedWorkflowTurn.ts";
 import { createHash } from "node:crypto";
 import { WorkflowCompletionRuntime } from "./WorkflowCompletionRuntime.ts";
 import { OrchestrationCommandInvariantError } from "../Errors.ts";
@@ -968,6 +969,26 @@ async function createHarness(
 
 describe("WorkflowService", () => {
   let harness: Awaited<ReturnType<typeof createHarness>> | null = null;
+
+  it.each(["Feature", "Document"])(
+    "makes a stopped %s author retryable without consuming partial output",
+    async (type) => {
+      harness = await createHarness(makeReadModel({}));
+      await harness.start();
+      const base = type === "Document" ? documentWorkflow() : makeWorkflow();
+      const workflow = makeWorkflow({
+        ...base,
+        branchA: { ...base.branchA, status: "authoring" },
+        merge: { ...base.merge, status: "not_started", threadId: null },
+      });
+      const { thread, payload } = stoppedWorkflowTurn(workflow.branchA.authorThreadId!, NOW);
+      harness.setSnapshot(makeReadModel({ workflow, threads: [makeThread(thread)] }));
+      const current = () => harness!.getSnapshot().planningWorkflows[0]!.branchA;
+      await harness.emit(makeEvent("thread.session-set", payload));
+      await waitFor(() => current().status === "error");
+      expect(current().error).toContain("interrupted");
+    },
+  );
 
   afterEach(async () => {
     vi.useRealTimers();

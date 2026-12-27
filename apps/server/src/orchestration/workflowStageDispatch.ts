@@ -1,4 +1,9 @@
-import type { CommandId, TurnId } from "@t3tools/contracts";
+import type {
+  CommandId,
+  TurnId,
+  OrchestrationEvent,
+  OrchestrationReadModel,
+} from "@t3tools/contracts";
 import { Cause, Effect } from "effect";
 
 import { ProviderTurnDeliveryRepository } from "./Services/ProviderTurnDeliveryRepository.ts";
@@ -29,6 +34,17 @@ export const STARTUP_DISPATCH_RECHECK_TIMEOUT = "5 seconds";
 
 const ANY: WorkflowStageDispatchTurn = { kind: "any" };
 const PENDING: WorkflowStageDispatchTurn = { kind: "pending" };
+
+export const STAGE_INTERRUPTED = "The workflow turn was interrupted. Retry this step to continue.";
+
+export function isInterruptedStageSettlement(
+  payload: Extract<OrchestrationEvent, { type: "thread.session-set" }>["payload"],
+  snapshot: OrchestrationReadModel,
+) {
+  if (payload.settledTurnOutcome !== "interrupted") return false;
+  const turn = snapshot.threads.find((thread) => thread.id === payload.threadId)?.latestTurn;
+  return turn?.state === "interrupted" && turn.turnId === payload.settledTurnId;
+}
 
 export function stageDispatchAllowsTurn(
   dispatch: WorkflowStageDispatchTurn,

@@ -1,1 +1,2 @@
 - Keep partial assistant output visible after Stop and mark the interrupted turn unsuccessful.
+- Show a retryable error when a workflow stage is stopped and preserve OpenCode prompt failures.

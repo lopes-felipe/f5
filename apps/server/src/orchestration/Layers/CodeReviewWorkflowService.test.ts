@@ -1,3 +1,4 @@
+import { stoppedWorkflowTurn } from "../testUtils/stoppedWorkflowTurn.ts";
 import { applyArchiveTestCommand } from "../workflowArchive.testUtils.ts";
 import {
   CheckpointRef,
@@ -611,6 +612,22 @@ async function createHarness(
 
 describe("CodeReviewWorkflowService", () => {
   let harness: Awaited<ReturnType<typeof createHarness>> | null = null;
+
+  it("makes a stopped reviewer retryable without consuming partial output", async () => {
+    harness = await createHarness(makeReadModel({}));
+    await harness.start();
+    const base = makeWorkflow();
+    const workflow = makeWorkflow({
+      ...base,
+      reviewerA: { ...base.reviewerA, status: "running" },
+    });
+    const { thread, payload } = stoppedWorkflowTurn(workflow.reviewerA.threadId!, NOW);
+    harness.setSnapshot(makeReadModel({ workflow, threads: [makeThread(thread)] }));
+    const current = () => harness!.getSnapshot().codeReviewWorkflows[0]!.reviewerA;
+    await harness.emit(makeEvent("thread.session-set", payload));
+    await waitFor(() => current().status === "error");
+    expect(current().error).toContain("interrupted");
+  });
 
   afterEach(async () => {
     if (harness) {

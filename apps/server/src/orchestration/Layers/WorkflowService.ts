@@ -163,6 +163,8 @@ import { ProjectionTurnRepository } from "../../persistence/Services/ProjectionT
 import { makeOperationGate } from "../../provider/operationGate.ts";
 import {
   makeWorkflowStageDispatchResolver,
+  isInterruptedStageSettlement,
+  STAGE_INTERRUPTED,
   STARTUP_DISPATCH_RECHECK_TIMEOUT,
 } from "../workflowStageDispatch.ts";
 import {
@@ -5882,6 +5884,7 @@ export const makeWorkflowService = Effect.gen(function* () {
         ) {
           let current = document;
           if (event.type === "thread.session-set") {
+            const interrupted = isInterruptedStageSettlement(event.payload, snapshot);
             if (
               current.merge.status === "merged" ||
               current.readerPass?.readerThreadId === threadId ||
@@ -5894,7 +5897,7 @@ export const makeWorkflowService = Effect.gen(function* () {
               );
             }
             if (
-              event.payload.session.status === "error" &&
+              (event.payload.session.status === "error" || interrupted) &&
               current.merge.status === "merged" &&
               current.readerPass
             ) {
@@ -5908,7 +5911,9 @@ export const makeWorkflowService = Effect.gen(function* () {
               const failed = markReaderPassError(
                 current,
                 stage,
-                formatSessionError(event.payload.session, `${stage} failed.`),
+                interrupted
+                  ? STAGE_INTERRUPTED
+                  : formatSessionError(event.payload.session, `${stage} failed.`),
                 event.occurredAt,
               );
               yield* upsertWorkflow(failed);
@@ -6355,7 +6360,8 @@ export const makeWorkflowService = Effect.gen(function* () {
             event.payload.threadId,
           );
 
-          if (event.payload.session.status !== "error") {
+          const interrupted = isInterruptedStageSettlement(event.payload, readModel);
+          if (!interrupted && event.payload.session.status !== "error") {
             if (
               implementationMatch?.workflow.implementation &&
               (event.payload.session.status === "ready" ||
@@ -6468,7 +6474,9 @@ export const makeWorkflowService = Effect.gen(function* () {
               baseWorkflow,
               reviewMatch.branchId,
               event.payload.threadId,
-              formatSessionError(event.payload.session, "Review failed."),
+              interrupted
+                ? STAGE_INTERRUPTED
+                : formatSessionError(event.payload.session, "Review failed."),
               event.occurredAt,
             );
             yield* upsertWorkflow(failedReviewWorkflow);
@@ -6493,6 +6501,7 @@ export const makeWorkflowService = Effect.gen(function* () {
               return;
             }
             if (
+              !interrupted &&
               branch.status === "authoring" &&
               isRetryableSessionError(event.payload.session) &&
               branch.retryCount < MAX_AUTO_RETRY_ATTEMPTS
@@ -6559,7 +6568,9 @@ export const makeWorkflowService = Effect.gen(function* () {
 
             yield* upsertWorkflow(
               markBranchError(baseWorkflow, authorMatch.branchId, {
-                error: formatSessionError(event.payload.session, "Authoring failed."),
+                error: interrupted
+                  ? STAGE_INTERRUPTED
+                  : formatSessionError(event.payload.session, "Authoring failed."),
                 stage: branch.status === "revising" ? "revision" : "authoring",
                 updatedAt: event.occurredAt,
               }),
@@ -6569,6 +6580,22 @@ export const makeWorkflowService = Effect.gen(function* () {
 
           if (implementationMatch) {
             const baseWorkflow = yield* applyTurnCost(implementationMatch.workflow);
+            if (interrupted) {
+              const implementation = baseWorkflow.implementation;
+              if (implementation?.status !== "implementing") return;
+              const dispatch = yield* resolveStageDispatch(
+                implementation.implementationDispatchCommandId,
+              );
+              if (
+                dispatch.kind === "pending" ||
+                (dispatch.kind === "turn" && dispatch.turnId !== event.payload.settledTurnId)
+              )
+                return;
+              yield* upsertWorkflow(
+                markImplementationError(baseWorkflow, STAGE_INTERRUPTED, event.occurredAt),
+              );
+              return;
+            }
             if (
               baseWorkflow.implementation &&
               baseWorkflow.implementation.status === "implementing" &&
@@ -6640,7 +6667,9 @@ export const makeWorkflowService = Effect.gen(function* () {
             const review = baseWorkflow.implementation?.codeReviews.find(
               (entry) => entry.threadId === event.payload.threadId,
             );
+            if (interrupted && review?.status !== "running") return;
             if (
+              !interrupted &&
               review?.status === "running" &&
               isRetryableSessionError(event.payload.session) &&
               review.retryCount < MAX_AUTO_RETRY_ATTEMPTS
@@ -6718,7 +6747,9 @@ export const makeWorkflowService = Effect.gen(function* () {
               markCodeReviewError(
                 baseWorkflow,
                 event.payload.threadId,
-                formatSessionError(event.payload.session, "Code review failed."),
+                interrupted
+                  ? STAGE_INTERRUPTED
+                  : formatSessionError(event.payload.session, "Code review failed."),
                 event.occurredAt,
               ),
             );
@@ -6726,10 +6757,13 @@ export const makeWorkflowService = Effect.gen(function* () {
           }
 
           if (mergeMatch) {
+            if (interrupted && mergeMatch.workflow.merge.status !== "in_progress") return;
             yield* upsertWorkflow(
               markMergeError(
                 yield* applyTurnCost(mergeMatch.workflow),
-                formatSessionError(event.payload.session, "Merge failed."),
+                interrupted
+                  ? STAGE_INTERRUPTED
+                  : formatSessionError(event.payload.session, "Merge failed."),
                 event.occurredAt,
               ),
             );
