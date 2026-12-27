@@ -424,6 +424,7 @@ function createReviewerThread(input: {
     projectId: input.workflow.projectId,
     title: input.title,
     model: input.reviewer.slot.model,
+    worktreePath: input.workflow.reviewWorktree ?? null,
     branch: input.workflow.branch,
     pullRequest: reviewedPullRequestLink(input.workflow),
     createdAt: input.createdAt,
@@ -500,6 +501,7 @@ function createConsolidationThread(input: {
     projectId: input.workflow.projectId,
     title: "Review Merge",
     model: input.workflow.consolidation.slot.model,
+    worktreePath: input.workflow.reviewWorktree ?? null,
     branch: input.workflow.branch,
     pullRequest: reviewedPullRequestLink(input.workflow),
     createdAt: input.createdAt,
@@ -1813,7 +1815,7 @@ export const makeCodeReviewWorkflowService = Effect.gen(function* () {
           return id;
         }
       }
-      return yield* createNewWorkflow(rawInput, id);
+      return yield* createNewWorkflow(rawInput, id, options?.reviewWorktree);
     });
     if (!id)
       return create.pipe(
@@ -1857,6 +1859,7 @@ export const makeCodeReviewWorkflowService = Effect.gen(function* () {
   const createNewWorkflow = (
     rawInput: Parameters<CodeReviewWorkflowServiceShape["createWorkflow"]>[0],
     id?: CodeReviewWorkflowId,
+    reviewWorktree?: string,
   ) =>
     Effect.gen(function* () {
       const providers = yield* getWorkflowProviders;
@@ -1910,11 +1913,9 @@ export const makeCodeReviewWorkflowService = Effect.gen(function* () {
         catch: (error) => error as UnsupportedWorkflowProviderError,
       });
       const snapshot = yield* orchestrationEngine.getReadModel();
-      const pullRequest = yield* resolveCodeReviewPullRequest(
-        input.reviewPrompt,
-        input.projectId,
-        snapshot,
-      );
+      const pullRequest = reviewWorktree
+        ? null
+        : yield* resolveCodeReviewPullRequest(input.reviewPrompt, input.projectId, snapshot);
       const autoPost = input.autoPost === true;
       if (autoPost && !isGitHubCodeReviewPullRequest(pullRequest)) {
         return yield* Effect.fail(
@@ -1948,6 +1949,7 @@ export const makeCodeReviewWorkflowService = Effect.gen(function* () {
         });
       const slug = nextWorkflowSlug(existingSlugs, initialTitle);
       const workflow = buildCodeReviewWorkflowRecord({
+        reviewWorktree,
         workflowId,
         projectId: input.projectId,
         title: initialTitle,
@@ -1966,6 +1968,7 @@ export const makeCodeReviewWorkflowService = Effect.gen(function* () {
 
       yield* orchestrationEngine.dispatch({
         type: "project.code-review-workflow.create",
+        ...(reviewWorktree ? { reviewWorktree } : {}),
         commandId: CommandId.makeUnsafe(timeOrderedUuid()),
         workflowId,
         projectId: input.projectId,

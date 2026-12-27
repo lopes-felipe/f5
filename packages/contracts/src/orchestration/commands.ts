@@ -207,6 +207,7 @@ export const ProjectWorkflowDeleteCommand = Schema.Struct({
 });
 
 export const ProjectCodeReviewWorkflowCreateCommand = Schema.Struct({
+  reviewWorktree: Schema.optional(Schema.String),
   type: Schema.Literal("project.code-review-workflow.create"),
   commandId: CommandId,
   workflowId: CodeReviewWorkflowId,

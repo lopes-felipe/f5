@@ -29,7 +29,10 @@ export type CreateWorkflowInput = OrchestrationCreateWorkflowInput &
 export interface WorkflowServiceShape {
   readonly start: Effect.Effect<void, never, Scope.Scope>;
   readonly drain: Effect.Effect<void, WorkerAdmissionError>;
-  readonly createWorkflow: (input: CreateWorkflowInput) => Effect.Effect<PlanningWorkflowId, Error>;
+  readonly createWorkflow: (
+    input: CreateWorkflowInput,
+    reservedId?: PlanningWorkflowId,
+  ) => Effect.Effect<PlanningWorkflowId, Error>;
   readonly archiveWorkflow: (workflowId: PlanningWorkflowId) => Effect.Effect<void, Error>;
   readonly unarchiveWorkflow: (workflowId: PlanningWorkflowId) => Effect.Effect<void, Error>;
   readonly deleteWorkflow: (
@@ -44,6 +47,16 @@ export interface WorkflowServiceShape {
     input: OrchestrationSkipDocumentReaderPassInput,
   ) => Effect.Effect<OrchestrationSkipDocumentReaderPassResult, Error>;
   readonly startImplementation: (input: {
+    approval?: {
+      threadId: ThreadId;
+      planId: string;
+      planHash: string;
+      updatedAt: string;
+      head: string;
+      branch: string;
+      destination: string;
+      setup: string | null;
+    };
     workflowId: PlanningWorkflowId;
     provider: ProviderKind;
     model: string;

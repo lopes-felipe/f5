@@ -2155,7 +2155,10 @@ export const makeInvestigationWorkflowService = Effect.gen(function* () {
     ),
   );
 
-  const createWorkflow: InvestigationWorkflowServiceShape["createWorkflow"] = (rawInput) =>
+  const createWorkflow: InvestigationWorkflowServiceShape["createWorkflow"] = (
+    rawInput,
+    reservedId,
+  ) =>
     Effect.gen(function* () {
       const providers = yield* getWorkflowProviders;
       const requestedInvestigatorSlots = investigationInputInvestigatorSlots(rawInput);
@@ -2226,7 +2229,7 @@ export const makeInvestigationWorkflowService = Effect.gen(function* () {
           .map((workflow) => workflow.slug),
       );
       const now = new Date().toISOString();
-      const workflowId = InvestigationWorkflowId.makeUnsafe(crypto.randomUUID());
+      const workflowId = reservedId ?? InvestigationWorkflowId.makeUnsafe(crypto.randomUUID());
       const investigators = investigatorSlots.map((slot) => ({
         slot,
         threadId: ThreadId.makeUnsafe(crypto.randomUUID()),

@@ -84,6 +84,7 @@ export const CodeReviewPost = Schema.Struct({
 export type CodeReviewPost = typeof CodeReviewPost.Type;
 
 export const CodeReviewWorkflow = Schema.Struct({
+  reviewWorktree: Schema.optional(Schema.String),
   id: CodeReviewWorkflowId,
   projectId: ProjectId,
   title: TrimmedNonEmptyString,

@@ -111,6 +111,7 @@ export const CoordinatorTask = Schema.Struct({
   request: Delegation,
   threadId: Schema.optional(ThreadId),
   workflowId: Schema.optional(id),
+  costUsd: Schema.optional(Schema.Number),
   status: Schema.Literals([
     "reserved",
     "dispatching",
@@ -124,6 +125,7 @@ export const CoordinatorTask = Schema.Struct({
   preview: Schema.String,
   evidence: Schema.optional(CoordinatorEvidence),
   approved: Schema.optional(Schema.String),
+  destination: Schema.optional(Schema.String),
 });
 export type CoordinatorTask = typeof CoordinatorTask.Type;
 export const CoordinatorRun = Schema.Struct({

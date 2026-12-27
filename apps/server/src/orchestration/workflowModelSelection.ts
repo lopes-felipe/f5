@@ -12,6 +12,8 @@ import {
   isListedModel,
 } from "@t3tools/shared/model";
 import { Effect } from "effect";
+import { coordinatedWorkflow } from "../threadOrchestrator/gate.ts";
+import { OrchestrationCommandInvariantError } from "./Errors.ts";
 
 import type { OrchestrationEngineShape } from "./Services/OrchestrationEngine.ts";
 
@@ -113,12 +115,36 @@ export function withWorkflowModelSelectionGuard(
       if (command.type !== "thread.turn.start") {
         return orchestrationEngine.dispatch(command, guard);
       }
-      return Effect.flatMap(getProviders, (providers) =>
-        orchestrationEngine.dispatch(
-          resolveAvailableWorkflowTurnCommand(command, providers),
+      return Effect.gen(function* () {
+        const providers = yield* getProviders;
+        const workflow = coordinatedWorkflow(
+          yield* orchestrationEngine.getReadModel(),
+          command.threadId,
+        );
+        if (!workflow)
+          return yield* orchestrationEngine.dispatch(
+            resolveAvailableWorkflowTurnCommand(command, providers),
+            guard,
+          );
+        const exact = providers.find(
+          (p) => String(p.instanceId) === command.provider && String(p.driver) === command.provider,
+        );
+        if (
+          !exact?.enabled ||
+          !exact.installed ||
+          exact.status === "error" ||
+          exact.auth.status === "unauthenticated" ||
+          !exact.models.some((model) => model.slug === command.model)
+        )
+          return yield* new OrchestrationCommandInvariantError({
+            commandType: command.type,
+            detail: "The selected coordinator workflow model is unavailable.",
+          });
+        return yield* orchestrationEngine.dispatch(
+          { ...command, modelSelection: { instanceId: exact.instanceId, model: command.model! } },
           guard,
-        ),
-      );
+        );
+      });
     },
   };
 }

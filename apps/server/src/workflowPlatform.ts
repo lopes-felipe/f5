@@ -1,4 +1,10 @@
-import { DOCUMENT_WORKFLOW_TEMPLATE_ID, type WorkflowParticipantId } from "@t3tools/contracts";
+import {
+  DOCUMENT_WORKFLOW_TEMPLATE_ID,
+  PlanningWorkflowId,
+  InvestigationWorkflowId,
+  CodeReviewWorkflowId,
+  type WorkflowParticipantId,
+} from "@t3tools/contracts";
 import {
   codeReviewReviewers,
   investigationCrossReviews,
@@ -691,6 +697,7 @@ export function createWorkflowPlatformRun(
     readonly codeReview: CodeReviewWorkflowServiceShape;
     readonly investigation: InvestigationWorkflowServiceShape;
   },
+  reservation?: { id: string; reviewWorktree?: string | undefined },
 ): Effect.Effect<WorkflowPlatformCreateRunResult, Error> {
   const runKind = (() => {
     switch (input.templateId) {
@@ -727,30 +734,46 @@ export function createWorkflowPlatformRun(
     switch (input.templateId) {
       case DOCUMENT_WORKFLOW_TEMPLATE_ID:
       case "builtin.planning.dual": {
-        const workflowId = yield* services.planning.createWorkflow({
-          ...input.input,
-          templateId: resolvedBehavior.templateId,
-          templateVersion: resolvedBehavior.templateVersion,
-          ...(input.maxCostUsd ? { maxCostUsd: input.maxCostUsd } : {}),
-        });
+        const workflowId = yield* services.planning.createWorkflow(
+          {
+            ...input.input,
+            templateId: resolvedBehavior.templateId,
+            templateVersion: resolvedBehavior.templateVersion,
+            ...(input.maxCostUsd ? { maxCostUsd: input.maxCostUsd } : {}),
+          },
+          ...(reservation ? ([PlanningWorkflowId.makeUnsafe(reservation.id)] as const) : []),
+        );
         return { runKind: "planning", workflowId } satisfies WorkflowPlatformCreateRunResult;
       }
       case "builtin.code-review.dual": {
-        const workflowId = yield* services.codeReview.createWorkflow({
-          ...input.input,
-          templateId: resolvedBehavior.templateId,
-          templateVersion: resolvedBehavior.templateVersion,
-          ...(input.maxCostUsd ? { maxCostUsd: input.maxCostUsd } : {}),
-        });
+        const workflowId = yield* services.codeReview.createWorkflow(
+          {
+            ...input.input,
+            templateId: resolvedBehavior.templateId,
+            templateVersion: resolvedBehavior.templateVersion,
+            ...(input.maxCostUsd ? { maxCostUsd: input.maxCostUsd } : {}),
+          },
+          ...(reservation
+            ? ([
+                {
+                  workflowId: CodeReviewWorkflowId.makeUnsafe(reservation.id),
+                  reviewWorktree: reservation.reviewWorktree,
+                },
+              ] as const)
+            : []),
+        );
         return { runKind: "codeReview", workflowId } satisfies WorkflowPlatformCreateRunResult;
       }
       case "builtin.investigation.dual": {
-        const workflowId = yield* services.investigation.createWorkflow({
-          ...input.input,
-          templateId: resolvedBehavior.templateId,
-          templateVersion: resolvedBehavior.templateVersion,
-          ...(input.maxCostUsd ? { maxCostUsd: input.maxCostUsd } : {}),
-        });
+        const workflowId = yield* services.investigation.createWorkflow(
+          {
+            ...input.input,
+            templateId: resolvedBehavior.templateId,
+            templateVersion: resolvedBehavior.templateVersion,
+            ...(input.maxCostUsd ? { maxCostUsd: input.maxCostUsd } : {}),
+          },
+          ...(reservation ? ([InvestigationWorkflowId.makeUnsafe(reservation.id)] as const) : []),
+        );
         return { runKind: "investigation", workflowId } satisfies WorkflowPlatformCreateRunResult;
       }
     }

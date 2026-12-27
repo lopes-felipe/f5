@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { timeOrderedUuid } from "@t3tools/shared/ids";
 import { workflowStageBlock } from "@t3tools/shared/proposedPlan";
@@ -6829,7 +6830,7 @@ export const makeWorkflowService = Effect.gen(function* () {
     ),
   );
 
-  const createWorkflow: WorkflowServiceShape["createWorkflow"] = (rawInput) =>
+  const createWorkflow: WorkflowServiceShape["createWorkflow"] = (rawInput, reservedId) =>
     Effect.gen(function* () {
       const providers = yield* getWorkflowProviders;
       const input: CreateWorkflowInput = {
@@ -6928,7 +6929,7 @@ export const makeWorkflowService = Effect.gen(function* () {
           .map((workflow) => workflow.slug),
       );
       const now = new Date().toISOString();
-      const workflowId = PlanningWorkflowId.makeUnsafe(crypto.randomUUID());
+      const workflowId = reservedId ?? PlanningWorkflowId.makeUnsafe(crypto.randomUUID());
       const authors = authorSlots.map((slot) => ({
         slot,
         threadId: ThreadId.makeUnsafe(crypto.randomUUID()),
@@ -7051,204 +7052,283 @@ export const makeWorkflowService = Effect.gen(function* () {
       return workflowId;
     });
 
+  const implementationGate = makeOperationGate<PlanningWorkflowId>();
   const startImplementation: WorkflowServiceShape["startImplementation"] = (rawInput) =>
-    Effect.gen(function* () {
-      const providers = yield* getWorkflowProviders;
-      const implementationSlot = resolveAvailableWorkflowModelSlot(
-        {
-          provider: rawInput.provider,
-          model: rawInput.model,
-          ...(rawInput.modelOptions ? { modelOptions: rawInput.modelOptions } : {}),
-          ...(rawInput.providerOptions ? { providerOptions: rawInput.providerOptions } : {}),
-        },
-        providers,
-      );
-      const input = {
-        ...rawInput,
-        provider: implementationSlot.provider,
-        model: implementationSlot.model,
-        ...(implementationSlot.modelOptions
-          ? { modelOptions: implementationSlot.modelOptions }
-          : { modelOptions: undefined }),
-        ...(implementationSlot.providerOptions
-          ? { providerOptions: implementationSlot.providerOptions }
-          : { providerOptions: undefined }),
-      };
-      const workflow = yield* readWorkflow(orchestrationEngine, input.workflowId).pipe(
-        Effect.mapError((error) => new Error(`Failed to load workflow: ${String(error)}`)),
-      );
-      if (workflow && isArchivedWorkflow(workflow))
-        return yield* Effect.fail(
-          new Error("Restore the workflow before starting implementation."),
+    implementationGate(
+      rawInput.workflowId,
+      Effect.gen(function* () {
+        const approval = rawInput.approval;
+        if (rawInput.workflowId.startsWith("coordinated-") && !approval)
+          return yield* Effect.fail(new Error("Approve implementation from the coordinator."));
+        const providers = yield* getWorkflowProviders;
+        const implementationSlot = resolveAvailableWorkflowModelSlot(
+          {
+            provider: rawInput.provider,
+            model: rawInput.model,
+            ...(rawInput.modelOptions ? { modelOptions: rawInput.modelOptions } : {}),
+            ...(rawInput.providerOptions ? { providerOptions: rawInput.providerOptions } : {}),
+          },
+          providers,
         );
-      if (!workflow) {
-        return yield* Effect.fail(new Error(`Workflow '${input.workflowId}' does not exist.`));
-      }
-      if (isDocumentWorkflow(workflow))
-        return yield* Effect.fail(
-          new Error(
-            "Document workflows end at the final document and have no implementation phase.",
-          ),
+        const input = {
+          ...rawInput,
+          provider: implementationSlot.provider,
+          model: implementationSlot.model,
+          ...(implementationSlot.modelOptions
+            ? { modelOptions: implementationSlot.modelOptions }
+            : { modelOptions: undefined }),
+          ...(implementationSlot.providerOptions
+            ? { providerOptions: implementationSlot.providerOptions }
+            : { providerOptions: undefined }),
+        };
+        const workflow = yield* readWorkflow(orchestrationEngine, input.workflowId).pipe(
+          Effect.mapError((error) => new Error(`Failed to load workflow: ${String(error)}`)),
         );
-      if (workflow.merge.status !== "manual_review") {
-        return yield* Effect.fail(new Error("Workflow merge is not ready for implementation."));
-      }
-      if (workflow.implementation !== null) {
-        return yield* Effect.fail(
-          new Error("Implementation has already been started for this workflow."),
-        );
-      }
-      const budgetError = workflowBudgetError(workflow);
-      if (budgetError) return yield* budgetError;
-
-      const snapshot = yield* orchestrationEngine.getReadModel();
-      const mergeThread = snapshot.threads.find((thread) => thread.id === workflow.merge.threadId);
-      if (!mergeThread) {
-        return yield* Effect.fail(new Error("Merge thread not found."));
-      }
-
-      const now = new Date().toISOString();
-      const {
-        workflow: implementationWorkflow,
-        mergedPlan,
-        repinned,
-      } = resolveMergedPlanForImplementation(workflow, mergeThread, now);
-      if (!mergedPlan?.planMarkdown) {
-        return yield* Effect.fail(new Error("Merged plan not found."));
-      }
-      if (repinned) {
-        yield* upsertWorkflow(implementationWorkflow);
-      }
-
-      const implementationPrompt = buildImplementationPrompt({
-        workflow: implementationWorkflow,
-        mergedPlanMarkdown: mergedPlan.planMarkdown,
-        implementationSlot,
-      });
-      const implementationPromptError = workflowPromptInvariant({
-        workflow: implementationWorkflow,
-        prompt: implementationPrompt,
-        artifacts: [mergedPlan.planMarkdown],
-        targetSlot: implementationSlot,
-        artifactLabel: "Approved implementation plan",
-      });
-      if (implementationPromptError) return yield* implementationPromptError;
-
-      const envMode = input.envMode ?? "local";
-      const workflowProject =
-        snapshot.projects.find(
-          (project) =>
-            project.id === implementationWorkflow.projectId && project.deletedAt === null,
-        ) ?? null;
-      const workspaceRoot = workflowProject?.workspaceRoot ?? null;
-
-      let branch: string | null = null;
-      let worktreePath: string | null = null;
-      if (envMode === "worktree") {
-        if (!input.baseBranch) {
+        if (workflow && isArchivedWorkflow(workflow))
           return yield* Effect.fail(
-            new Error("A base branch is required when starting implementation in a new worktree."),
+            new Error("Restore the workflow before starting implementation."),
           );
+        if (!workflow) {
+          return yield* Effect.fail(new Error(`Workflow '${input.workflowId}' does not exist.`));
         }
-        if (!workspaceRoot) {
+        if (isDocumentWorkflow(workflow))
           return yield* Effect.fail(
-            new Error("Project workspace root is unavailable; cannot create worktree."),
-          );
-        }
-        const newBranch = yield* resolvePlaceholderBranch(
-          gitCore,
-          workspaceRoot,
-          buildPlaceholderBranchName({
-            prefix: Option.isSome(serverSettings)
-              ? yield* readBranchNamePrefix(serverSettings.value.getSettings, workflowProject)
-              : "",
-            sourceText: implementationWorkflow.title,
-          }),
-        );
-        const preparationScript = setupProjectScript(
-          snapshot.projects.find((project) => project.id === implementationWorkflow.projectId)
-            ?.scripts ?? [],
-        );
-        const createdWorktree = yield* gitCore
-          .createWorktree({
-            preparation: {
-              owner: `workflow:${implementationWorkflow.id}`,
-              runSetupScript: preparationScript !== null,
-              setupIdentity: preparationScript?.command ?? null,
-            },
-            cwd: workspaceRoot,
-            branch: input.baseBranch,
-            newBranch,
-            resolveAvailableNewBranch: true,
-            path: yield* gitCore.allocateWorktreePath({ cwd: workspaceRoot, branch: newBranch }),
-          })
-          .pipe(
-            Effect.mapError(
-              (error) =>
-                new Error(`Failed to create worktree for implementation: ${String(error)}`),
+            new Error(
+              "Document workflows end at the final document and have no implementation phase.",
             ),
           );
-        branch = createdWorktree.worktree.branch;
-        worktreePath = createdWorktree.worktree.path;
-      } else {
-        if (!workspaceRoot)
-          return yield* Effect.fail(new Error("The implementation project is unavailable."));
-        const identity = yield* inspectLocalWorkflowCheckout(gitCore, workspaceRoot);
-        branch = identity?.branch ?? null;
-        if (identity && (input.codeReviewEnabled ?? true)) {
-          const prefix = Option.isSome(serverSettings)
-            ? yield* readBranchNamePrefix(serverSettings.value.getSettings, workflowProject)
-            : "";
-          if (!branch || isPlaceholderBranch(branch, prefix))
+        if (workflow.merge.status !== "manual_review") {
+          return yield* Effect.fail(new Error("Workflow merge is not ready for implementation."));
+        }
+        if (workflow.implementation !== null) {
+          return yield* Effect.fail(
+            new Error("Implementation has already been started for this workflow."),
+          );
+        }
+        const budgetError = workflowBudgetError(workflow);
+        if (budgetError) return yield* budgetError;
+
+        const snapshot = yield* orchestrationEngine.getReadModel();
+        const mergeThread = snapshot.threads.find(
+          (thread) => thread.id === workflow.merge.threadId,
+        );
+        if (!mergeThread) {
+          return yield* Effect.fail(new Error("Merge thread not found."));
+        }
+
+        const now = new Date().toISOString();
+        const {
+          workflow: implementationWorkflow,
+          mergedPlan,
+          repinned,
+        } = resolveMergedPlanForImplementation(workflow, mergeThread, now);
+        if (!mergedPlan?.planMarkdown) {
+          return yield* Effect.fail(new Error("Merged plan not found."));
+        }
+        if (
+          approval &&
+          (mergedPlan.id !== approval.planId ||
+            createHash("sha256").update(mergedPlan.planMarkdown).digest("hex") !==
+              approval.planHash ||
+            mergeThread.proposedPlans.find((p) => p.id === mergedPlan.id)?.updatedAt !==
+              approval.updatedAt ||
+            implementationSlot.model !== rawInput.model ||
+            implementationSlot.provider !== rawInput.provider ||
+            input.envMode !== "worktree" ||
+            input.runtimeMode !== "approval-required" ||
+            input.codeReviewEnabled !== false)
+        )
+          return yield* Effect.fail(new Error("The approved implementation has changed."));
+        if (repinned) {
+          yield* upsertWorkflow(implementationWorkflow);
+        }
+
+        const implementationPrompt =
+          (approval
+            ? "This is an approved, supervised worktree implementation. Do not publish, push, open a pull request, merge or delegate. Leave the changes for independent review.\n\n"
+            : "") +
+          buildImplementationPrompt({
+            workflow: implementationWorkflow,
+            mergedPlanMarkdown: mergedPlan.planMarkdown,
+            implementationSlot,
+          });
+        const implementationPromptError = workflowPromptInvariant({
+          workflow: implementationWorkflow,
+          prompt: implementationPrompt,
+          artifacts: [mergedPlan.planMarkdown],
+          targetSlot: implementationSlot,
+          artifactLabel: "Approved implementation plan",
+        });
+        if (implementationPromptError) return yield* implementationPromptError;
+
+        const envMode = input.envMode ?? "local";
+        const workflowProject =
+          snapshot.projects.find(
+            (project) =>
+              project.id === implementationWorkflow.projectId && project.deletedAt === null,
+          ) ?? null;
+        const workspaceRoot = workflowProject?.workspaceRoot ?? null;
+
+        let branch: string | null = null;
+        let worktreePath: string | null = null;
+        if (envMode === "worktree") {
+          if (!input.baseBranch) {
             return yield* Effect.fail(
               new Error(
-                "Select a named, non-placeholder branch before starting a Local implementation with automatic reviews.",
+                "A base branch is required when starting implementation in a new worktree.",
               ),
             );
+          }
+          if (!workspaceRoot) {
+            return yield* Effect.fail(
+              new Error("Project workspace root is unavailable; cannot create worktree."),
+            );
+          }
+          const newBranch =
+            approval?.branch ??
+            (yield* resolvePlaceholderBranch(
+              gitCore,
+              workspaceRoot,
+              buildPlaceholderBranchName({
+                prefix: Option.isSome(serverSettings)
+                  ? yield* readBranchNamePrefix(serverSettings.value.getSettings, workflowProject)
+                  : "",
+                sourceText: implementationWorkflow.title,
+              }),
+            ));
+          const preparationScript = setupProjectScript(
+            snapshot.projects.find((project) => project.id === implementationWorkflow.projectId)
+              ?.scripts ?? [],
+          );
+          if (approval) {
+            const base = yield* gitCore.inspectCheckout(workspaceRoot);
+            if (
+              base.branch !== input.baseBranch ||
+              base.headSha !== approval.head ||
+              base.operation ||
+              (preparationScript?.command ?? null) !== approval.setup
+            )
+              return yield* Effect.fail(
+                new Error("The base or setup changed. Request approval again."),
+              );
+          }
+          const prepared = approval
+            ? yield* gitCore.readWorktreePreparation(approval.destination)
+            : null;
+          if (prepared && approval) {
+            const checkout = yield* gitCore.inspectCheckout(approval.destination);
+            if (
+              prepared.owner !== `workflow:${implementationWorkflow.id}` ||
+              prepared.branch !== approval.branch ||
+              prepared.baseOid !== approval.head ||
+              prepared.setupIdentity !== approval.setup ||
+              checkout.headSha !== approval.head ||
+              checkout.branch !== approval.branch ||
+              checkout.canonicalRoot !== approval.destination ||
+              checkout.operation
+            )
+              return yield* Effect.fail(
+                new Error(
+                  "Conflicting worktree preparation. Inspect the checkout before continuing.",
+                ),
+              );
+            branch = prepared.branch;
+            worktreePath = prepared.path;
+          } else {
+            const createdWorktree = yield* gitCore
+              .createWorktree({
+                preparation: {
+                  owner: `workflow:${implementationWorkflow.id}`,
+                  runSetupScript: preparationScript !== null,
+                  setupIdentity: preparationScript?.command ?? null,
+                },
+                cwd: workspaceRoot,
+                branch: approval?.head ?? input.baseBranch,
+                newBranch,
+                resolveAvailableNewBranch: !approval,
+                path:
+                  approval?.destination ??
+                  (yield* gitCore.allocateWorktreePath({ cwd: workspaceRoot, branch: newBranch })),
+              })
+              .pipe(
+                Effect.mapError(
+                  (error) =>
+                    new Error(`Failed to create worktree for implementation: ${String(error)}`),
+                ),
+              );
+            branch = createdWorktree.worktree.branch;
+            worktreePath = createdWorktree.worktree.path;
+            if (approval) {
+              const checkout = yield* gitCore.inspectCheckout(worktreePath);
+              if (
+                checkout.canonicalRoot !== approval.destination ||
+                checkout.branch !== approval.branch ||
+                checkout.headSha !== approval.head
+              )
+                return yield* Effect.fail(new Error("Allocated checkout differs from approval."));
+            }
+          }
+        } else {
+          if (!workspaceRoot)
+            return yield* Effect.fail(new Error("The implementation project is unavailable."));
+          const identity = yield* inspectLocalWorkflowCheckout(gitCore, workspaceRoot);
+          branch = identity?.branch ?? null;
+          if (identity && (input.codeReviewEnabled ?? true)) {
+            const prefix = Option.isSome(serverSettings)
+              ? yield* readBranchNamePrefix(serverSettings.value.getSettings, workflowProject)
+              : "";
+            if (!branch || isPlaceholderBranch(branch, prefix))
+              return yield* Effect.fail(
+                new Error(
+                  "Select a named, non-placeholder branch before starting a Local implementation with automatic reviews.",
+                ),
+              );
+          }
         }
-      }
 
-      const implementationThreadId = ThreadId.makeUnsafe(crypto.randomUUID());
-      const runtimeMode = input.runtimeMode ?? DEFAULT_RUNTIME_MODE;
-      const codeReviewEnabled = input.codeReviewEnabled ?? true;
+        const implementationThreadId =
+          approval?.threadId ?? ThreadId.makeUnsafe(crypto.randomUUID());
+        const runtimeMode = input.runtimeMode ?? DEFAULT_RUNTIME_MODE;
+        const codeReviewEnabled = input.codeReviewEnabled ?? true;
 
-      const pendingImplementationWorkflow: PlanningWorkflow = {
-        ...implementationWorkflow,
-        implementation: {
-          implementationSlot: {
-            provider: input.provider,
-            model: input.model,
-            ...(input.modelOptions ? { modelOptions: input.modelOptions } : {}),
-            ...(input.providerOptions ? { providerOptions: input.providerOptions } : {}),
+        const pendingImplementationWorkflow: PlanningWorkflow = {
+          ...implementationWorkflow,
+          implementation: {
+            implementationSlot: {
+              provider: input.provider,
+              model: input.model,
+              ...(input.modelOptions ? { modelOptions: input.modelOptions } : {}),
+              ...(input.providerOptions ? { providerOptions: input.providerOptions } : {}),
+            },
+            threadId: implementationThreadId,
+            ...(envMode === "local" && workspaceRoot ? { localWorkspaceRoot: workspaceRoot } : {}),
+            implementationDispatchCommandId: stableWorkflowCommandId(
+              "implementation-start",
+              implementationWorkflow.id,
+              implementationThreadId,
+            ),
+            branch,
+            worktreePath,
+            runtimeMode,
+            implementationTurnId: null,
+            revisionTurnId: null,
+            codeReviewEnabled,
+            codeReviews: [],
+            status: "not_started",
+            error: null,
+            errorStage: null,
+            reviewArtifact: null,
+            retryCount: 0,
+            lastRetryAt: null,
+            updatedAt: now,
           },
-          threadId: implementationThreadId,
-          ...(envMode === "local" && workspaceRoot ? { localWorkspaceRoot: workspaceRoot } : {}),
-          implementationDispatchCommandId: stableWorkflowCommandId(
-            "implementation-start",
-            implementationWorkflow.id,
-            implementationThreadId,
-          ),
-          branch,
-          worktreePath,
-          runtimeMode,
-          implementationTurnId: null,
-          revisionTurnId: null,
-          codeReviewEnabled,
-          codeReviews: [],
-          status: "not_started",
-          error: null,
-          errorStage: null,
-          reviewArtifact: null,
-          retryCount: 0,
-          lastRetryAt: null,
           updatedAt: now,
-        },
-        updatedAt: now,
-      };
-      yield* upsertWorkflow(pendingImplementationWorkflow);
-      const latestSnapshot = yield* orchestrationEngine.getReadModel();
-      yield* resumeImplementationStart(pendingImplementationWorkflow, latestSnapshot, now);
-    });
+        };
+        yield* upsertWorkflow(pendingImplementationWorkflow);
+        const latestSnapshot = yield* orchestrationEngine.getReadModel();
+        yield* resumeImplementationStart(pendingImplementationWorkflow, latestSnapshot, now);
+      }),
+    );
 
   const deleteWorkflow: WorkflowServiceShape["deleteWorkflow"] = (
     workflowId,

@@ -318,6 +318,7 @@ export function buildCodeReviewWorkflowRecord(
     readonly title: string;
     readonly slug: string;
     readonly reviewPrompt: string;
+    readonly reviewWorktree?: string | undefined;
     readonly branch: string | null;
     readonly reviewers: ReadonlyArray<WorkflowActorSeed>;
     readonly consolidation: WorkflowModelSlot;
@@ -349,6 +350,7 @@ export function buildCodeReviewWorkflowRecord(
     templateId: input.templateId,
     templateVersion: input.templateVersion,
     reviewPrompt: input.reviewPrompt,
+    ...(input.reviewWorktree ? { reviewWorktree: input.reviewWorktree } : {}),
     branch: input.branch,
     pullRequest: input.pullRequest ?? null,
     autoPost: input.autoPost ?? false,

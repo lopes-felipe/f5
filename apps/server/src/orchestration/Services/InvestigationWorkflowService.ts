@@ -15,6 +15,7 @@ export interface InvestigationWorkflowServiceShape {
   readonly drain: Effect.Effect<void, WorkerAdmissionError>;
   readonly createWorkflow: (
     input: OrchestrationCreateInvestigationWorkflowInput,
+    reservedId?: InvestigationWorkflowId,
   ) => Effect.Effect<InvestigationWorkflowId, Error>;
   readonly archiveWorkflow: (workflowId: InvestigationWorkflowId) => Effect.Effect<void, Error>;
   readonly unarchiveWorkflow: (workflowId: InvestigationWorkflowId) => Effect.Effect<void, Error>;
