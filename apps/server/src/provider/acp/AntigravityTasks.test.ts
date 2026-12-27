@@ -56,9 +56,9 @@ describe("Antigravity subagent tasks", () => {
     for (const id of ["stopped", "unavailable"])
       tasks.update({ ...launch, toolCallId: id, title: "Running invoke_subagent" }, {});
     expect(tasks.settleDetached(new Map([["stopped", "stopped"]])).map((e) => e.payload)).toEqual([
-      expect.objectContaining({ taskId: "batch-1", disposition: "parent" }),
+      expect.objectContaining({ taskId: "batch-1", status: "completed", disposition: "parent" }),
       { taskId: "stopped", status: "stopped", summary: expect.any(String) },
-      expect.objectContaining({ taskId: "unavailable", disposition: "unknown" }),
+      expect.objectContaining({ taskId: "unavailable", status: "stopped", disposition: "unknown" }),
     ]);
   });
   it("reports launch failure once and bounds output", () => {

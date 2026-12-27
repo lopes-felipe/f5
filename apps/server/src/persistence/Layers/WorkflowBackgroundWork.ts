@@ -1,6 +1,7 @@
 import type { ProviderRuntimeEvent, ThreadId, TurnId } from "@t3tools/contracts";
 import { Effect } from "effect";
 import type * as SqlClient from "effect/unstable/sql/SqlClient";
+import type { Fragment } from "effect/unstable/sql/Statement";
 import { toPersistenceSqlError } from "../Errors.ts";
 import type { ThreadBackgroundWorkTransition } from "../Services/ThreadBackgroundWork.ts";
 
@@ -31,6 +32,20 @@ export const unfinishedLaunch = (sql: SqlClient.SqlClient) => sql`(outcome = 'ac
       = workflow_background_launches.thread_id AND p.value = workflow_background_launches.activation_id
   )))`;
 
+// Keep protection and inspection aligned for human edits in a cumulative patch.
+// d, p and wt are the delivery, its provenance and the admitted background turn.
+export function workflowHumanFollowup(
+  sql: SqlClient.SqlClient,
+  after: string | Fragment | null,
+  reviewHead: TurnId | Fragment | null,
+  root: TurnId | Fragment | null,
+) {
+  return sql`(p.source = 'human' AND (d.created_at > ${after}
+    OR (${reviewHead} IS NOT NULL AND (d.provider_turn_id = ${reviewHead}
+      OR wt.rowid > (SELECT rowid FROM workflow_background_turns
+        WHERE thread_id = d.thread_id AND turn_id = ${root})))))`;
+}
+
 export function workflowBackgroundWork(sql: SqlClient.SqlClient) {
   const activeThreads = sql`
     SELECT json_extract(summary_json, '$.implementation.threadId') AS thread_id,
@@ -39,6 +54,15 @@ export function workflowBackgroundWork(sql: SqlClient.SqlClient) {
     FROM projection_planning_workflows WHERE deleted_at IS NULL
       AND json_extract(summary_json, '$.implementation.status') IN
         ('not_started','implementing','implemented','code_reviews_requested','applying_reviews','error')`;
+  const contributing = workflowHumanFollowup(
+    sql,
+    sql`json_extract(stage,'$.completion.waitingSince')`,
+    sql`t.latest_turn_id`,
+    sql`COALESCE(json_extract(stage,'$.completion.turns[0]'),
+      (SELECT provider_turn_id FROM provider_turn_deliveries
+        WHERE thread_id = l.thread_id AND command_id = json_extract(stage,'$.implementationDispatchCommandId')
+          AND state = 'accepted'))`,
+  );
   const protectedLaunches = sql`
     SELECT l.thread_id, l.item_id FROM workflow_background_launches l
     JOIN (${activeThreads}) w USING(thread_id)
@@ -63,6 +87,13 @@ export function workflowBackgroundWork(sql: SqlClient.SqlClient) {
         OR EXISTS (SELECT 1 FROM workflow_background_turns child
           WHERE child.thread_id = l.thread_id AND child.turn_id = l.origin
             AND child.source_turn_id IN (SELECT value FROM json_each(stage,'$.completion.turns')))
+        OR (json_extract(stage,'$.status') IN ('implementing','implemented','code_reviews_requested')
+          AND EXISTS (SELECT 1 FROM provider_turn_deliveries d
+            JOIN provider_submission_provenance p ON p.thread_id=d.thread_id AND p.command_id=d.command_id
+            JOIN projection_threads t ON t.thread_id=d.thread_id
+            LEFT JOIN workflow_background_turns wt ON wt.thread_id=d.thread_id AND wt.turn_id=d.provider_turn_id
+            WHERE d.thread_id=l.thread_id AND d.provider_turn_id=l.origin AND d.state='accepted'
+              AND ${contributing}))
         OR (json_extract(stage,'$.implementationDispatchCommandId') IS NULL
           AND json_extract(stage,'$.completion') IS NULL))`;
   // Native queued wakes can exist before a provider turn or delivery. Keep the

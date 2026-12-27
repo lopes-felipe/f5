@@ -124,9 +124,10 @@ export function evaluateImplementationCompletion(input: {
             input.available?.includes(task.id) ||
             task.consumer === turn.turnId ||
             (!task.needsResult && task.origin === turn.turnId))
-        )
+        ) {
+          waiting.delete(ref);
           resolved.add(task.id);
-        else
+        } else
           return error(
             `Conflicting or premature declaration for ${ref}. Verify the required work and retry.`,
           );

@@ -46,6 +46,33 @@ const seed = Effect.gen(function* () {
 });
 
 layer("threadFind", (it) => {
+  it.effect("searches the visible body and preserves ordinary workflow declaration examples", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const id = ThreadId.makeUnsafe("implementation");
+      yield* sql`INSERT INTO projection_projects (project_id,title,workspace_root,default_model,scripts_json,created_at,updated_at)
+        VALUES ('workflow','Test','/tmp/workflow','test','[]','2026-01-01','2026-01-01')`;
+      yield* sql`INSERT INTO projection_threads (thread_id,project_id,title,model,runtime_mode,interaction_mode,created_at,last_interaction_at,updated_at)
+        VALUES (${id},'workflow','Test','test','approval-required','default','2026-01-01','2026-01-01','2026-01-01')`;
+      const summary = JSON.stringify({
+        implementation: { threadId: id, stageDeclarationMessageIds: ["only", "body"] },
+      });
+      yield* sql`INSERT INTO projection_planning_workflows (workflow_id,project_id,workflow_json,summary_json,updated_at)
+        VALUES ('workflow','workflow',${summary},${summary},'2026-01-01')`;
+      const declaration = '<workflow_stage>\n{"waiting":["render-123"]}\n</workflow_stage>';
+      for (const message of ["only", "body", "example"]) {
+        const text = message === "body" ? "Visible progress\n" + declaration : declaration;
+        yield* sql`INSERT INTO projection_thread_messages (message_id,thread_id,turn_id,role,text,is_streaming,created_at,updated_at)
+          VALUES (${message},${id},'turn','assistant',${text},0,'2026-01-01','2026-01-01')`;
+      }
+      const find = yield* makeThreadFind;
+      const result = yield* find({ threadId: id, query: "render-123" });
+      assert.strictEqual(result.totalMatches, 1);
+      assert.strictEqual(result.match?.entryId, "example");
+      const visible = yield* find({ threadId: id, query: "progress" });
+      assert.strictEqual(visible.match?.snippet, "Visible progress");
+    }),
+  );
   it.effect("does not match the hidden prompt of an image-only message", () =>
     Effect.gen(function* () {
       yield* seed;

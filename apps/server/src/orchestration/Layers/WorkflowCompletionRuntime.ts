@@ -13,6 +13,7 @@ import { NextTurnQueueStore } from "../../nextTurnQueue/Services/NextTurnQueueSt
 import { threadHasBlockedWork } from "../../nextTurnQueue/restartTurns.ts";
 import { canonicalRequestHash } from "../../nextTurnQueue/canonicalRequestHash.ts";
 import { toPersistenceSqlError } from "../../persistence/Errors.ts";
+import { workflowHumanFollowup } from "../../persistence/Layers/WorkflowBackgroundWork.ts";
 import { MAX_TERMINAL_RECEIPT_ATTEMPTS } from "../../persistence/Services/ProviderTerminalEvents.ts";
 import { ProviderContinuationRequests } from "../../provider/ProviderContinuationRequests.ts";
 import { ProviderService } from "../../provider/Services/ProviderService.ts";
@@ -96,10 +97,7 @@ const make = Effect.gen(function* () {
       LEFT JOIN workflow_background_turns wt ON wt.thread_id=d.thread_id AND wt.turn_id=d.provider_turn_id
       WHERE d.thread_id = ${id} AND d.state = 'accepted' AND d.provider_turn_id IS NOT NULL
         AND (d.command_id LIKE 'resume:%' OR d.command_id LIKE 'usage-resume:%'
-          OR (p.source = 'human' AND (d.created_at > ${after ?? null}
-            OR (${reviewHead ?? null} IS NOT NULL AND (d.provider_turn_id = ${reviewHead ?? null}
-              OR wt.rowid > (SELECT rowid FROM workflow_background_turns
-                WHERE thread_id = ${id} AND turn_id = ${origins[0] ?? null}))))))
+          OR ${workflowHumanFollowup(sql, after ?? null, reviewHead ?? null, origins[0] ?? null)})
       ORDER BY d.rowid`;
       // Cumulative patches include interleaved human edits. Track their work
       // independently of the turns allowed to declare the stage complete.

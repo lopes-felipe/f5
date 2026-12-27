@@ -1668,6 +1668,7 @@ describe("ProviderRuntimeIngestion", () => {
           createdAt: at,
         }),
       );
+      const notified = vi.spyOn(harness.backgroundWork, "terminalApplied");
       // The origin cache also handles source exits without a turn id.
       for (const type of ["session.exited", "turn.completed"] as const) {
         const event = {
@@ -1683,6 +1684,7 @@ describe("ProviderRuntimeIngestion", () => {
         harness.emit(event);
         await harness.drain();
       }
+      expect(notified.mock.calls).toEqual([[threadId], [threadId]]);
       const current = (await Effect.runPromise(harness.engine.getReadModel())).threads.find(
         (thread) => thread.id === threadId,
       )!;
