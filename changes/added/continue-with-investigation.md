@@ -1,0 +1,1 @@
+- Start a Feature or Document workflow from a completed investigation and inspect its synthesis before starting.

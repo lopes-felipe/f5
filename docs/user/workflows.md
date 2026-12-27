@@ -18,6 +18,22 @@ step and read exactly what that agent did.
 
 The run belongs to the project selected on Home or in the sidebar, and F5 generates its title.
 
+## Continue with…
+
+In a completed Investigation, open **Continue with…** on **Root Cause Analysis** and choose
+**Feature** or **Document**. F5 copies the pinned synthesis and includes the original problem by
+default. Inspect either text, turn off **Include original request**, or **Remove** the context.
+Add instructions and configure models as usual. Only **Start workflow** starts the new run.
+
+The copy stays fixed if the source changes. Changing projects clears it. The new workflow uses
+the project's usual checkout. Source files, terminal captures, resource payloads, quotes and
+reasoning stay behind. Embedded F5 links become plain text and grant no access.
+
+The entire input, including framing and new files, must fit 80,000 characters for Feature or
+24,000 for Document. F5 shows the excess and never shortens the result. Model and merge limits
+can be lower. Each stage that uses the input consumes tokens for the copy (roughly 3,000 tokens
+per 12,000 characters, depending on the model and text). Copying and naming require no model call.
+
 ## The four types
 
 | Type          | Stages                                                                                             | Slots                                     |

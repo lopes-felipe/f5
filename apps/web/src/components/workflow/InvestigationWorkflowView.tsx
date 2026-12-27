@@ -4,6 +4,13 @@ import { useMemo, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 
 import { useThreadDetail } from "../../lib/orchestrationReactQuery";
+import {
+  canContinue,
+  completedInvestigation,
+  captureInvestigation,
+  useContinueWithWorkflow,
+} from "../../lib/continueWithWorkflow";
+import { ContinueWithMenu } from "./ContinueWithMenu";
 import { WORKFLOW_TYPE_DIALOG_LABEL } from "../../lib/workflowType";
 import { readNativeApi } from "../../nativeApi";
 import { useStore } from "../../store";
@@ -68,6 +75,7 @@ export function InvestigationWorkflowView(props: { workflowId: string }) {
   );
   const synthesisThreadId = workflow?.synthesis.threadId ?? null;
   useThreadDetail(synthesisThreadId);
+  const start = useContinueWithWorkflow(synthesisThreadId);
   const threadById = useMemo(
     () => new Map(threads.map((thread) => [thread.id, thread] as const)),
     [threads],
@@ -84,6 +92,14 @@ export function InvestigationWorkflowView(props: { workflowId: string }) {
   }
 
   const synthesisThread = synthesisThreadId ? threadById.get(synthesisThreadId) : null;
+  const continuation =
+    completedInvestigation(workflow) && canContinue(synthesisThread, project) ? (
+      <ContinueWithMenu
+        onSelect={(destination) =>
+          void start(destination, (source) => captureInvestigation(source, workflow))
+        }
+      />
+    ) : null;
   const rcaText =
     synthesisThread?.detailsLoaded === true
       ? combinedAssistantFeedback(
@@ -187,7 +203,7 @@ export function InvestigationWorkflowView(props: { workflowId: string }) {
       threadById={threadById}
     >
       {synthesisThread && !synthesisThread.detailsLoaded ? (
-        <WorkflowArtifactSection title="Root Cause Analysis">
+        <WorkflowArtifactSection title="Root Cause Analysis" actions={continuation}>
           <div className="space-y-3">
             <Skeleton className="h-4 w-40" />
             <Skeleton className="h-4 w-full" />
@@ -196,9 +212,15 @@ export function InvestigationWorkflowView(props: { workflowId: string }) {
           </div>
         </WorkflowArtifactSection>
       ) : null}
-      {rcaText ? (
-        <WorkflowArtifactSection title="Root Cause Analysis">
-          <ChatMarkdown text={rcaText} cwd={project?.cwd} />
+      {rcaText || (continuation && synthesisThread?.detailsLoaded) ? (
+        <WorkflowArtifactSection title="Root Cause Analysis" actions={continuation}>
+          {rcaText ? (
+            <ChatMarkdown text={rcaText} cwd={project?.cwd} />
+          ) : (
+            <p>
+              The pinned result is outside the loaded history. Use Continue with… to retrieve it.
+            </p>
+          )}
         </WorkflowArtifactSection>
       ) : null}
       <WorkflowInputSection label="Problem" text={workflow.problemPrompt} defaultOpen={!rcaText}>
