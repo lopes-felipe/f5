@@ -231,6 +231,7 @@ const assertUpgrade = (version: PrecedingVersion) =>
       { migration_id: 187, name: "CheckpointCaptureAttempts" },
       { migration_id: 188, name: "QueueSendConditions" },
       { migration_id: 189, name: "QueueSessionFailureAcknowledgement" },
+      { migration_id: 190, name: "WorkflowBackgroundWork" },
     ]);
     // The queue reads linked threads by pull request; the lookup uses its own index.
     const linkLookup = yield* sql<{

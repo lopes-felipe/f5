@@ -103,6 +103,7 @@ import { ProviderTerminalEventRepositoryLive } from "../../persistence/Layers/Pr
 import {
   isProviderTerminalRuntimeEvent,
   ProviderTerminalEventRepository,
+  type ProviderTerminalRuntimeEvent,
 } from "../../persistence/Services/ProviderTerminalEvents.ts";
 import { resolveThreadWorkspaceCwd } from "@t3tools/shared/threadWorkspace";
 import { isGitRepository } from "../../git/isRepo.ts";
@@ -2667,6 +2668,12 @@ const make = Effect.gen(function* () {
     });
   };
 
+  // Any pending receipt fences completion, even one from a retired session.
+  const acknowledgeTerminal = (event: ProviderTerminalRuntimeEvent) =>
+    providerTerminalEventRepository
+      .markApplied(event.eventId)
+      .pipe(Effect.andThen(() => threadBackgroundWork.terminalApplied(event.threadId)));
+
   const processRuntimeEvent = (incomingEvent: ProviderRuntimeEvent) =>
     Effect.gen(function* () {
       const coalescible =
@@ -2697,7 +2704,7 @@ const make = Effect.gen(function* () {
       if (!thread || thread.deletedAt !== null) {
         streamingDeltas.forgetThread(incomingEvent.threadId);
         if (isProviderTerminalRuntimeEvent(incomingEvent))
-          yield* providerTerminalEventRepository.markApplied(incomingEvent.eventId);
+          yield* acknowledgeTerminal(incomingEvent);
         return;
       }
       // A provider's own compaction (Codex's compaction item, Claude's compact boundary) can
@@ -2717,8 +2724,7 @@ const make = Effect.gen(function* () {
         thread.compaction?.retiredSessionGeneration !== undefined &&
         event.sessionGeneration <= thread.compaction.retiredSessionGeneration
       ) {
-        if (isProviderTerminalRuntimeEvent(event))
-          yield* providerTerminalEventRepository.markApplied(event.eventId);
+        if (isProviderTerminalRuntimeEvent(event)) yield* acknowledgeTerminal(event);
         return;
       }
       if (isProviderTerminalRuntimeEvent(event)) {
@@ -2736,7 +2742,7 @@ const make = Effect.gen(function* () {
           typeof runtimePayload.compactionRetiredGeneration === "number" &&
           event.sessionGeneration <= runtimePayload.compactionRetiredGeneration
         ) {
-          yield* providerTerminalEventRepository.markApplied(event.eventId);
+          yield* acknowledgeTerminal(event);
           return;
         }
         const legacyTurnMatches =
@@ -2828,7 +2834,7 @@ const make = Effect.gen(function* () {
               usageFact,
               createdAt: event.createdAt,
             });
-          yield* providerTerminalEventRepository.markApplied(event.eventId);
+          yield* acknowledgeTerminal(event);
           return;
         }
       }
@@ -2898,27 +2904,60 @@ const make = Effect.gen(function* () {
             : { ...event, payload: { ...event.payload, usageLimit } };
       }
 
-      yield* threadBackgroundWork.recordProviderEvent(event).pipe(
-        Effect.catchCause((cause) =>
-          increment(providerProjectionWriteFailuresTotal, {
-            projection: "background_work",
-            provider: event.provider,
-            eventType: event.type,
-          }).pipe(
-            Effect.andThen(
-              Effect.logWarning("provider runtime ingestion failed to persist background work", {
-                eventId: event.eventId,
-                eventType: event.type,
-                threadId: event.threadId,
-                cause: Cause.pretty(cause),
-              }),
-            ),
-            Effect.andThen(
-              isProviderTerminalRuntimeEvent(event) ? Effect.failCause(cause) : Effect.void,
+      const tracksStage = () =>
+        readModel.planningWorkflows.some((workflow) => {
+          const stage = workflow.implementation;
+          return (
+            !workflow.deletedAt &&
+            !workflow.archivedAt &&
+            stage?.threadId === thread.id &&
+            (stage.status === "implementing" ||
+              stage.status === "applying_reviews" ||
+              stage.status === "implemented" ||
+              stage.status === "code_reviews_requested" ||
+              (stage.status === "error" && !!stage.completion))
+          );
+        });
+      const boundary =
+        event.type === "turn.started" ||
+        event.type === "turn.completed" ||
+        event.type === "turn.aborted";
+      if (!boundary || tracksStage())
+        yield* threadBackgroundWork.recordProviderEvent(event).pipe(
+          Effect.catchCause((cause) =>
+            increment(providerProjectionWriteFailuresTotal, {
+              projection: "background_work",
+              provider: event.provider,
+              eventType: event.type,
+            }).pipe(
+              Effect.andThen(
+                Effect.logWarning("provider runtime ingestion failed to persist background work", {
+                  eventId: event.eventId,
+                  eventType: event.type,
+                  threadId: event.threadId,
+                  cause: Cause.pretty(cause),
+                }),
+              ),
+              Effect.andThen(
+                isProviderTerminalRuntimeEvent(event)
+                  ? Effect.failCause(cause)
+                  : event.type === "task.progress" || !tracksStage()
+                    ? Effect.void
+                    : (providerService.requireHistoryReconciliation?.(event) ?? Effect.void).pipe(
+                        Effect.catchCause((markCause) =>
+                          Effect.logError(
+                            "could not persist incomplete background history marker",
+                            {
+                              eventId: event.eventId,
+                              cause: Cause.pretty(markCause),
+                            },
+                          ),
+                        ),
+                      ),
+              ),
             ),
           ),
-        ),
-      );
+        );
 
       yield* Effect.gen(function* () {
         if (event.type !== "thread.started") {
@@ -4961,9 +5000,7 @@ const make = Effect.gen(function* () {
           );
         }
       }
-      if (isProviderTerminalRuntimeEvent(event)) {
-        yield* providerTerminalEventRepository.markApplied(event.eventId);
-      }
+      if (isProviderTerminalRuntimeEvent(event)) yield* acknowledgeTerminal(event);
       if (
         (event.type === "runtime.error" || event.type === "turn.completed") &&
         event.payload?.usageLimit &&
@@ -5170,9 +5207,17 @@ const make = Effect.gen(function* () {
                   ? Effect.void
                   : // A launch can need an elicitation queued behind this event. Never
                     // wait on its lock in the shared worker; retry the durable receipt.
-                    providerTerminalEventRepository.record(
-                      input.event as import("../../persistence/Services/ProviderTerminalEvents.ts").ProviderTerminalRuntimeEvent,
-                    ),
+                    providerTerminalEventRepository
+                      .record(
+                        input.event as import("../../persistence/Services/ProviderTerminalEvents.ts").ProviderTerminalRuntimeEvent,
+                      )
+                      .pipe(
+                        Effect.andThen(
+                          input.event.type === "turn.completed"
+                            ? threadBackgroundWork.recordProviderEvent(input.event)
+                            : Effect.void,
+                        ),
+                      ),
               ),
             )
           : processInput(input),

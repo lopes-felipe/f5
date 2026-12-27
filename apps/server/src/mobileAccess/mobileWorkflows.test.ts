@@ -26,6 +26,39 @@ function fixture(reviewerStatus: "completed" | "running" = "completed", deleted 
   return { review, model };
 }
 
+it.each([
+  ["implementing", "work", "Implementation", "Waiting for background tasks"],
+  ["applying_reviews", "results", "Apply Reviews", "Processing background task results"],
+])(
+  "keeps the implementation thread available while %s",
+  (status, waitingReason, label, display) => {
+    const { model } = fixture();
+    const branch = { status: "revised", reviews: [] };
+    const waiting = {
+      ...model,
+      codeReviewWorkflows: [],
+      threads: [{ id: "render", projectId: "project" }],
+      planningWorkflows: [
+        {
+          id: "planning",
+          projectId: "project",
+          title: "Render",
+          updatedAt,
+          branchA: { ...branch, branchId: "a" },
+          branchB: { ...branch, branchId: "b" },
+          merge: { status: "merged" },
+          implementation: { threadId: "render", status, waitingReason, codeReviews: [] },
+        },
+      ],
+    } as unknown as OrchestrationReadModel;
+    expect(listMobileWorkflows(waiting).workflows[0]?.stages.at(-1)).toMatchObject({
+      label,
+      status: display,
+      threadId: "render",
+    });
+  },
+);
+
 it("offers consolidation retries only after every reviewer completes and filters deleted projects", () => {
   expect(listMobileWorkflows(fixture().model).workflows[0]?.canRetry).toBe(true);
   expect(listMobileWorkflows(fixture("running").model).workflows[0]?.canRetry).toBe(false);

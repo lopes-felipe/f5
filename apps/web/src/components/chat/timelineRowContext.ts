@@ -192,6 +192,7 @@ export interface TimelineRowActions {
  * actions). A change re-renders every row, so per-row inputs stay out of it.
  */
 export interface TimelineRowContextValue {
+  stageDeclarationMessageIds?: readonly MessageId[] | undefined;
   approvalActions?: TimelineApprovalActions | undefined;
   threadId: ThreadId | null;
   nativeSessionCapabilities: ProviderSessionCapabilities | null;

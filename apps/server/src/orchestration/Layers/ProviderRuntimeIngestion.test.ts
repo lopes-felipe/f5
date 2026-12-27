@@ -92,6 +92,7 @@ import {
 import { UsageFactRepositoryLive } from "../../persistence/Layers/UsageFacts.ts";
 import { UsageFactRepository } from "../../persistence/Services/UsageFacts.ts";
 import { ThreadBackgroundWorkLive } from "./ThreadBackgroundWork.ts";
+import { ThreadBackgroundWork } from "../Services/ThreadBackgroundWork.ts";
 import { buildClaudeFileChangeStructuredChanges } from "../../provider/Layers/claudeFileChangePatch.ts";
 import { ThreadCommandExecutionQueryLive } from "./ThreadCommandExecutionQuery.ts";
 import { ThreadFileChangeQueryLive } from "./ThreadFileChangeQuery.ts";
@@ -279,6 +280,7 @@ describe("ProviderRuntimeIngestion", () => {
     | OrchestrationEngineService
     | ProviderRuntimeIngestionService
     | ProviderSessionDirectory
+    | ThreadBackgroundWork
     | ThreadCommandExecutionQuery
     | ThreadFileChangeQuery
     | UsageFactRepository
@@ -527,6 +529,7 @@ describe("ProviderRuntimeIngestion", () => {
     return {
       engine,
       providerService: provider.service,
+      backgroundWork: await runtime.runPromise(Effect.service(ThreadBackgroundWork)),
       startingIdentities: provider.startingIdentities,
       emit: provider.emit,
       providerSessionDirectory,
@@ -1665,6 +1668,7 @@ describe("ProviderRuntimeIngestion", () => {
           createdAt: at,
         }),
       );
+      const notified = vi.spyOn(harness.backgroundWork, "terminalApplied");
       // The origin cache also handles source exits without a turn id.
       for (const type of ["session.exited", "turn.completed"] as const) {
         const event = {
@@ -1680,6 +1684,7 @@ describe("ProviderRuntimeIngestion", () => {
         harness.emit(event);
         await harness.drain();
       }
+      expect(notified.mock.calls).toEqual([[threadId], [threadId]]);
       const current = (await Effect.runPromise(harness.engine.getReadModel())).threads.find(
         (thread) => thread.id === threadId,
       )!;
@@ -6302,6 +6307,65 @@ describe("ProviderRuntimeIngestion", () => {
     expect(message?.text).toBe("hello");
     expect(message?.streaming).toBe(false);
   });
+
+  it.each([true, false])(
+    "scopes background storage failure fences to active implementations (owned=%s)",
+    async (owned) => {
+      const harness = await createHarness();
+      const engine = await runtime!.runPromise(Effect.service(OrchestrationEngineService));
+      const getReadModel = engine.getReadModel;
+      if (owned)
+        vi.spyOn(engine, "getReadModel").mockImplementation(() =>
+          getReadModel().pipe(
+            Effect.map((model) => ({
+              ...model,
+              planningWorkflows: [
+                {
+                  implementation: { threadId: asThreadId("thread-1"), status: "implementing" },
+                } as OrchestrationReadModel["planningWorkflows"][number],
+              ],
+            })),
+          ),
+        );
+      const fenced: string[] = [];
+      Object.assign(harness.providerService, {
+        requireHistoryReconciliation: (event: ProviderRuntimeEvent) =>
+          Effect.sync(() => {
+            fenced.push(event.eventId);
+          }),
+      });
+      const record = vi
+        .spyOn(harness.backgroundWork, "recordProviderEvent")
+        .mockReturnValueOnce(Effect.die("unavailable"));
+      const turnId = asTurnId("background-history");
+      const base = {
+        provider: "codex" as const,
+        createdAt: new Date().toISOString(),
+        threadId: asThreadId("thread-1"),
+        turnId,
+      };
+      harness.emit({
+        ...base,
+        type: "turn.started",
+        eventId: asEventId("start-ordinary"),
+        payload: {},
+      });
+      harness.emit({
+        ...base,
+        type: "task.started",
+        eventId: asEventId("start-task"),
+        payload: { taskId: "shell", taskType: "shell" },
+      });
+      await waitForThread(
+        harness.engine,
+        (thread) =>
+          thread.session?.activeTurnId === turnId &&
+          thread.activities.some((a) => a.id === "start-task"),
+      );
+      expect(record.mock.calls[0]?.[0].type).toBe(owned ? "turn.started" : "task.started");
+      expect(fenced).toEqual(owned ? ["start-ordinary"] : []);
+    },
+  );
 
   it("finalizing an already completed message never fences history", async () => {
     const harness = await createHarness();

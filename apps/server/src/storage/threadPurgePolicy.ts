@@ -71,6 +71,8 @@ export const threadPurgePolicy: Readonly<
   provider_handoff_state: { kind: "explicit" },
   orchestration_event_compaction: { kind: "explicit" },
   provider_submission_provenance: { kind: "explicit" },
+  workflow_background_launches: { kind: "explicit" },
+  workflow_background_turns: { kind: "explicit" },
   provider_terminal_events: { kind: "explicit" },
   provider_turn_deliveries: { kind: "explicit" },
   native_operations: { kind: "explicit" },
@@ -180,6 +182,10 @@ export const threadPurgeHandlers = {
     sql`DELETE FROM pr_hub_reply_drafts WHERE rowid IN (SELECT rowid FROM pr_hub_reply_drafts WHERE thread_id = ${threadId} LIMIT 500) RETURNING rowid`,
   provider_submission_provenance: (sql: SqlClient.SqlClient, threadId: ThreadId) =>
     sql`DELETE FROM provider_submission_provenance WHERE rowid IN (SELECT rowid FROM provider_submission_provenance WHERE thread_id = ${threadId} LIMIT 500) RETURNING rowid`,
+  workflow_background_launches: (sql: SqlClient.SqlClient, threadId: ThreadId) =>
+    sql`DELETE FROM workflow_background_launches WHERE rowid IN (SELECT rowid FROM workflow_background_launches WHERE thread_id = ${threadId} LIMIT 500) RETURNING rowid`,
+  workflow_background_turns: (sql: SqlClient.SqlClient, threadId: ThreadId) =>
+    sql`DELETE FROM workflow_background_turns WHERE rowid IN (SELECT rowid FROM workflow_background_turns WHERE thread_id = ${threadId} LIMIT 500) RETURNING rowid`,
   next_turn_queue_orphaned_attachments: (sql: SqlClient.SqlClient, threadId: ThreadId) =>
     sql`DELETE FROM next_turn_queue_orphaned_attachments WHERE rowid IN (SELECT rowid FROM next_turn_queue_orphaned_attachments WHERE thread_id = ${threadId} LIMIT 500) RETURNING rowid`,
   next_turn_queue_quarantine: (sql: SqlClient.SqlClient, threadId: ThreadId) =>

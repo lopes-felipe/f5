@@ -109,12 +109,15 @@ export function withWorkflowModelSelectionGuard(
 ): OrchestrationEngineShape {
   return {
     ...orchestrationEngine,
-    dispatch: (command) => {
+    dispatch: (command, guard) => {
       if (command.type !== "thread.turn.start") {
-        return orchestrationEngine.dispatch(command);
+        return orchestrationEngine.dispatch(command, guard);
       }
       return Effect.flatMap(getProviders, (providers) =>
-        orchestrationEngine.dispatch(resolveAvailableWorkflowTurnCommand(command, providers)),
+        orchestrationEngine.dispatch(
+          resolveAvailableWorkflowTurnCommand(command, providers),
+          guard,
+        ),
       );
     },
   };

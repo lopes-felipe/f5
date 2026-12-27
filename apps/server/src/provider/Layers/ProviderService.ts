@@ -777,13 +777,18 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
         .pipe(
           Effect.tap(() =>
             Effect.sync(() => {
-              if (extra?.sessionGeneration !== undefined)
+              if (extra?.sessionGeneration !== undefined) {
                 sessionEventIdentities.set(threadId, {
                   instanceId:
                     session.providerInstanceId ??
                     defaultInstanceIdForDriver(ProviderDriverKind.make(session.provider)),
                   generation: extra.sessionGeneration,
                 });
+                // A retired fence must not reappear when the replacement stops.
+                const marker = incompleteHistoryFallbacks.get(threadId);
+                if (marker && marker.generation >= 0 && marker.generation < extra.sessionGeneration)
+                  incompleteHistoryFallbacks.delete(threadId);
+              }
               if (session.status === "closed") sessionEventIdentities.delete(threadId);
             }),
           ),
@@ -980,6 +985,18 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
         eventId: string;
       }
     >();
+    const matchingHistoryFallback = (
+      threadId: ThreadId,
+      current = currentMcpIdentity(threadId),
+    ) => {
+      const marker = incompleteHistoryFallbacks.get(threadId);
+      // Losing the live binding alone cannot prove that a new session took over.
+      if (!current || !marker) return marker;
+      return marker.instanceId === current.instanceId &&
+        (marker.generation === current.generation || marker.generation < 0)
+        ? marker
+        : undefined;
+    };
     const rememberIncompleteHistory = (
       threadId: ThreadId,
       marker: { instanceId: ProviderInstanceId; generation: number; eventId: string },
@@ -2377,12 +2394,8 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
               const instanceId = resolveBindingInstanceId(binding);
               const generation = readPersistedSessionGeneration(binding.runtimePayload);
               const durable = readIncompleteHistory(binding.runtimePayload);
-              const fallback = incompleteHistoryFallbacks.get(input.threadId);
               const marker =
-                fallback?.instanceId === instanceId &&
-                (fallback.generation === generation || fallback.generation < 0)
-                  ? fallback
-                  : durable;
+                matchingHistoryFallback(input.threadId, { instanceId, generation }) ?? durable;
               if (!marker) return null;
               const current = { instanceId, generation, eventId: marker.eventId };
               if (input.action === "inspect") return current;
@@ -2795,11 +2808,12 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
               retryable: false,
               detail: "The provider session changed before dispatch.",
             });
-          const fallback = incompleteHistoryFallbacks.get(input.threadId);
           if (
             readIncompleteHistory(deliveryBinding.value.runtimePayload) ||
-            (fallback?.instanceId === resolveBindingInstanceId(deliveryBinding.value) &&
-              (fallback.generation === generation || fallback.generation < 0))
+            matchingHistoryFallback(input.threadId, {
+              instanceId: resolveBindingInstanceId(deliveryBinding.value),
+              generation,
+            })
           )
             return yield* new ProviderTurnDeliveryError({
               certainty: "not_sent",
@@ -4699,6 +4713,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
 
     return {
       requireHistoryReconciliation,
+      hasIncompleteHistory: (threadId: ThreadId) => !!matchingHistoryFallback(threadId),
       acknowledgeHistoryReconciliation,
       getStartingSessionIdentity: (threadId) => {
         const starting = startingSessions.get(threadId);

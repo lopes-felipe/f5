@@ -44,6 +44,7 @@ export function resolveWorkflowStepCardModel(input: {
   readonly includeActivity?: boolean | undefined;
 }): WorkflowStepCardModel {
   const { step, thread } = input;
+  const pill = thread ? resolveThreadStatusPillForThread(thread) : null;
   // The thread's actual model once it exists; the configured slot before.
   const model = thread
     ? {
@@ -60,7 +61,7 @@ export function resolveWorkflowStepCardModel(input: {
       : null;
   return {
     label: step.label,
-    pill: thread ? resolveThreadStatusPillForThread(thread) : null,
+    pill: step.waiting && pill?.label === "Completed" ? null : pill,
     model,
     activity:
       input.includeActivity && thread && step.state === "active"
@@ -101,7 +102,13 @@ export function WorkflowStepCard(props: {
   const activities = props.thread?.activities;
   const latestTurnId = props.thread?.latestTurn?.turnId;
   const memoizedActivity = useMemo(() => {
-    if (variant !== "card" || !activities || activities.length === 0 || step.state !== "active") {
+    if (
+      variant !== "card" ||
+      step.waiting ||
+      !activities ||
+      activities.length === 0 ||
+      step.state !== "active"
+    ) {
       return null;
     }
     const entries = deriveWorkLogEntries(activities, latestTurnId ?? undefined);
@@ -109,7 +116,7 @@ export function WorkflowStepCard(props: {
     if (!latest) return null;
     const heading = normalizedWorkEntryHeading(latest);
     return heading.length > 0 ? heading : null;
-  }, [activities, latestTurnId, step.state, variant]);
+  }, [activities, latestTurnId, step.state, step.waiting, variant]);
 
   const model = resolveWorkflowStepCardModel({
     step,
@@ -139,6 +146,13 @@ export function WorkflowStepCard(props: {
       telemetry.contextTokens !== null ||
       telemetry.isBottleneck);
 
+  const recoveryHint =
+    step.waiting && step.threadId ? (
+      <span className={cn("block text-2xs text-muted-foreground", variant === "card" && "ps-6")}>
+        Open the thread to check progress or ask the agent to verify a missing result by task ID.
+      </span>
+    ) : null;
+
   const content =
     variant === "card" ? (
       <>
@@ -146,7 +160,8 @@ export function WorkflowStepCard(props: {
           {status}
           <span
             className={cn(
-              "min-w-0 flex-1 truncate text-sm font-medium",
+              "min-w-0 flex-1 text-sm font-medium",
+              !step.waiting && "truncate",
               step.state === "skipped" && "line-through",
             )}
           >
@@ -154,6 +169,7 @@ export function WorkflowStepCard(props: {
           </span>
         </span>
         {modelChip ? <span className="flex min-w-0 ps-6">{modelChip}</span> : null}
+        {recoveryHint}
         {memoizedActivity ? (
           <span
             data-slot="workflow-step-activity"
@@ -189,8 +205,15 @@ export function WorkflowStepCard(props: {
     ) : (
       <>
         {status}
-        <span className={cn("min-w-0 flex-1 truncate", step.state === "skipped" && "line-through")}>
+        <span
+          className={cn(
+            "min-w-0 flex-1",
+            !step.waiting && "truncate",
+            step.state === "skipped" && "line-through",
+          )}
+        >
           {model.label}
+          {recoveryHint}
         </span>
         {modelChip}
       </>
@@ -202,6 +225,7 @@ export function WorkflowStepCard(props: {
       ? "flex min-w-0 flex-col gap-1.5 rounded-lg border bg-card p-2.5 shadow-xs/5"
       : "flex h-8 min-w-0 items-center gap-2 rounded-md px-2 text-sm",
     variant === "card" && (step.state === "error" ? "border-destructive/40" : "border-border"),
+    variant === "row" && step.waiting && "h-auto min-h-8 py-1",
     dimmed ? "text-muted-foreground" : "text-foreground",
     step.threadId ? "hover:bg-accent/60" : "cursor-default",
   );

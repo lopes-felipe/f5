@@ -98,6 +98,8 @@ export interface ClaudeThinkingTokenAccount {
  */
 
 export interface ClaudeTurnState {
+  observedTaskResults?: Set<string>;
+  unobservedTaskResults?: Set<string>;
   goalChecked?: boolean;
   userMessageUuids?: Set<string>;
   readonly synthetic?: boolean;
@@ -318,6 +320,7 @@ export interface ClaudeSessionContext {
   /** Background calls outlive content-block indexes and sometimes their task notification. */
   readonly pendingBackgroundToolResults: Map<string, ClaudeToolResultCorrelation>;
   readonly completedTaskNotifications: Map<string, string | undefined>;
+  readonly pendingTaskResults: Set<string>;
   readonly taskStates: Map<string, ClaudeTaskState>;
   readonly taskModelsByTool: Map<string, string>;
   readonly taskLaunchesByTool: Map<string, ClaudeSubagentLaunch>;

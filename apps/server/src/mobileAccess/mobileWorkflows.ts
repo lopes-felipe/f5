@@ -13,7 +13,11 @@ import {
   workflowParticipantLabel,
 } from "@t3tools/shared/workflowParticipants";
 import { Effect } from "effect";
-import { canRetryFailedPlanningWorkflow } from "@t3tools/shared/planningWorkflow";
+import {
+  canRetryFailedPlanningWorkflow,
+  implementationWaitingLabel,
+  implementationWaitingLabels,
+} from "@t3tools/shared/planningWorkflow";
 import { canRetryConsolidation, canRetryFailedReviewers } from "@t3tools/shared/workflowStatus";
 import type { WorkflowServiceShape } from "../orchestration/Services/WorkflowService.ts";
 import type { CodeReviewWorkflowServiceShape } from "../orchestration/Services/CodeReviewWorkflowService.ts";
@@ -96,8 +100,11 @@ function workflowRows(model: OrchestrationReadModel): Workflow[] {
             ...(workflow.implementation
               ? [
                   stage(
-                    "Implementation",
-                    workflow.implementation.status,
+                    workflow.implementation.status === "applying_reviews"
+                      ? "Apply Reviews"
+                      : "Implementation",
+                    implementationWaitingLabel(workflow.implementation) ??
+                      workflow.implementation.status,
                     workflow.implementation.threadId,
                   ),
                   ...workflow.implementation.codeReviews.map((review) =>
@@ -186,6 +193,7 @@ export function listMobileWorkflows(model: OrchestrationReadModel) {
     "implementing",
     "code_reviews_requested",
     "applying_reviews",
+    ...Object.values(implementationWaitingLabels),
   ]);
   const priority = (row: Workflow) =>
     row.stages.some((stage) => stage.needsAnswer)

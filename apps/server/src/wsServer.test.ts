@@ -1095,6 +1095,9 @@ describe("WebSocket Server", () => {
             start: () => Effect.void,
           }),
           Layer.succeed(threadBackgroundWorkModule.ThreadBackgroundWork, {
+            lifecycleChanges: Stream.empty,
+            terminalApplied: () => Effect.void,
+            readWorkflowWork: () => Effect.succeed({ launches: [], continuations: [] }),
             getOwnedEntries: () => Effect.succeed([]),
             recordProviderEvent: () => Effect.void,
             getSnapshot: Effect.succeed({
@@ -1511,6 +1514,9 @@ describe("WebSocket Server", () => {
           start: () => Effect.void,
         }),
         Layer.succeed(threadBackgroundWorkModule.ThreadBackgroundWork, {
+          lifecycleChanges: Stream.empty,
+          terminalApplied: () => Effect.void,
+          readWorkflowWork: () => Effect.succeed({ launches: [], continuations: [] }),
           getOwnedEntries: () => Effect.succeed([]),
           recordProviderEvent: () => Effect.void,
           getSnapshot: Effect.succeed({
