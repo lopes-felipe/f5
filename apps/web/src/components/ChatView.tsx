@@ -444,6 +444,7 @@ import { OlderActivityHistoryControl } from "./chat/OlderActivityHistoryControl"
 import { NewerMessageHistoryControl } from "./chat/NewerMessageHistoryControl";
 
 import { ChatHeader } from "./chat/ChatHeader";
+import { ThreadOrchestrator } from "./chat/ThreadOrchestrator";
 import { ChatStatusAnnouncer, deriveChatStatusOutcome } from "./chat/ChatStatusAnnouncer";
 import { TurnDetailAnnouncer } from "./chat/TurnDetailAnnouncer";
 import { stripMarkdownToPlainText } from "./sidebar/sidebarPeek";
@@ -8856,6 +8857,13 @@ export default memo(function ChatView({
               onToggleDiff={onToggleDiff}
             />
           </AppTitlebar>
+          {isServerThread && (!environmentId || environmentId === "local") && (
+            <ThreadOrchestrator
+              threadId={activeThread.id}
+              model={activeThread.model ?? "Choose a model"}
+              checkout={activeProject?.cwd ?? ""}
+            />
+          )}
 
           {threadFind.openThreadId === activeThread.id && isServerThread ? (
             <ThreadFindBar

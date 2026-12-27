@@ -7,6 +7,11 @@ import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 const disabledReasons = vi.hoisted(() => new Map<string, string | undefined>());
+const coordinator = vi.hoisted(() => ({ enabled: false, open: vi.fn() }));
+vi.mock("./ThreadOrchestrator", () => ({
+  useCoordinatorEnabled: () => coordinator.enabled,
+  openCoordinator: coordinator.open,
+}));
 
 vi.mock("../ui/toolbar-toggle", async (importOriginal) => {
   const original = await importOriginal<typeof import("../ui/toolbar-toggle")>();
@@ -106,6 +111,32 @@ function renderHeader(overrides: Partial<ChatHeaderProps> = {}, width = 900) {
 }
 
 describe("ChatHeader", () => {
+  it.each([false, true])("offers coordination only when enabled (%s)", async (enabled) => {
+    coordinator.enabled = enabled;
+    await page.viewport(900, 680);
+    const screen = await renderHeader({
+      threadActionItems: [
+        { id: "rename", label: "Rename thread" },
+        { id: "regenerate-title", label: "Regenerate title" },
+      ],
+    });
+    try {
+      await page.getByRole("button", { name: "Thread actions" }).click();
+      await expect.element(page.getByRole("menuitem", { name: "Rename thread" })).toBeVisible();
+      await expect.poll(() => getComputedStyle(page.getByRole("menu").element()).opacity).toBe("1");
+      await page.screenshot({
+        path: "../../../.playwright/screenshots/header-" + (enabled ? "after" : "before") + ".png",
+      });
+      const item = page.getByRole("menuitem", { name: "Start orchestrator…" });
+      if (enabled) {
+        await item.click();
+        expect(coordinator.open).toHaveBeenCalledWith("thread-1");
+      } else await expect.element(item).not.toBeInTheDocument();
+    } finally {
+      coordinator.enabled = false;
+      await screen.unmount();
+    }
+  });
   it("changes display density from the header", async () => {
     const previousSettings = readAppSettingsSnapshot();
     updateAppSettings(displayProfilePatchFor("detailed"));

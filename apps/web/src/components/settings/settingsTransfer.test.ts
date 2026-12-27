@@ -39,6 +39,7 @@ describe("settings transfer keys", () => {
       "textGenerators",
       "observability",
       "mobileAccess",
+      "experimentalThreadOrchestrator",
       "projectSettingsOverrides",
       "claudeProjectSettings",
       "worktreesDirectory",

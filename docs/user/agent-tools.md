@@ -2,6 +2,10 @@
 
 This guide covers the tools F5 hands to the agents it runs: MCP servers, skills, native provider inventories and project memory.
 
+An active [Thread Orchestrator](thread-orchestrator.md) decision turn also has
+`orchestrator_status`, `orchestrator_read_result` and `orchestrator_decide`. These tools use
+the authenticated coordinator session and only operate on its own run.
+
 ## How to
 
 1. Open **Settings → Tools → MCP servers** and click **Add server**.

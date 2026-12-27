@@ -1,3 +1,4 @@
+import { useCoordinatorEnabled, openCoordinator } from "./ThreadOrchestrator";
 import { ScheduledOriginBadge } from "../scheduled/ScheduledOriginBadge";
 import { ContextMenuIcon } from "../ContextMenuIcon";
 import { ThreadSettlementControl } from "../thread/ThreadSettlementControl";
@@ -223,6 +224,7 @@ export const ChatHeader = memo(function ChatHeader({
   "use memo";
   const [renamingThreadId, setRenamingThreadId] = useState<ThreadId | null>(null);
   const isRenaming = renamingThreadId === activeThreadId;
+  const coordinatorEnabled = useCoordinatorEnabled();
   const agentsWorkingLabel =
     liveAgentCount > 0
       ? `${liveAgentCount} ${liveAgentCount === 1 ? "agent" : "agents"} working`
@@ -614,6 +616,14 @@ export const ChatHeader = memo(function ChatHeader({
             <TooltipPopup side="bottom">Thread actions</TooltipPopup>
           </Tooltip>
           <MenuPopup side="bottom" align="end">
+            {coordinatorEnabled &&
+              isServerThread &&
+              (!activeEnvironmentId || activeEnvironmentId === "local") && (
+                <MenuItem onClick={() => openCoordinator(activeThreadId)}>
+                  <BotIcon aria-hidden="true" />
+                  Start orchestrator…
+                </MenuItem>
+              )}
             {threadActionItems.map((item) => (
               <ThreadActionMenuEntry
                 key={item.id}

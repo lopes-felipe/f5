@@ -17,6 +17,8 @@ export const SETTINGS_TRANSFER_DENIED_KEYS: ReadonlySet<string> = new Set([
   "textGenerators",
   "observability",
   "mobileAccess",
+  // Enabling autonomous execution is a per-profile choice.
+  "experimentalThreadOrchestrator",
   "environmentThemes",
   "environmentThemeSelection",
   "projectsRoot",

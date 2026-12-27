@@ -4,6 +4,9 @@ A workflow runs one piece of work through several agents, each on the provider, 
 reasoning effort you pick for its slot. F5 creates a thread for every stage, so you can open any
 step and read exactly what that agent did.
 
+To have an existing thread choose when to run a workflow and evaluate its result, see the
+[experimental Thread Orchestrator](thread-orchestrator.md).
+
 ![New workflow dialog with Feature, Code Review, Investigation and Document types and a model row per slot](../../assets/screenshots/new-workflow.png)
 
 ## How to

@@ -135,6 +135,8 @@ import {
   RECENT_THREAD_LIMIT,
 } from "./CommandPalette.logic";
 import { CommandPaletteResults, scrollCommandPaletteRowIntoView } from "./CommandPaletteResults";
+import { openCoordinator, useCoordinatorEnabled } from "./chat/ThreadOrchestrator";
+import { environmentForThreadId } from "../environmentCapabilities";
 import { useSettingsTransferRequest } from "./settings/settingsTransferRequest";
 import { useCommandPaletteSettingsItems } from "./useCommandPaletteSettingsItems";
 import { resolveSettingsNavigationSearch } from "./settings/settingsRouting";
@@ -893,6 +895,16 @@ function OpenCommandPaletteDialog(props: {
   }, [clearOpenIntent, openAddProjectFlow, openIntent]);
 
   const actionItems: Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> = [];
+  const coordinatorEnabled = useCoordinatorEnabled();
+  if (activeThread && coordinatorEnabled && environmentForThreadId(activeThread.id) === "local")
+    actionItems.push({
+      kind: "action",
+      value: "action:start-orchestrator",
+      searchTerms: ["coordinate", "orchestrator", "delegate"],
+      title: "Start orchestrator…",
+      icon: <SettingsIcon className={ITEM_ICON_CLASS} />,
+      run: async () => openCoordinator(activeThread.id),
+    });
   if (activeThread)
     actionItems.push({
       kind: "action",

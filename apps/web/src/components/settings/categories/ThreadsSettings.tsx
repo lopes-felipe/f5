@@ -10,6 +10,7 @@ import {
   getAppModelOptions,
   resolveAuxiliaryAppModelSelection,
 } from "../../../appSettings";
+import { useServerCapability } from "../../../protocolState";
 import { useSettings, useUpdateSettings } from "../../../hooks/useSettings";
 import { DEFAULT_UNIFIED_WEB_SETTINGS, pickSettings } from "../../../hooks/settingsSelection";
 import { serverConfigQueryOptions } from "../../../lib/serverReactQuery";
@@ -181,6 +182,8 @@ function KeepAwakeCard() {
 }
 
 function RuntimeSettings() {
+  const supported = useServerCapability("thread-orchestrator");
+  const orchestrator = useSettings((s) => s.experimentalThreadOrchestrator);
   const resumeActiveTurnsAfterRestart = useSettings(
     (settings) => settings.resumeActiveTurnsAfterRestart,
   );
@@ -238,6 +241,22 @@ function RuntimeSettings() {
           />
         }
       />
+      {supported && (
+        <SettingsRow
+          settingId="threads.orchestrator"
+          title="Thread Orchestrator (Experimental)"
+          description="Let an idle Codex or Claude thread coordinate research and workflows. You approve implementation and browser access. Turning this off pauses existing runs."
+          control={
+            <Switch
+              aria-label="Thread Orchestrator (Experimental)"
+              checked={orchestrator}
+              onCheckedChange={(value) =>
+                void updateServerSettings({ experimentalThreadOrchestrator: value })
+              }
+            />
+          }
+        />
+      )}
       <SettingsRow
         title="Endpoint-safe commands"
         description="F5 refuses commands that endpoint-security software tends to flag when a Claude, Cursor, Antigravity, Grok or custom ACP agent asks to run them: listing every process, scanning another vendor's binary, reading ~/.ssh, ~/.claude or ~/.codex, or bulk-deleting outside the thread's folder. A refused command does not run. Claude is told why; the other agents only learn that the request was rejected. This is a guardrail, not a sandbox: it does not see commands an agent runs without asking F5, and Codex, OpenCode, Pi and Muse are not covered."

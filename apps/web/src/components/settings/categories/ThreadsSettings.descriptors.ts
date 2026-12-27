@@ -3,6 +3,14 @@ import type { SettingsItemDescriptor } from "../settingsSearch";
 
 export const THREADS_SETTINGS_DESCRIPTORS = [
   {
+    ...SETTINGS_ITEM_ROUTES["threads.orchestrator"],
+    binding: { key: "experimentalThreadOrchestrator" },
+    label: "Thread Orchestrator (Experimental)",
+    description: "Coordinate research and workflows from a local thread.",
+    keywords: ["delegate", "coordinator", "orchestrate"],
+    targetSelector: '[aria-label="Thread Orchestrator (Experimental)"]',
+  },
+  {
     ...SETTINGS_ITEM_ROUTES["threads.keep-awake"],
     binding: { key: "keepAwakeWhileAgentsWork" },
     label: "Keep the server awake while agents work",

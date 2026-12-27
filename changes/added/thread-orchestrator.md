@@ -1,0 +1,1 @@
+- Turn an idle local thread into an experimental coordinator for parallel research and workflows. Review results in chat, answer product questions and approve supervised work before it starts.

@@ -663,6 +663,7 @@ export const SETTINGS_ITEM_ROUTES = defineItemRoutes({
   "threads.snooze-options": {
     category: "general",
   },
+  "threads.orchestrator": { category: "agents" },
   "threads.resume-turns": {
     category: "agents",
     scope: "both",
