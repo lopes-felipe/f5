@@ -37,6 +37,8 @@ for (const scenario of [
   "steer",
   "stop",
   "child-input",
+  "delayed-turn-start",
+  "unrelated-turn",
 ] as const)
   describe(`Coordinator runtime · ${scenario}`, () => {
     it.effect("runs two children, survives restart and wakes once with ordered evidence", () =>
@@ -59,6 +61,7 @@ for (const scenario of [
           });
         yield* add(parent);
         const issued: ThreadTurnStartCommand[] = [];
+        const observingWake = yield* Queue.sliding<void>(1);
         // Recheck state on publication or delivery, including changes that raced the waiter.
         const changes = yield* Queue.sliding<void>(1);
         const signal = Queue.offer(changes, undefined).pipe(Effect.asVoid);
@@ -97,7 +100,15 @@ for (const scenario of [
             queue,
             host: {
               ...fake.shape,
-              getSubmission: (id) => queue.getBySubmissionId(id).pipe(Effect.orDie),
+              getSubmission: (id) =>
+                queue.getBySubmissionId(id).pipe(
+                  Effect.orDie,
+                  Effect.tap(() =>
+                    issued[3]?.commandId === id
+                      ? Queue.offer(observingWake, undefined)
+                      : Effect.void,
+                  ),
+                ),
             },
             roles: new Map(),
             local: true,
@@ -296,6 +307,31 @@ for (const scenario of [
         const first = scenario === "interruption" ? "Turn interrupted." : "first answer";
         assert.include(text, first);
         assert.isBelow(text.indexOf(first), text.indexOf("second answer"));
+        if (scenario === "delayed-turn-start" || scenario === "unrelated-turn") {
+          // Reconcile an accepted wake while the previous decision is still visible.
+          if (scenario === "unrelated-turn") {
+            const thread = fake.threads.find((t) => t.id === parent)!;
+            fake.threads = fake.threads.map((t) =>
+              t === thread
+                ? { ...t, latestTurn: { ...t.latestTurn!, turnId: TurnId.makeUnsafe("unrelated") } }
+                : t,
+            );
+          }
+          yield* PubSub.publish(fake.queueChanges, parent);
+          yield* Queue.take(observingWake);
+          yield* service.drain;
+          const observed = (yield* service.get(parent))!;
+          if (scenario === "unrelated-turn") {
+            assert.equal(observed.status, "paused");
+            assert.equal(observed.reason, "Turn ownership changed.");
+            return;
+          }
+          assert.equal(observed.status, "deciding");
+          assert.equal(observed.generation, 2);
+          yield* service.tool(parent, { name: "orchestrator_status", runId: run.runId });
+          service = make();
+          yield* service.start;
+        }
         assert.isTrue(yield* Effect.isFailure(service.tool(parent, delegate)));
         yield* service.tool(parent, {
           name: "orchestrator_decide",

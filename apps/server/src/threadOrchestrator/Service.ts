@@ -191,8 +191,16 @@ export function makeCoordinator(deps: Options) {
             turn = c.turnId;
             lineage.push(turn);
           }
-        if (latest.turnId !== turn)
+        if (latest.turnId !== turn) {
+          // The delivery worker can accept a wake before turn.started reaches the
+          // snapshot captured by step(). An older delivery is not a takeover.
+          const previous = yield* sql`SELECT 1 FROM provider_turn_deliveries prev
+            JOIN provider_turn_deliveries owned ON owned.command_id=${predecessor}
+            WHERE prev.thread_id=${thread.id} AND prev.provider_turn_id=${latest.turnId}
+              AND prev.state='accepted' AND prev.rowid < owned.rowid LIMIT 1`;
+          if (previous.length) return { kind: "pending" } as const;
           return { kind: "hold", reason: "Turn ownership changed." } as const;
+        }
       }
       if (!latest.processingQuiescedAt) return { kind: "pending" } as const;
       if (latest.state !== "completed")
