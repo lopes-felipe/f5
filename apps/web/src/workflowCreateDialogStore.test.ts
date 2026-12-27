@@ -16,5 +16,8 @@ it("owns one draft and never restores removed context", () => {
   state().close();
   state().open(other);
   expect(state()).toMatchObject({ revision: revision + 1, continuation: null, destination: null });
+  state().open(other);
+  state().open(projectId);
+  expect(state()).toMatchObject({ projectId: other, revision: revision + 1 });
   state().close();
 });

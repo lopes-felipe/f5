@@ -18,6 +18,7 @@ import {
   type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -440,6 +441,7 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
   const [projectChangeNote, setProjectChangeNote] = useState<string | null>(null);
   /** Bumped on every project change so late file-tree authorizations can tell they are stale. */
   const projectGenerationRef = useRef(0);
+  const [editorRevision, setEditorRevision] = useState(0);
   /** Path-less files still uploading; the workflow cannot start until they land as paths. */
   const [pendingAttachmentCount, setPendingAttachmentCount] = useState(0);
   /** Bumped on reset, project change and close so late uploads can tell they are stale. */
@@ -599,13 +601,6 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
   const parsedMaxCostUsd = maxCostUsd.trim().length > 0 ? Number(maxCostUsd) : null;
   const validMaxCostUsd =
     parsedMaxCostUsd === null || (Number.isFinite(parsedMaxCostUsd) && parsedMaxCostUsd > 0);
-  useEffect(() => {
-    if (profileInvalid) props.onOpenChange(false);
-    else if (scope === "changed") {
-      props.onRemoveContinuation?.();
-      setProjectChangeNote("Transferred context was removed because its workspace changed.");
-    }
-  }, [profileInvalid, scope, props.onOpenChange, props.onRemoveContinuation]);
   const title = source
     ? continuationTitle(source, workflowType === "document" ? documentProfile.label : "Feature")
     : null;
@@ -823,11 +818,13 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
     [],
   );
 
-  const changeProject = (projectId: ProjectId) => {
-    if (projectId === props.projectId || submittingRef.current) return;
+  const clearWorkspaceReferences = () => {
     // A file-tree drop still authorizing against the old project must not land afterwards.
     projectGenerationRef.current += 1;
+    // Drop undo history containing mentions authorized for the old checkout.
+    setEditorRevision((revision) => revision + 1);
     attachmentGenerationRef.current += 1;
+    attachmentDraftIdRef.current = null;
     // File chips, @-mentions and the review branch belong to the old project's repository.
     // A file still attaching is dropped too, so it counts toward the note.
     const dropsFiles =
@@ -842,6 +839,27 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
     }
     setAttachedFilePaths([]);
     setReviewBranch("");
+    setError(null);
+    return { dropsFiles, dropsBranch };
+  };
+
+  const invalidateWorkspace = useEffectEvent(() => {
+    const { dropsFiles } = clearWorkspaceReferences();
+    props.onRemoveContinuation?.();
+    setProjectChangeNote(
+      dropsFiles
+        ? "Transferred context and file references were removed because the workspace changed."
+        : "Transferred context was removed because its workspace changed.",
+    );
+  });
+  useEffect(() => {
+    if (profileInvalid) props.onOpenChange(false);
+    else if (scope === "changed" && !submitting) invalidateWorkspace();
+  }, [profileInvalid, scope, submitting, props.onOpenChange]);
+
+  const changeProject = (projectId: ProjectId) => {
+    if (projectId === props.projectId || submittingRef.current) return;
+    const { dropsFiles, dropsBranch } = clearWorkspaceReferences();
     // Auto-post is opted into per project, so the new project's own choice applies.
     setAutoPostReview(savedAutoPostReview(projectId));
     setProjectChangeNote(
@@ -853,7 +871,6 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
             ? "The review branch was cleared for the new project."
             : null,
     );
-    setError(null);
     if (source)
       setProjectChangeNote((previous) =>
         ["Transferred context was removed for the new project.", previous]
@@ -1115,6 +1132,19 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
     focusPromptEditor();
   };
 
+  const dismissed = useRef(false);
+  const dismiss = () => {
+    if (submittingRef.current) {
+      if (source) return;
+      dismissed.current = true;
+      toastManager.add({
+        type: "info",
+        title: "Workflow creation is still in progress. Check the project sidebar for the result.",
+      });
+    }
+    props.onOpenChange(false);
+  };
+
   const onSubmit = async () => {
     if (submittingRef.current) return;
     submittingRef.current = true;
@@ -1235,6 +1265,7 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
         to: "/workflow/$workflowId" | "/investigation/$workflowId",
         workflowId: string,
       ) => {
+        if (dismissed.current) return;
         try {
           await navigate({ to, params: { workflowId } });
         } catch {
@@ -1267,6 +1298,7 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
           }
         }
         props.onWorkflowCreated?.(workflowId);
+        if (dismissed.current) return;
         reset();
         props.onOpenChange(false);
       };
@@ -1368,6 +1400,14 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
       }
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
+      if (dismissed.current) {
+        toastManager.add({
+          type: "error",
+          title: "Could not confirm workflow creation",
+          description: message,
+        });
+        return;
+      }
       setError(
         source &&
           /connection|timeout|timed out|disconnected|network|transport|socket/i.test(message)
@@ -1416,7 +1456,7 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
     <Dialog
       open={props.open}
       onOpenChange={(open) => {
-        if (!submittingRef.current) props.onOpenChange(open);
+        if (!open) dismiss();
       }}
     >
       <DialogPopup className="max-w-4xl" onKeyDownCapture={onDialogKeyDown}>
@@ -1594,6 +1634,7 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
                     </div>
                   ) : null}
                   <ComposerPromptEditor
+                    key={editorRevision}
                     ref={promptEditorRef}
                     className="min-h-32 text-sm"
                     value={requirementPrompt}
@@ -1967,7 +2008,7 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
           </div>
         </DialogPanel>
         <DialogFooter>
-          <Button disabled={submitting} variant="outline" onClick={() => props.onOpenChange(false)}>
+          <Button disabled={submitting && !!source} variant="outline" onClick={dismiss}>
             Cancel
           </Button>
           <Button onClick={() => void onSubmit()} disabled={submitting || !canSubmit}>

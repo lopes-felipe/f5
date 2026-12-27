@@ -2029,6 +2029,121 @@ describe("WorkflowCreateDialog", () => {
       }
     },
   );
+  it("clears mentions, saved and pending uploads when the checkout changes in place", async () => {
+    const project = useStore.getState().projects[0]!;
+    const snapshot = captureContinuation({
+      kind: "conversation",
+      selection: "latest",
+      projectId: project.id,
+      threadId: ThreadId.make("source"),
+      messageId: MessageId.make("response"),
+      turnId: TurnId.make("turn"),
+      title: "Upload",
+      profileId: null,
+      workspaceRoot: project.cwd,
+      environmentId: "local",
+      completedAt: "2026-12-27T16:32:00Z",
+      result: "Use retries.",
+      originalRequest: null,
+    });
+    function Host() {
+      const [attached, setAttached] = useState(true);
+      return (
+        <WorkflowCreateDialog
+          open
+          projectId={project.id}
+          onOpenChange={() => {}}
+          continuation={attached ? snapshot : null}
+          onRemoveContinuation={() => setAttached(false)}
+        />
+      );
+    }
+    const screen = await renderWithQueryClient(<Host />);
+    let finishUpload: (() => void) | undefined;
+    try {
+      await typeRequirementPrompt("Keep the text");
+      const transfer = new DataTransfer();
+      writeFileTreeDragMention(transfer, {
+        projectId: project.id,
+        workspaceIdentity: workspaceIdentityForRoot(project.id, project.cwd),
+        relativePath: "docs/AGENTS.md",
+      });
+      getRequirementEditorSurface().dispatchEvent(
+        new DragEvent("drop", {
+          bubbles: true,
+          cancelable: true,
+          dataTransfer: transfer,
+        }),
+      );
+      await vi.waitFor(() =>
+        expect(document.querySelector("[data-composer-mention-chip]")).toBeTruthy(),
+      );
+      const file = new File(["png"], "image.png", { type: "image/png" });
+      pasteFilesOnRequirement([file]);
+      await expect
+        .element(page.getByRole("button", { name: "Remove " + FIRST_UPLOAD_PATH }))
+        .toBeVisible();
+      const second = "00000000-0000-4000-8000-000000000002";
+      nativeApiMocks.uploadAttachment.mockImplementationOnce(async (_, threadId, next) => {
+        await new Promise<void>((resolve) => {
+          finishUpload = resolve;
+        });
+        return uploadRecord(threadId, next, second);
+      });
+      pasteFilesOnRequirement([file]);
+      await vi.waitFor(() => expect(finishUpload).toBeDefined());
+      useStore.setState({ projects: [{ ...project, cwd: "/replacement" }] });
+      await expect.element(page.getByText(/file references were removed because/)).toBeVisible();
+      expect(nativeApiMocks.discardMaterialized).toHaveBeenCalledWith({
+        uploadIds: [FIRST_UPLOAD_ID],
+      });
+      finishUpload?.();
+      await vi.waitFor(() =>
+        expect(nativeApiMocks.discardMaterialized).toHaveBeenCalledWith({ uploadIds: [second] }),
+      );
+      expect(
+        document.querySelector("[data-composer-mention-chip],[data-slot=file-chip]"),
+      ).toBeNull();
+      expect(getRequirementEditorSurface().textContent).toContain("Keep the text");
+      nativeApiMocks.authorizeEntry.mockClear();
+      createWorkflowButton().click();
+      await vi.waitFor(() => expect(nativeApiMocks.createRun).toHaveBeenCalledOnce());
+      expect(nativeApiMocks.authorizeEntry).not.toHaveBeenCalled();
+      expect(nativeApiMocks.createWorkflow.mock.calls[0]?.[0].requirementPrompt).not.toMatch(
+        /attached_files|Use retries/,
+      );
+    } finally {
+      finishUpload?.();
+      await screen.unmount();
+    }
+  });
+
+  it("lets an ordinary draft close while submission is pending without closing another draft later", async () => {
+    const close = vi.fn();
+    let finish!: (value: { workflowId: string }) => void;
+    nativeApiMocks.createWorkflow.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const screen = await renderWithQueryClient(
+      <WorkflowCreateDialog open projectId={ProjectId.make("project-1")} onOpenChange={close} />,
+    );
+    try {
+      await typeRequirementPrompt("Create once");
+      createWorkflowButton().click();
+      await vi.waitFor(() => expect(finish).toBeDefined());
+      await page.getByRole("button", { name: "Cancel", exact: true }).click();
+      expect(close).toHaveBeenCalledWith(false);
+      finish({ workflowId: "created-once" });
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      expect(close).toHaveBeenCalledOnce();
+      expect(nativeApiMocks.createRun).toHaveBeenCalledOnce();
+    } finally {
+      await screen.unmount();
+    }
+  });
   it("blocks a stale backend, retains context on rejection and closes on profile mismatch", async () => {
     const projectId = ProjectId.make("project-1");
     const continuation = captureContinuation({

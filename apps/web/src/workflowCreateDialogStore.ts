@@ -35,7 +35,9 @@ export const useWorkflowCreateDialogStore = create<WorkflowCreateDialogStore>((s
   revision: 0,
   open: (projectId) =>
     set((state) =>
-      state.destination ? state : { projectId, revision: state.revision + 1, continuation: null },
+      state.projectId !== null
+        ? state
+        : { projectId, revision: state.revision + 1, continuation: null },
     ),
   openContinuation: (destination, continuation) =>
     set((state) =>
