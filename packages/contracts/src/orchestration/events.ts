@@ -537,6 +537,7 @@ export const ThreadSessionSetPayload = Schema.Struct({
   threadId: ThreadId,
   session: OrchestrationSession,
   settledTurnId: Schema.optional(TurnId),
+  settledTurnOutcome: Schema.optional(Schema.Literal("interrupted")),
   usageFact: Schema.optional(UsageTurnFact),
 });
 

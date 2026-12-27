@@ -25,6 +25,17 @@ const session = (status: OrchestrationSession["status"]): OrchestrationSession =
   usageLimit: null,
   updatedAt: "2026-10-19T00:00:01Z",
 });
+it("keeps an interrupted response unsuccessful when its session becomes ready", () => {
+  const payload = {
+    session: session("ready"),
+    settledTurnId: turn.turnId,
+    settledTurnOutcome: "interrupted" as const,
+  };
+  expect(projectLatestTurnSession(turn, payload)?.state).toBe("interrupted");
+  expect(projectLatestTurnSession(turn, { ...payload, settledTurnId: TurnId.make("old") })).toBe(
+    turn,
+  );
+});
 it.each(["ready", "error", "stopped"] as const)(
   "settles only the matching running turn on %s",
   (status) => {

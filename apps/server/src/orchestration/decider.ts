@@ -2484,7 +2484,14 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
                   : null,
             authFailure: carryAuthFailure(session, previous.session),
           },
-          ...(command.settledTurnId !== undefined ? { settledTurnId: command.settledTurnId } : {}),
+          ...(command.settledTurnId !== undefined
+            ? {
+                settledTurnId: command.settledTurnId,
+                ...(command.settledTurnOutcome
+                  ? { settledTurnOutcome: command.settledTurnOutcome }
+                  : {}),
+              }
+            : {}),
           ...(command.usageFact !== undefined ? { usageFact: command.usageFact } : {}),
         },
       };

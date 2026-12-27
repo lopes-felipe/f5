@@ -2013,6 +2013,60 @@ describe("ProviderRuntimeIngestion", () => {
     expect(receipts).toEqual([{ appliedAt: null, attempt: 1 }]);
   });
 
+  it.each(["interrupted", "cancelled", "aborted"] as const)(
+    "keeps partial output unsuccessful after Stop and %s",
+    async (outcome) => {
+      const harness = await createHarness({ settings: { enableAssistantStreaming: true } });
+      const threadId = asThreadId("thread-1"),
+        turnId = asTurnId("partial");
+      const base = {
+        threadId,
+        turnId,
+        provider: "codex" as const,
+        createdAt: new Date().toISOString(),
+      };
+      harness.emit({ ...base, type: "turn.started", eventId: asEventId("start"), payload: {} });
+      await waitForThread(harness.engine, (t) => t.session?.activeTurnId === turnId);
+      harness.emit({
+        ...base,
+        type: "content.delta",
+        eventId: asEventId("partial"),
+        itemId: asItemId("item"),
+        payload: { streamKind: "assistant_text", delta: "Partial output" },
+      });
+      await harness.drain();
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.turn.interrupt",
+          threadId,
+          commandId: CommandId.make("stop"),
+          createdAt: new Date().toISOString(),
+        }),
+      );
+      const terminal = {
+        ...base,
+        createdAt: new Date().toISOString(),
+        eventId: asEventId("stop-done"),
+      };
+      harness.emit(
+        outcome === "aborted"
+          ? { ...terminal, type: "turn.aborted", payload: { reason: "Interrupted by user." } }
+          : { ...terminal, type: "turn.completed", payload: { state: outcome } },
+      );
+      await harness.drain();
+      const thread = (await Effect.runPromise(harness.engine.getReadModel())).threads[0]!;
+      const rows = await Effect.runPromise(
+        harness.sql`SELECT state FROM projection_turns WHERE thread_id=${threadId} AND turn_id=${turnId}`,
+      );
+      expect
+        .soft(thread.messages.some((m) => m.text === "Partial output" && !m.streaming))
+        .toBe(true);
+      expect.soft(thread.latestTurn?.state).toBe("interrupted");
+      expect.soft(rows).toEqual([{ state: "interrupted" }]);
+      expect(thread.session?.status).toBe("ready");
+    },
+  );
+
   it("retains a terminal receipt when late assistant finalization fails", async () => {
     const harness = await createHarness();
     const threadId = asThreadId("thread-1");

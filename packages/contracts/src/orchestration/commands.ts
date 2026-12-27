@@ -784,6 +784,7 @@ export const ThreadSessionSetCommand = Schema.Struct({
   threadId: ThreadId,
   session: OrchestrationSession,
   settledTurnId: Schema.optional(TurnId),
+  settledTurnOutcome: Schema.optional(Schema.Literal("interrupted")),
   usageFact: Schema.optional(UsageTurnFact),
   /**
    * Re-binds the session the thread already runs. The decider keeps the turn

@@ -2246,6 +2246,7 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
           if (runningTurn.value.state !== "running") {
             if (
               event.payload.session.status === "ready" &&
+              !event.payload.settledTurnOutcome &&
               canRepairErroredTurnFromSuccessfulSettlement(
                 runningTurn.value,
                 event.payload.settledTurnId,
@@ -2268,7 +2269,7 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
 
           const terminalState =
             event.payload.session.status === "ready"
-              ? "completed"
+              ? (event.payload.settledTurnId && event.payload.settledTurnOutcome) || "completed"
               : event.payload.session.status === "error"
                 ? "error"
                 : "interrupted";

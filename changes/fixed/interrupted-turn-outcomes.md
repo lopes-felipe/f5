@@ -1,0 +1,1 @@
+- Keep partial assistant output visible after Stop and mark the interrupted turn unsuccessful.
