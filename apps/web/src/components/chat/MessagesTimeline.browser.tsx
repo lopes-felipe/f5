@@ -5040,6 +5040,26 @@ describe("MessagesTimeline working ribbon", () => {
     }
   });
 
+  it("restores focus on release even when the next animation frame is delayed", async () => {
+    const mounted = await mountWorkingTimeline();
+    const { host } = mounted;
+    try {
+      await grab(host);
+      // A resize can release the ribbon between frames. Focus belongs to the
+      // visible label as soon as React commits that change.
+      const frames = vi.spyOn(window, "requestAnimationFrame").mockReturnValue(0);
+      try {
+        mounted.api().setDockHeight(395);
+        await expectReleasedTo(host, () => grabButton(host));
+        expect(mounted.focusLost).not.toHaveBeenCalled();
+      } finally {
+        frames.mockRestore();
+      }
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
   it("re-measures when appearance settings change the root style", async () => {
     const mounted = await mountWorkingTimeline();
     const { host } = mounted;
