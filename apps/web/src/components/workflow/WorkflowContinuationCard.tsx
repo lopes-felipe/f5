@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { ChevronDownIcon } from "lucide-react";
-import type { WorkflowContinuation } from "../../lib/workflowContinuation";
+import { continuationOmissions, type WorkflowContinuation } from "../../lib/workflowContinuation";
 import { useStore } from "../../store";
 import { Button } from "../ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
@@ -56,6 +56,7 @@ export function WorkflowContinuationCard({
   disabled: boolean;
 }) {
   const navigate = useNavigate();
+  const omitted = continuationOmissions(source, include);
   const latest = source.kind === "conversation" && source.selection === "latest";
   const available = useStore((state) =>
     source.kind === "investigation"
@@ -131,7 +132,7 @@ export function WorkflowContinuationCard({
           <Inspector label="Inspect original request" text={source.originalRequest} />
         </>
       )}
-      {source.omitted.length > 0 && <p>Excluded source material — {source.omitted.join(", ")}.</p>}
+      {omitted.length > 0 && <p>Excluded source material — {omitted.join(", ")}.</p>}
       {source.neutralized && <p>F5 links or control tags were converted to plain text.</p>}
       <button
         className="text-left text-muted-foreground underline disabled:no-underline"

@@ -1,4 +1,5 @@
 import { backgroundWorkSessionIdentity } from "../../provider/backgroundWorkIdentity.ts";
+import { readCompletedReply } from "../completedReply.ts";
 import { withProviderThreadAccess } from "../../provider/providerThreadAccess.ts";
 import { makeOrphanedSessionExitedEvent } from "../../provider/orphanedTurnRecovery.ts";
 import { acpFileChanges } from "../../provider/acp/AcpFileChanges.ts";
@@ -2107,6 +2108,65 @@ describe("ProviderRuntimeIngestion", () => {
       expect(thread.session?.status).toBe("ready");
     },
   );
+
+  it("never selects commentary when final answer persistence fails after settlement", async () => {
+    const harness = await createHarness({ settings: { enableAssistantStreaming: true } });
+    const threadId = asThreadId("thread-1");
+    const turnId = asTurnId("finalizing");
+    const base = {
+      threadId,
+      turnId,
+      provider: "codex" as const,
+      createdAt: new Date().toISOString(),
+    };
+    harness.emit({ ...base, type: "turn.started", eventId: asEventId("start"), payload: {} });
+    await waitForThread(harness.engine, (t) => t.session?.activeTurnId === turnId);
+    for (const delta of ["Commentary", "Final answer"]) {
+      const item = { ...base, itemId: asItemId(delta) };
+      harness.emit({
+        ...item,
+        type: "content.delta",
+        eventId: asEventId(delta),
+        payload: { streamKind: "assistant_text", delta },
+      });
+      if (delta === "Commentary")
+        harness.emit({
+          ...item,
+          type: "item.completed",
+          eventId: asEventId("settled"),
+          payload: { itemType: "assistant_message", status: "completed" },
+        });
+    }
+    await harness.drain();
+    const sql = harness.sql;
+    const [early] = await Effect.runPromise(
+      sql<{
+        id: string;
+      }>`SELECT message_id AS id FROM projection_thread_messages WHERE text='Commentary' AND is_streaming=0`,
+    );
+    expect(early).toBeDefined();
+    await Effect.runPromise(sql`CREATE TRIGGER reject_final BEFORE INSERT ON projection_thread_messages
+      WHEN NEW.text='Final answer' AND NEW.is_streaming=0 BEGIN SELECT RAISE(ABORT,'finalization failed'); END`);
+    const event = {
+      ...base,
+      type: "turn.completed",
+      eventId: asEventId("done"),
+      payload: { state: "completed" },
+    } as const;
+    await Effect.runPromise(harness.providerTerminalEventRepository.record(event));
+    harness.emit(event);
+    await harness.drain();
+    expect(
+      (await Effect.runPromise(harness.engine.getReadModel())).threads[0]?.latestTurn?.state,
+    ).toBe("completed");
+    const read = (anchor?: MessageId) =>
+      Effect.runPromise(readCompletedReply(sql, threadId, asProjectId("project-1"), anchor));
+    expect((await read()).status).toBe("empty");
+    expect((await read(asMessageId(early!.id))).status).toBe("incomplete");
+    // Even if no streaming row is visible, the unacknowledged receipt fences the turn.
+    await Effect.runPromise(sql`DELETE FROM projection_thread_messages WHERE is_streaming=1`);
+    expect((await read()).status).toBe("empty");
+  });
 
   it("retains a terminal receipt when late assistant finalization fails", async () => {
     const harness = await createHarness();

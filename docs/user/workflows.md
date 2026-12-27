@@ -30,6 +30,8 @@ completed response, or under **Thread actions** for the latest successful reply.
 copy the response alone by default. Thread actions include the initiating request when F5 can
 verify it. Inspect the response and use **Close and choose another response** to go back.
 Older interrupted turns recorded as successful by earlier versions may still appear eligible.
+If the latest answer is still being saved or its history needs recovery, F5 skips that turn.
+Selecting an unfinished response directly never substitutes an earlier answer.
 
 The copy stays fixed if the source changes. Changing projects clears it. The new workflow uses
 the project's usual checkout. Source files, terminal captures, resource payloads, quotes and

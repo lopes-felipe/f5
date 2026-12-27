@@ -185,6 +185,7 @@ export async function captureConversation(
       ...(reply.hasAttachments ? ["attachments"] : []),
       ...(reply.requestOmitted ? ["original request (too large to load)"] : []),
     ],
+    reply.requestHasAttachments,
   );
 }
 

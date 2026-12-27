@@ -1,5 +1,5 @@
 const TRAILING_ATTACHED_FILES_BLOCK_PATTERN =
-  /\n*<attached_files>\n([\s\S]*?)\n<\/attached_files>\s*$/;
+  /^<attached_files>\n([\s\S]*?)\n<\/attached_files>\s*$/;
 const WINDOWS_DRIVE_PATH_PATTERN = /^[a-zA-Z]:[\\/]/;
 const UNC_PATH_PATTERN = /^\\\\/;
 
@@ -30,7 +30,10 @@ export function extractTrailingAttachedFiles(prompt: string): {
   promptText: string;
   filePaths: string[];
 } {
-  const match = TRAILING_ATTACHED_FILES_BLOCK_PATTERN.exec(prompt);
+  // The composer escapes tags in the JSON. An earlier literal opening tag
+  // belongs to the visible prompt, even if it has a matching closing tag.
+  const start = prompt.lastIndexOf("<attached_files>\n");
+  const match = start < 0 ? null : TRAILING_ATTACHED_FILES_BLOCK_PATTERN.exec(prompt.slice(start));
   if (!match) {
     return {
       promptText: prompt,
@@ -51,7 +54,7 @@ export function extractTrailingAttachedFiles(prompt: string): {
   }
 
   return {
-    promptText: prompt.slice(0, match.index).replace(/\n+$/, ""),
+    promptText: prompt.slice(0, start).replace(/\n+$/, ""),
     filePaths,
   };
 }

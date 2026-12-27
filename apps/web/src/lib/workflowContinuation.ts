@@ -38,43 +38,47 @@ type Source = Readonly<{
   );
 export type WorkflowContinuation = Source & {
   readonly omitted: readonly string[];
+  readonly requestOmitted: readonly string[];
   readonly neutralized: boolean;
 };
 
 export function captureContinuation(
   source: Source,
   exclusions: readonly string[] = [],
+  requestHasAttachments = false,
 ): WorkflowContinuation {
-  const omitted = new Set(exclusions);
-  const clean = (text: string) => {
-    const displayed = deriveDisplayedUserMessageState(text);
-    const attachments = displayed.attachedFilePaths.length > 0 || isImageOnlyBootstrapPrompt(text);
-    const resources = text.includes("<mcp_resources>", displayed.visibleText.length);
-    if (attachments) omitted.add("attachments");
-    if (displayed.contextCount) omitted.add("terminal captures");
-    if (resources) omitted.add("resources");
-    // Composer display also hides malformed trailing blocks. Preserve examples
-    // with no recognized payload and escape their delimiters as ordinary text.
-    const cleaned = normalizeReferenceMaterial(
-      displayed.contextCount
-        ? recallablePrompt(text)
-        : attachments || resources
-          ? displayed.visibleText
-          : text,
-    );
-    if (cleaned.quotes) omitted.add("quotes");
-    return cleaned;
-  };
-  const result = clean(source.result);
+  const result = normalizeReferenceMaterial(source.result);
   if (!result.text) throw new Error("This response has no completed text to transfer.");
-  const request = clean(source.originalRequest ?? "");
+  const text = source.originalRequest ?? "";
+  const displayed = deriveDisplayedUserMessageState(text);
+  const request = normalizeReferenceMaterial(
+    displayed.contextCount ? recallablePrompt(text) : displayed.visibleText,
+  );
+  const requestOmitted: string[] = [];
+  if (
+    requestHasAttachments ||
+    displayed.attachedFilePaths.length ||
+    isImageOnlyBootstrapPrompt(text)
+  )
+    requestOmitted.push("attachments");
+  if (displayed.contextCount) requestOmitted.push("terminal captures");
+  if (text.includes("<mcp_resources>", displayed.visibleText.length))
+    requestOmitted.push("resources");
+  if (request.quotes) requestOmitted.push("quotes");
   return {
     ...source,
     result: result.text,
     originalRequest: request.text || null,
-    omitted: [...omitted],
+    omitted: result.quotes ? [...exclusions, "quotes"] : exclusions,
+    requestOmitted,
     neutralized: result.neutralized || request.neutralized,
   };
+}
+
+export function continuationOmissions(source: WorkflowContinuation, includeRequest: boolean) {
+  return includeRequest && source.originalRequest
+    ? [...new Set([...source.omitted, ...source.requestOmitted])]
+    : source.omitted;
 }
 
 export function continuationTitle(source: WorkflowContinuation, label: string) {
@@ -94,7 +98,7 @@ export function continuationSections(source: WorkflowContinuation) {
     transferredContext({
       investigation: source.kind === "investigation",
       result: source.result,
-      omitted: source.omitted,
+      omitted: continuationOmissions(source, request !== null),
       request,
     });
   const resultOnly = format(null);

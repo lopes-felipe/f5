@@ -13,6 +13,7 @@ interface ReplyRow {
   originalRequest: string | null;
   requestOmitted: number;
   hasAttachments: number;
+  requestHasAttachments: number;
 }
 
 // A single SQLite snapshot. Walk turns in request order and probe the partial
@@ -36,13 +37,24 @@ export function completedReplySql(
     FROM projection_turns t
     WHERE t.thread_id=${threadId} AND t.turn_id IS NOT NULL AND t.state='completed'
       AND t.completed_at IS NOT NULL ${exact} AND reply_id IS NOT NULL
+      -- Session settlement can precede the last buffered message. A pending
+      -- receipt also covers output that has not reached the message table yet.
+      AND NOT EXISTS (SELECT 1 FROM provider_terminal_events e
+        WHERE e.thread_id=t.thread_id AND e.turn_id=t.turn_id AND e.applied_at IS NULL)
+      AND NOT EXISTS (SELECT 1 FROM provider_session_runtime r
+        WHERE r.thread_id=t.thread_id
+          AND json_extract(r.runtime_payload_json,'$.historyReconciliationRequired.eventId') IS NOT NULL
+          AND COALESCE(json_extract(r.runtime_payload_json,'$.historyReconciliationRequired.turnId'),t.turn_id)=t.turn_id)
+      AND t.turn_id NOT IN (SELECT turn_id FROM projection_thread_messages
+        WHERE thread_id=${threadId} AND role='assistant' AND is_streaming=1 AND turn_id IS NOT NULL)
     ORDER BY t.requested_at DESC,t.turn_id DESC LIMIT 1
    )
    SELECT c.turn_id AS "turnId",c.completed_at AS "completedAt",m.message_id AS "messageId",
      CASE WHEN length(CAST(m.text AS BLOB))<=${HISTORY_STREAM_BYTES} THEN m.text END AS text,
      CASE WHEN length(CAST(u.text AS BLOB))<=${HISTORY_STREAM_BYTES} THEN u.text END AS "originalRequest",
      length(CAST(u.text AS BLOB))>${HISTORY_STREAM_BYTES} AS "requestOmitted",
-     (COALESCE(u.attachments_json,'[]')!='[]' OR COALESCE(m.attachments_json,'[]')!='[]') AS "hasAttachments"
+     COALESCE(m.attachments_json,'[]')!='[]' AS "hasAttachments",
+     COALESCE(u.attachments_json,'[]')!='[]' AS "requestHasAttachments"
    FROM projection_threads s JOIN projection_projects p ON p.project_id=s.project_id
    LEFT JOIN chosen c ON 1
    LEFT JOIN projection_thread_messages m ON m.thread_id=s.thread_id AND m.message_id=c.reply_id
@@ -75,6 +87,7 @@ export function readCompletedReply(
       originalRequest: row.originalRequest,
       requestOmitted: !!row.requestOmitted,
       hasAttachments: !!row.hasAttachments,
+      requestHasAttachments: !!row.requestHasAttachments,
     };
     if (Buffer.byteLength(JSON.stringify(found)) <= HISTORY_STREAM_BYTES) return found;
     const withoutRequest = { ...found, originalRequest: null, requestOmitted: true };

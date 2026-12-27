@@ -312,6 +312,7 @@ export const CompletedReply = Schema.Union([
     originalRequest: Schema.NullOr(Schema.String),
     requestOmitted: Schema.Boolean,
     hasAttachments: Schema.Boolean,
+    requestHasAttachments: Schema.optional(Schema.Boolean),
   }),
 ]);
 export type CompletedReply = typeof CompletedReply.Type;

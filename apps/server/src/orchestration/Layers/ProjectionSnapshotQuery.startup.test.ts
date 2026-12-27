@@ -390,11 +390,28 @@ projectionSnapshotLayer("ProjectionSnapshotQuery lazy loading", (it) => {
         originalRequest: "Initial request",
         requestOmitted: false,
         hasAttachments: false,
+        requestHasAttachments: false,
       });
       assert.deepEqual((yield* read("message-1")).completedReply, page.completedReply);
       for (const id of ["early", "later", "thought", "missing"])
         assert.equal((yield* read(id)).completedReply?.status, "incomplete");
       assert.equal((yield* read(undefined, "other")).completedReply?.status, "unavailable");
+      yield* sql`UPDATE projection_thread_messages SET is_streaming=1 WHERE message_id='message-1'`;
+      assert.equal((yield* read("early")).completedReply?.status, "incomplete");
+      assert.equal((yield* read()).completedReply?.status, "empty");
+      yield* sql`UPDATE projection_thread_messages SET is_streaming=0 WHERE message_id='message-1'`;
+      yield* sql`INSERT INTO provider_session_runtime(thread_id,provider_name,adapter_key,status,last_seen_at,runtime_payload_json)
+        VALUES ('thread-1','codex','codex','ready','now','{"historyReconciliationRequired":{"eventId":"lost","turnId":"turn-1"}}')`;
+      assert.equal((yield* read()).completedReply?.status, "empty");
+      assert.equal((yield* read("message-1")).completedReply?.status, "incomplete");
+      yield* sql`UPDATE provider_session_runtime SET runtime_payload_json='{"historyReconciliationRequired":{"eventId":"other","turnId":"turn-2"}}'`;
+      yield* sql`UPDATE projection_thread_messages SET attachments_json='[{}]' WHERE message_id='question'`;
+      const withUpload = (yield* read()).completedReply;
+      assert.isTrue(
+        withUpload?.status === "found" &&
+          withUpload.requestHasAttachments &&
+          !withUpload.hasAttachments,
+      );
       yield* sql`UPDATE projection_turns SET pending_message_id='question' WHERE turn_id='turn-1'`;
       yield* sql`DELETE FROM provider_turn_deliveries WHERE delivery_id IN ('steer','start')`;
       yield* sql`UPDATE projection_thread_messages SET text=${"x".repeat(260000)} WHERE message_id='question'`;
