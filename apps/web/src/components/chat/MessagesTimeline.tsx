@@ -4671,7 +4671,17 @@ function sameTimelineRowExternalsInputs(
   const keys = Object.keys(right) as Array<keyof TimelineRowExternalsInputs>;
   return (
     keys.length === Object.keys(left).length &&
-    keys.every((key) => Object.is(left[key], right[key]))
+    keys.every((key) => {
+      if (Object.is(left[key], right[key])) return true;
+      // The rail is rebuilt on streamed text, even when the same answers
+      // are still eligible. Keep the fast path for content-only updates.
+      if (key !== "continuationIds") return false;
+      const before = left[key];
+      const after = right[key];
+      if (!before || !after || before.size !== after.size) return false;
+      for (const id of before) if (!after.has(id)) return false;
+      return true;
+    })
   );
 }
 

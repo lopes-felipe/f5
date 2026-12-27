@@ -5422,6 +5422,7 @@ describe("MessagesTimeline row stability", () => {
     }
     const inputs = externalsInputs({
       revertTurnCountByUserMessageId: new CountingMap([[user.id as MessageId, 0]]),
+      continuationIds: new Set(["previous-response"]),
     });
     const before = buildRows([user, assistant], cache);
     const externalsBefore = buildTimelineRowExternals(before, inputs, new Map());
@@ -5430,7 +5431,7 @@ describe("MessagesTimeline row stability", () => {
     const after = buildRows([user, makeAssistantEntry("row-assistant", "Hello there", 1)], cache);
     const externalsAfter = buildTimelineRowExternals(after, inputs, externalsBefore, {
       rows: before,
-      inputs,
+      inputs: { ...inputs, continuationIds: new Set(["previous-response"]) },
     });
     expect(externalsAfter).toBe(externalsBefore);
     expect(revertLookups).toBe(1);
