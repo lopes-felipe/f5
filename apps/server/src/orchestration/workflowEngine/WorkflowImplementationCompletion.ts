@@ -35,6 +35,7 @@ export function evaluateImplementationCompletion(input: {
   blocked: boolean;
   incomplete: boolean;
   launches: readonly WorkflowLaunch[];
+  contributing?: readonly TurnId[];
   delivered: readonly string[];
   /** Results already terminal when a resume or intervention started. These
    * require an explicit acknowledgment, unlike a delivered notification. */
@@ -65,7 +66,7 @@ export function evaluateImplementationCompletion(input: {
   const waiting = new Set(prior?.waiting);
   const processed = new Set(prior?.processed);
   const verified = new Map(prior?.verifiedOutcomes?.map(({ id, outcome }) => [id, outcome]));
-  const origins = new Set(turns);
+  const origins = new Set([...turns, ...(input.contributing ?? [])]);
   const owned = input.launches.filter(
     (task) => task.origin && origins.has(task.origin) && task.phase !== "parent",
   );
@@ -108,7 +109,7 @@ export function evaluateImplementationCompletion(input: {
           return error(`Unknown or ambiguous task ${ref}. Verify the task ID and retry.`);
         if (
           intent === "passive" &&
-          task.origin === turn.turnId &&
+          (task.origin === turn.turnId || task.outcome === "active") &&
           detachable.has(task.phase ?? "") &&
           !required.has(task.id) &&
           !resolved.has(task.id)
@@ -153,7 +154,19 @@ export function evaluateImplementationCompletion(input: {
       continue;
     }
     const delivered = task.consumer === turn.turnId || input.delivered.includes(task.id);
-    if (resolved.has(task.id) || (task.outcome === "completed" && task.started && delivered)) {
+    const deliberateStop =
+      task.outcome === "stopped" &&
+      task.started &&
+      (!task.needsResult || task.consumer === task.origin) &&
+      !retained &&
+      task.origin === turn.turnId &&
+      detachable.has(task.phase ?? "") &&
+      !required.has(task.id);
+    if (
+      resolved.has(task.id) ||
+      deliberateStop ||
+      (task.outcome === "completed" && task.started && delivered)
+    ) {
       processed.add(task.id);
       if (task.outcome !== "completed") verified.set(task.id, task.outcome);
       continue;

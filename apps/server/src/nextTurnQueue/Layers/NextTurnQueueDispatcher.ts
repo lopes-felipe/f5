@@ -928,6 +928,7 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
       ) {
         yield* store.softDelete({ itemId: item.itemId, expectedUpdatedAt: item.updatedAt });
         yield* publishChanged(threadId);
+        yield* notify(threadId);
         return;
       }
       const leaseOwner = `next-turn-queue:${process.pid}:${crypto.randomUUID()}`;

@@ -46,7 +46,8 @@ export function ownsResultSubmission(
             ? stage.implementationDispatchCommandId
             : stage.revisionDispatchCommandId) ?? null) &&
         stage.completion?.continuation?.commandId === command.commandId &&
-        stage.completion.turns.at(-1) === thread.latestTurn?.turnId &&
+        (stage.completion.turns.at(-1) === thread.latestTurn?.turnId ||
+          (thread.latestTurn?.state === "completed" && !!thread.latestTurn.processingQuiescedAt)) &&
         (stage.worktreePath === undefined || stage.worktreePath === thread.worktreePath) &&
         (stage.branch == null || stage.branch === thread.branch)
       );
@@ -65,7 +66,6 @@ const make = Effect.gen(function* () {
 
   const inspect = (id: ThreadId, origins: readonly TurnId[], after?: string, reviewHead?: TurnId) =>
     Effect.gen(function* () {
-      const evidence = yield* work.readWorkflowWork(id, origins);
       const fences = (yield* sql<{
         history: number;
         blocked: number;
@@ -87,8 +87,9 @@ const make = Effect.gen(function* () {
         commandId: string;
         human: number;
         available: string | null;
+        createdAt?: string;
       }>`SELECT d.provider_turn_id AS "turnId",
-      wt.available_results AS available,
+      wt.available_results AS available, d.created_at AS "createdAt",
       d.command_id AS "commandId", CASE WHEN p.source = 'human' THEN 1 ELSE 0 END AS human
       FROM provider_turn_deliveries d LEFT JOIN provider_submission_provenance p
       ON d.command_id = p.command_id AND d.thread_id = p.thread_id
@@ -96,8 +97,16 @@ const make = Effect.gen(function* () {
       WHERE d.thread_id = ${id} AND d.state = 'accepted' AND d.provider_turn_id IS NOT NULL
         AND (d.command_id LIKE 'resume:%' OR d.command_id LIKE 'usage-resume:%'
           OR (p.source = 'human' AND (d.created_at > ${after ?? null}
-            OR d.provider_turn_id = ${reviewHead ?? null})))
+            OR (${reviewHead ?? null} IS NOT NULL AND (d.provider_turn_id = ${reviewHead ?? null}
+              OR wt.rowid > (SELECT rowid FROM workflow_background_turns
+                WHERE thread_id = ${id} AND turn_id = ${origins[0] ?? null}))))))
       ORDER BY d.rowid`;
+      // Cumulative patches include interleaved human edits. Track their work
+      // independently of the turns allowed to declare the stage complete.
+      const contributing = reviewHead ? resumes.filter((r) => r.human).map((r) => r.turnId) : [];
+      const evidence = yield* work.readWorkflowWork(id, [
+        ...new Set([...origins, ...contributing]),
+      ]);
       const pending = native.pendingFor(id);
       return {
         ...evidence,

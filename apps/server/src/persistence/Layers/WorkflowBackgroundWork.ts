@@ -16,8 +16,20 @@ export interface WorkflowLaunch {
   readonly outcome: string;
   readonly needsResult: number;
   readonly consumer: TurnId | null;
+  readonly consumerOrder?: number | null;
   readonly started: number;
 }
+
+// A lost provider cannot finish a command or deliver a pending native wake.
+// Keep terminal evidence intact for repairs already verified by another turn.
+export const unfinishedLaunch = (sql: SqlClient.SqlClient) => sql`(outcome = 'active' OR (
+  handling IN ('native','queued-native') AND consumer IS NULL AND needs_result = 1
+  AND outcome IN ('completed','failed','stopped') AND NOT EXISTS (
+    SELECT 1 FROM projection_planning_workflows w,
+      json_each(w.workflow_json,'$.implementation.completion.processed') p
+    WHERE w.deleted_at IS NULL AND json_extract(w.summary_json,'$.implementation.threadId')
+      = workflow_background_launches.thread_id AND p.value = workflow_background_launches.activation_id
+  )))`;
 
 export function workflowBackgroundWork(sql: SqlClient.SqlClient) {
   const activeThreads = sql`
@@ -32,6 +44,9 @@ export function workflowBackgroundWork(sql: SqlClient.SqlClient) {
     JOIN (${activeThreads}) w USING(thread_id)
     WHERE l.outcome = 'active' AND w.archived_at IS NULL AND l.phase IS NOT 'parent'
       AND json_extract(stage,'$.status') <> 'error'
+      AND NOT EXISTS (SELECT 1 FROM provider_session_runtime s WHERE s.thread_id = l.thread_id
+        AND (s.status = 'stopped' OR s.provider_instance_id <> l.instance
+          OR json_extract(s.runtime_payload_json,'$.sessionGeneration') > l.generation))
       AND (l.phase IS NULL OR l.phase NOT IN ('monitor','monitor_mcp','plan','dream')
         OR l.activation_id IN (SELECT value FROM json_each(stage,'$.completion.required')))
       AND l.activation_id NOT IN (SELECT value FROM json_each(stage,'$.completion.passive'))
@@ -73,8 +88,10 @@ export function workflowBackgroundWork(sql: SqlClient.SqlClient) {
   const read = (threadId: ThreadId, origins: readonly TurnId[]) =>
     Effect.gen(function* () {
       if (!origins.length) return { launches: [], continuations: [] };
-      const launches =
-        yield* sql<WorkflowLaunch>`SELECT ${columns} FROM workflow_background_launches
+      const launches = yield* sql<WorkflowLaunch>`SELECT ${columns},
+          (SELECT t.rowid FROM workflow_background_turns t
+            WHERE t.thread_id = l.thread_id AND t.turn_id = l.consumer) AS "consumerOrder"
+          FROM workflow_background_launches l
         WHERE thread_id = ${threadId} AND origin IN ${sql.in(origins)} ORDER BY rowid`;
       const continuations = yield* sql<{
         source: TurnId;
@@ -105,20 +122,30 @@ export function workflowBackgroundWork(sql: SqlClient.SqlClient) {
       if ((event.type === "turn.started" || event.type === "turn.completed") && turnId) {
         const results = event.payload.backgroundResults;
         // Only the adapter can identify notifications delivered during a native turn.
-        if (results?.length)
-          yield* sql`UPDATE workflow_background_launches SET consumer = ${turnId}, needs_result = 1
+        if (results?.length) {
+          // Results seen during explicit sends are available to that turn,
+          // but cannot make a human question an automatic native continuation.
+          const explicit =
+            event.type === "turn.completed" && event.payload.resultTurn === "explicit";
+          yield* sql`UPDATE workflow_background_launches SET consumer = ${turnId}, needs_result = 1,
+            handling = CASE WHEN ${explicit ? 1 : 0} THEN 'workflow' ELSE handling END
             WHERE rowid IN (SELECT MAX(rowid) FROM workflow_background_launches
               WHERE thread_id = ${threadId} AND item_id IN ${sql.in(results)}
                 AND (generation IS ${generation} OR generation IS NULL)
                 AND (${instance} IS NULL OR instance IS ${instance}) AND handling = 'native'
               GROUP BY item_id)
             AND consumer IS NULL`;
+        }
+        if (event.type === "turn.completed" && event.payload.resultTurn === "superseded")
+          yield* sql`UPDATE workflow_background_launches SET outcome = 'interrupted', consumer = NULL,
+            needs_result = 1 WHERE thread_id = ${threadId} AND consumer = ${turnId}`;
       }
       if (event.type === "session.exited") {
         const changed =
           yield* sql`UPDATE workflow_background_launches SET outcome = 'interrupted', needs_result = 1
-          WHERE thread_id = ${threadId} AND (outcome = 'active' OR (handling = 'queued-native' AND consumer IS NULL))
-            AND (generation IS NULL OR generation IS ${generation}) RETURNING 1`;
+          WHERE thread_id = ${threadId} AND ${unfinishedLaunch(sql)}
+            AND (${generation} IS NULL OR generation IS NULL OR generation IS ${generation})
+            AND (${instance} IS NULL OR instance IS NULL OR instance IS ${instance}) RETURNING 1`;
         return changed.length > 0;
       }
       if (event.type === "turn.started" && turnId) {
@@ -129,7 +156,7 @@ export function workflowBackgroundWork(sql: SqlClient.SqlClient) {
           VALUES (${threadId},${turnId},${source},${generation},${instance},
             (SELECT json_group_array(activation_id) FROM workflow_background_launches
               WHERE thread_id = ${threadId} AND outcome <> 'active'
-                AND (needs_result = 1 OR outcome <> 'completed')))
+                AND (needs_result = 1 OR started = 0 OR outcome <> 'completed')))
           ON CONFLICT(thread_id, turn_id) DO UPDATE SET source_turn_id = COALESCE(source_turn_id,excluded.source_turn_id),
             generation = COALESCE(generation,excluded.generation), instance = COALESCE(instance,excluded.instance)`;
         const results = event.payload.backgroundResults ?? [];
@@ -194,7 +221,13 @@ export function workflowBackgroundWork(sql: SqlClient.SqlClient) {
         origin &&
         (yield* sql`SELECT 1 FROM workflow_background_turns WHERE
         thread_id = ${threadId} AND turn_id = ${origin} AND ended = 1`).length;
-      const needsResult = ended || disposition === "unobserved" || previous?.needsResult ? 1 : 0;
+      const needsResult =
+        ended ||
+        disposition === "unobserved" ||
+        previous?.needsResult ||
+        (!launch && !previous?.started)
+          ? 1
+          : 0;
       if (previous) {
         if (previous.outcome !== "active" && previous.started) {
           if (row.active || previous.outcome === outcome || previous.outcome === "unknown")

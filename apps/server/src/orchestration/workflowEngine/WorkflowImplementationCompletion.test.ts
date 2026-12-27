@@ -98,7 +98,9 @@ describe("implementation and Apply Reviews completion", () => {
     (handling) => {
       for (const outcome of ["stopped", "failed", "interrupted"]) {
         const launches = [{ ...shell, outcome, handling, needsResult: 0 }];
-        expect(evaluate({ launches }).kind).toBe("recoverable-error");
+        expect(evaluate({ launches }).kind).toBe(
+          outcome === "stopped" ? "ready" : "recoverable-error",
+        );
         expect(evaluate({ launches, output: output({ resolved: ["render"] }) }).kind).toBe("ready");
       }
     },

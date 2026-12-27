@@ -105,7 +105,8 @@ const make = Effect.gen(function* () {
         provider_instance_id = excluded.provider_instance_id,
         provider_session_identity = excluded.provider_session_identity,
         native_parent_session_id = COALESCE(projection_thread_background_work.native_parent_session_id, excluded.native_parent_session_id),
-        turn_id = CASE WHEN ${row.classification ?? null} IS NOT NULL THEN excluded.turn_id
+        turn_id = CASE WHEN ${row.classification ?? null} IS NOT NULL
+          THEN COALESCE(excluded.turn_id, projection_thread_background_work.turn_id)
           ELSE COALESCE(projection_thread_background_work.turn_id, excluded.turn_id) END,
         classification = CASE
           WHEN ${row.classification ?? null} IS NULL
@@ -323,7 +324,7 @@ const make = Effect.gen(function* () {
     Effect.gen(function* () {
       yield* sql`
         DELETE FROM projection_thread_background_work
-        WHERE active = 0 AND rowid IN (
+        WHERE (active = 0 OR NOT ${protectedLaunch}) AND rowid IN (
           SELECT rowid
           FROM (
             SELECT
@@ -339,7 +340,7 @@ const make = Effect.gen(function* () {
       `;
       yield* sql`
         DELETE FROM projection_thread_background_work
-        WHERE active = 0 AND rowid IN (
+        WHERE (active = 0 OR NOT ${protectedLaunch}) AND rowid IN (
           SELECT rowid
           FROM projection_thread_background_work
           ORDER BY active DESC, updated_at DESC, thread_id ASC, provider_work_item_id ASC

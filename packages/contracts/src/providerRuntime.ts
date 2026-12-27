@@ -402,6 +402,8 @@ const TurnStartedPayload = Schema.Struct({
 export type TurnStartedPayload = typeof TurnStartedPayload.Type;
 
 const TurnCompletedPayload = Schema.Struct({
+  /** Distinguish explicitly submitted turns and forced synthetic closure from a native wake. */
+  resultTurn: Schema.optional(Schema.Literals(["explicit", "superseded"])),
   backgroundResults: Schema.optional(Schema.Array(TrimmedNonEmptyStringSchema)),
   usageLimit: Schema.optional(RuntimeUsageLimit),
   state: RuntimeTurnState,

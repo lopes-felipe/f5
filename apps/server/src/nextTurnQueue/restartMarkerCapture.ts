@@ -1,4 +1,5 @@
 import { readPersistedActiveTurnId } from "../provider/orphanedTurnRecovery.ts";
+import { unfinishedLaunch } from "../persistence/Layers/WorkflowBackgroundWork.ts";
 import type { ProjectId, ProviderSession, ServerSettings, ThreadId } from "@t3tools/contracts";
 import { Effect } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
@@ -89,4 +90,8 @@ export const recoverRestartBackgroundWork = (input: {
         }),
       );
     }
+    // Completed Agents rows and missing bindings never fire the interruption trigger.
+    const live = [...input.liveThreadIds];
+    yield* sql`UPDATE workflow_background_launches SET outcome = 'interrupted', needs_result = 1
+      WHERE ${unfinishedLaunch(sql)} ${live.length ? sql`AND thread_id NOT IN ${sql.in(live)}` : sql``}`;
   });

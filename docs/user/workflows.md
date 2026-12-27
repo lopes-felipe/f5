@@ -102,9 +102,17 @@ For example, after verifying a task called `render`, the agent can end its respo
 An unrelated reply cannot finish the step. If the step fails, check the files and any interrupted
 commands before choosing **Retry**.
 
-An explicitly detached development server or passive monitor can stay running. Shell tasks
-otherwise count as required work. F5 can only track tasks the provider reports or the agent
-declares. Keep required commands in the foreground when the provider cannot report them.
+An intentionally detached development server or passive monitor can stay running. If the agent
+forgot to identify a detached service, ask it to confirm the service is optional and end its
+reply with a `workflow_stage` block containing `{"passive":["service-task-id"]}`. A task
+explicitly marked required cannot become passive.
+
+F5 keeps quiet builds and renders running while their provider session is live. If a required
+task stalls, use **Stop** in the Agents panel where available. If the agent is idle, you can
+also open the command palette in the implementation thread and choose **Restart agent session**.
+Inspect the files and ask the agent to repair and verify the work before acknowledging it.
+An active task cannot be cleared with `resolved`. F5 can only track tasks the provider reports
+or the agent declares. Keep required commands in the foreground when the provider cannot report them.
 
 [Upstream ports](upstream-ports.md) can also chain a Code Review workflow after opening a PR,
 then queue one revision with its consolidated feedback.

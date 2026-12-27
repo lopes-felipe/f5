@@ -24,6 +24,8 @@ export default Effect.gen(function* () {
   yield* sql`CREATE INDEX IF NOT EXISTS idx_workflow_launch_item
     ON workflow_background_launches(thread_id, item_id, instance, generation)`;
   yield* sql`INSERT OR IGNORE INTO workflow_background_launches
+    (thread_id, activation_id, item_id, origin, instance, generation, tool_id, phase,
+      handling, outcome, needs_result, consumer, started)
     SELECT thread_id, 'legacy:' || rowid, provider_work_item_id, turn_id, provider_instance_id,
       NULL, NULL, phase,
       CASE WHEN active AND provider_name = 'claudeAgent' THEN 'native' ELSE 'workflow' END,

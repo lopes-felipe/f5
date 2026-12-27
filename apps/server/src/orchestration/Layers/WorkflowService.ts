@@ -2916,6 +2916,7 @@ export const makeWorkflowService = Effect.gen(function* () {
     expected: PlanningWorkflow,
     _snapshot: OrchestrationReadModel,
     updatedAt: string,
+    retry = false,
   ) =>
     withReviewSetup(
       expected.id,
@@ -2943,14 +2944,23 @@ export const makeWorkflowService = Effect.gen(function* () {
         if (stage.codeReviews.length && stage.codeReviews.every((r) => r.status !== "pending"))
           return;
         const source = snapshot.threads.find((t) => t.id === stage.threadId);
-        if (!source || !stage.implementationTurnId) {
-          yield* upsertWorkflow(
-            markImplementationError(
-              workflow,
-              "Restore the implementation thread and retry review setup.",
-              updatedAt,
-              "review-setup",
+        const failSetup = (detail: string, guard: OrchestrationCommandGuard) =>
+          withWorkflowGate(
+            workflow.id,
+            writeWorkflow(
+              markImplementationError(workflow, detail, updatedAt, "review-setup"),
+              guard,
             ),
+          );
+        if (!source || !stage.implementationTurnId) {
+          yield* failSetup(
+            "Restore the implementation thread and retry review setup.",
+            (model) =>
+              isDeepStrictEqual(
+                model.planningWorkflows.find((w) => w.id === workflow.id),
+                workflow,
+              ) &&
+              (!!source || !model.threads.some((t) => t.id === stage.threadId)),
           );
           return;
         }
@@ -3004,6 +3014,7 @@ export const makeWorkflowService = Effect.gen(function* () {
             blocked: evidence.blocked,
             incomplete: evidence.incomplete,
             launches: evidence.launches,
+            contributing: evidence.resumes.filter((r) => r.human).map((r) => r.turnId),
             delivered: [],
           });
           if (
@@ -3059,9 +3070,7 @@ export const makeWorkflowService = Effect.gen(function* () {
         );
         const mergedPlan = mergeThread ? resolveApprovedMergedPlan(workflow, mergeThread) : null;
         if (!mergedPlan?.planMarkdown) {
-          yield* upsertWorkflow(
-            markImplementationError(workflow, "Merged plan not found for code review.", updatedAt),
-          );
+          yield* failSetup("Merged plan not found for code review.", guard);
           return;
         }
 
@@ -3082,26 +3091,44 @@ export const makeWorkflowService = Effect.gen(function* () {
         if (followUp && !head.processingQuiescedAt) return;
         const reviewTurn = followUp ? head.turnId : finalTurn;
         const checkpoint = source.checkpoints.find((candidate) => candidate.turnId === reviewTurn);
-        if (
-          followUp &&
-          (head.state !== "completed" ||
-            (reviewArtifact &&
-              checkpoint &&
-              checkpoint.checkpointTurnCount > reviewArtifact.sourceTurnCount))
-        ) {
-          yield* withWorkflowGate(
-            workflow.id,
-            writeWorkflow(
-              markImplementationError(
-                workflow,
-                "The implementation changed after review preparation. Inspect the follow-up before retrying review setup.",
-                updatedAt,
-                "review-setup",
-              ),
-              guard,
-            ),
+        if (followUp && head.state !== "completed") {
+          yield* failSetup(
+            "The follow-up did not finish successfully. Complete it before retrying review setup.",
+            guard,
           );
           return;
+        }
+        if (
+          followUp &&
+          reviewArtifact &&
+          (!checkpoint || checkpoint.checkpointTurnCount > reviewArtifact.sourceTurnCount)
+        ) {
+          // A pending roster can already have deliveries after a partial fan-out.
+          // Never give its remaining reviewers a different patch.
+          for (const review of stage.codeReviews) {
+            if (
+              review.status !== "pending" ||
+              snapshot.threads.some((t) => t.id === review.threadId && t.latestTurn) ||
+              (providerTurnDeliveryRepository._tag === "Some" &&
+                (yield* providerTurnDeliveryRepository.value.getLatestByThread(review.threadId)))
+            ) {
+              yield* failSetup(
+                "A reviewer already received the earlier patch. Inspect the existing reviews and start a new code review for the updated checkout.",
+                guard,
+              );
+              return;
+            }
+          }
+          if (!retry) {
+            yield* failSetup(
+              "The implementation changed after review preparation. Inspect the follow-up before retrying review setup.",
+              guard,
+            );
+            return;
+          }
+          // Replace the stale patch atomically with the new reservation below.
+          reviewArtifact = null;
+          reviewWorkflow = { ...workflow, implementation: { ...stage, reviewArtifact } };
         }
         if (behavior.checkpointBackedImplementationReview && !reviewArtifact) {
           const implementationThreadId = source.id;
@@ -3116,24 +3143,16 @@ export const makeWorkflowService = Effect.gen(function* () {
             }
           } else {
             if (checkpoint.status !== "ready") {
-              yield* upsertWorkflow(
-                markImplementationError(
-                  workflow,
-                  `Implementation review setup checkpoint ended with status '${checkpoint.status}'.`,
-                  updatedAt,
-                  "review-setup",
-                ),
+              yield* failSetup(
+                `Implementation review setup checkpoint ended with status '${checkpoint.status}'.`,
+                guard,
               );
               return;
             }
             if (checkpointDiffQuery._tag === "None") {
-              yield* upsertWorkflow(
-                markImplementationError(
-                  workflow,
-                  "Implementation review setup requires the checkpoint diff service.",
-                  updatedAt,
-                  "review-setup",
-                ),
+              yield* failSetup(
+                "Implementation review setup requires the checkpoint diff service.",
+                guard,
               );
               return;
             }
@@ -3147,13 +3166,9 @@ export const makeWorkflowService = Effect.gen(function* () {
                 Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
               );
             if (!diffResult.ok) {
-              yield* upsertWorkflow(
-                markImplementationError(
-                  workflow,
-                  `Implementation review setup failed: ${String(diffResult.error)}`,
-                  updatedAt,
-                  "review-setup",
-                ),
+              yield* failSetup(
+                `Implementation review setup failed: ${String(diffResult.error)}`,
+                guard,
               );
               return;
             }
@@ -3634,6 +3649,11 @@ export const makeWorkflowService = Effect.gen(function* () {
       let available: readonly string[] = [];
       let intent = previous?.continuation;
       if (intent) {
+        const retired = previous && {
+          ...previous,
+          continuation: undefined,
+          revision: previous.revision + 1,
+        };
         const delivery = yield* getStageDelivery(intent.commandId);
         if (delivery?.state === "pending" || delivery?.state === "sending") return workflow;
         if (
@@ -3645,6 +3665,7 @@ export const makeWorkflowService = Effect.gen(function* () {
           return yield* fail(
             delivery.errorDetail ??
               "Result processing was not accepted. Check the delivery and retry.",
+            delivery.state === "rejected" || delivery.state === "abandoned" ? retired : previous,
           );
         if (delivery?.providerTurnId) {
           candidate = delivery.providerTurnId;
@@ -3653,6 +3674,7 @@ export const makeWorkflowService = Effect.gen(function* () {
         } else if (yield* completionRuntime.canceled(intent.commandId))
           return yield* fail(
             "Result processing was cancelled or failed. Check the queue and retry.",
+            retired,
           );
       }
       // Drain already projected continuations too. Each pass adds one distinct
@@ -3665,7 +3687,12 @@ export const makeWorkflowService = Effect.gen(function* () {
           );
         visited.add(candidate);
         const origins = [...new Set([...(previous?.turns ?? []), candidate])];
-        const inspect = completionRuntime.inspect(thread.id, origins, boundary);
+        const inspect = completionRuntime.inspect(
+          thread.id,
+          origins,
+          boundary,
+          revision ? undefined : thread.latestTurn?.turnId,
+        );
         const evidence = yield* inspect;
         if (evidence.blocked && !evidence.incomplete) return workflow;
         const guard = stageGuard(workflow, thread, inspect, evidence);
@@ -3679,13 +3706,12 @@ export const makeWorkflowService = Effect.gen(function* () {
             !origins.includes(r.turnId) &&
             ((r.human &&
               boundary &&
-              thread.messages.some(
-                (m) =>
-                  m.turnId === r.turnId &&
-                  m.role === "assistant" &&
-                  !m.streaming &&
-                  workflowStageBlock(m.text).intent?.resolved?.length,
-              )) ||
+              (!r.createdAt || r.createdAt > boundary) &&
+              thread.messages.some((m) => {
+                if (m.turnId !== r.turnId || m.role !== "assistant" || m.streaming) return false;
+                const declaration = workflowStageBlock(m.text).intent;
+                return !!(declaration?.resolved?.length || declaration?.passive?.length);
+              })) ||
               r.commandId === `resume:${thread.id}:${candidate}` ||
               (r.commandId.startsWith(`usage-resume:${thread.id}:instance:`) &&
                 r.commandId.endsWith(`:turn:${candidate}`))),
@@ -3696,9 +3722,16 @@ export const makeWorkflowService = Effect.gen(function* () {
         const successorOf = (state: WorkflowStageCompletion | undefined) => {
           const pending = new Set(state?.pending.map((p) => p.id));
           return (
-            evidence.launches.find(
-              (l) => l.consumer && !origins.includes(l.consumer) && pending.has(l.id),
-            )?.consumer ??
+            evidence.launches
+              .filter(
+                (l) =>
+                  l.handling !== "workflow" &&
+                  l.consumer &&
+                  !origins.includes(l.consumer) &&
+                  pending.has(l.id),
+              )
+              .sort((a, b) => (a.consumerOrder ?? Infinity) - (b.consumerOrder ?? Infinity))[0]
+              ?.consumer ??
             linked?.turnId ??
             resume?.turnId
           );
@@ -3733,6 +3766,9 @@ export const makeWorkflowService = Effect.gen(function* () {
           blocked: evidence.blocked,
           incomplete: evidence.incomplete,
           launches: evidence.launches,
+          contributing: revision
+            ? []
+            : evidence.resumes.filter((r) => r.human).map((r) => r.turnId),
           delivered,
           available,
         });
@@ -3806,6 +3842,15 @@ export const makeWorkflowService = Effect.gen(function* () {
                 ? "implementation"
                 : "results";
         const resumeTasks = decision.kind === "await-results" ? decision.resume : [];
+        if (
+          resumeTasks.length &&
+          thread.latestTurn &&
+          thread.latestTurn.turnId !== candidate &&
+          thread.latestTurn.state !== "completed"
+        )
+          return yield* fail(
+            "The intervening turn failed or was interrupted. Inspect the implementation thread and retry.",
+          );
         if (waitingReason && !completion.waitingSince)
           completion = { ...completion, waitingSince: boundary ?? updatedAt };
         if (decision.kind === "ready" || resumeTasks.length) {
@@ -4265,7 +4310,16 @@ export const makeWorkflowService = Effect.gen(function* () {
             )
               return result;
             const turn = yield* readStageTurn(thread, dispatch.turnId);
-            if (implementation.completion?.stage === "apply-feedback" && !options.retry) {
+            const errorSession =
+              thread.latestTurn?.turnId === dispatch.turnId && thread.session?.status === "error"
+                ? thread.session
+                : null;
+            if (
+              !options.retry &&
+              (implementation.completion?.stage === "apply-feedback" ||
+                !errorSession ||
+                !isRetryableSessionError(errorSession))
+            ) {
               yield* reconcileStageLocked(
                 workflow,
                 snapshot,
@@ -4304,10 +4358,6 @@ export const makeWorkflowService = Effect.gen(function* () {
             );
             if (!settledFailure) return result;
             if (!options.retry) {
-              const errorSession =
-                thread.latestTurn?.turnId === dispatch.turnId && thread.session?.status === "error"
-                  ? thread.session
-                  : null;
               const failed = markImplementationError(
                 workflow,
                 errorSession?.lastError ??
@@ -5189,7 +5239,14 @@ export const makeWorkflowService = Effect.gen(function* () {
         return next;
       }).pipe(
         Effect.tapError((error) =>
-          upsertWorkflow(markImplementationError(next, error.message, new Date().toISOString())),
+          upsertWorkflow(
+            markImplementationError(
+              next,
+              error.message,
+              new Date().toISOString(),
+              "implementation",
+            ),
+          ),
         ),
       );
     });
@@ -5666,6 +5723,7 @@ export const makeWorkflowService = Effect.gen(function* () {
             reconciledWorkflow,
             "Implementation session was not running during reconciliation.",
             updatedAt,
+            "implementation",
           );
           yield* upsertWorkflow(reconciledWorkflow);
         }
@@ -6571,6 +6629,7 @@ export const makeWorkflowService = Effect.gen(function* () {
                 baseWorkflow,
                 formatSessionError(event.payload.session, "Implementation failed."),
                 event.occurredAt,
+                "implementation",
               ),
             );
             return;
@@ -7455,7 +7514,9 @@ export const makeWorkflowService = Effect.gen(function* () {
         if (
           threadId === workflow.implementation?.threadId &&
           workflow.implementation.status === "error" &&
-          workflow.implementation.errorStage === "implementation" &&
+          (workflow.implementation.errorStage === "implementation" ||
+            !workflow.implementation.errorStage) &&
+          !workflow.implementation.codeReviews.length &&
           deliveryStateByThread.get(threadId) === "accepted" &&
           !hasRunningSessionTurn(snapshot.threads.find((t) => t.id === threadId))
         )
@@ -8411,23 +8472,11 @@ export const makeWorkflowService = Effect.gen(function* () {
         if (retriedWorkflow.implementation.errorStage === "implementation-start") {
           retriedWorkflow = yield* resumeImplementationStart(retriedWorkflow, snapshot, updatedAt);
         } else if (retriedWorkflow.implementation.errorStage === "review-setup") {
-          const resumedWorkflow: PlanningWorkflow = {
-            ...retriedWorkflow,
-            implementation: {
-              ...retriedWorkflow.implementation,
-              status: "implemented",
-              error: null,
-              errorStage: null,
-              updatedAt,
-            },
-            updatedAt,
-          };
-          yield* upsertWorkflow(resumedWorkflow);
-          yield* maybeStartCodeReviews(resumedWorkflow, snapshot, updatedAt);
+          yield* maybeStartCodeReviews(retriedWorkflow, snapshot, updatedAt, true);
           const refreshed = yield* orchestrationEngine.getReadModel();
           retriedWorkflow =
-            refreshed.planningWorkflows.find((entry) => entry.id === resumedWorkflow.id) ??
-            resumedWorkflow;
+            refreshed.planningWorkflows.find((entry) => entry.id === retriedWorkflow.id) ??
+            retriedWorkflow;
         } else {
           const failedReviews = retriedWorkflow.implementation.codeReviews.filter(
             (review) => review.status === "error",

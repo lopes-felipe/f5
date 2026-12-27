@@ -1,6 +1,7 @@
 import Migration0129 from "../../persistence/Migrations/134_BackgroundWorkEffort.ts";
 import Migration0155 from "../../persistence/Migrations/155_BackgroundWorkNativeParentSession.ts";
 import Migration0190 from "../../persistence/Migrations/190_WorkflowBackgroundWork.ts";
+import { recoverRestartBackgroundWork } from "../../nextTurnQueue/restartMarkerCapture.ts";
 import {
   EventId,
   ProviderInstanceId,
@@ -69,6 +70,7 @@ const migrateBackgroundWork = Effect.gen(function* () {
   yield* sql`CREATE TABLE IF NOT EXISTS provider_turn_deliveries (thread_id TEXT, command_id TEXT, provider_turn_id TEXT, state TEXT)`;
   yield* sql`CREATE TABLE IF NOT EXISTS provider_terminal_events (thread_id TEXT, turn_id TEXT, event_type TEXT, applied_at TEXT)`;
   yield* sql`CREATE TABLE IF NOT EXISTS projection_turns (thread_id TEXT, turn_id TEXT, completed_at TEXT)`;
+  yield* sql`CREATE TABLE IF NOT EXISTS provider_session_runtime (thread_id TEXT PRIMARY KEY, status TEXT, provider_instance_id TEXT, runtime_payload_json TEXT)`;
   yield* Migration0190;
 });
 
@@ -163,8 +165,83 @@ it.layer(testLayer)("ThreadBackgroundWork", (it) => {
           active: 1,
         });
         assert.deepEqual(yield* work.readWorkflowWork(id, []), { launches: [], continuations: [] });
+        yield* sql`UPDATE projection_thread_background_work SET status='interrupted', active=0
+          WHERE thread_id=${id} AND active=1`;
+        const interrupted = (yield* work.readWorkflowWork(id, [turnId])).launches;
+        assert.equal(interrupted.find((l) => l.item === "active")?.outcome, "interrupted");
+        assert.equal(interrupted.find((l) => l.item === "sync")?.outcome, "completed");
       }),
   );
+  for (const mode of ["exit", "restart", "retired"] as const) {
+    it.effect(`recovers unfinished native launches on ${mode} without interrupting live work`, () =>
+      Effect.gen(function* () {
+        yield* migrateBackgroundWork;
+        const sql = yield* SqlClient.SqlClient;
+        const work = yield* ThreadBackgroundWork;
+        const id = ThreadId.makeUnsafe(`native-${mode}`);
+        yield* sql`CREATE TABLE IF NOT EXISTS projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT)`;
+        yield* sql`INSERT INTO projection_threads (thread_id) VALUES (${id})`;
+        const workflow = JSON.stringify({
+          implementation: { threadId: id, status: "implementing", completion: { turns: [turnId] } },
+        });
+        yield* sql`INSERT INTO projection_planning_workflows VALUES (${workflow},${workflow},NULL)`;
+        const base = (i: number) => ({ ...eventBase(i), threadId: id, sessionGeneration: 4 });
+        const taskId = RuntimeTaskId.makeUnsafe("finished");
+        for (const [i, item] of [taskId, RuntimeTaskId.makeUnsafe("running")].entries())
+          yield* work.recordProviderEvent({
+            ...base(i),
+            type: "task.started",
+            payload: { taskId: item, taskType: "shell", resultHandling: "native" },
+          });
+        yield* work.recordProviderEvent({
+          ...base(3),
+          type: "turn.completed",
+          payload: { state: "completed" },
+        });
+        yield* work.recordProviderEvent({
+          ...base(4),
+          type: "task.completed",
+          payload: { taskId, status: "completed" },
+        });
+        const read = work
+          .readWorkflowWork(id, [turnId])
+          .pipe(Effect.map(({ launches }) => launches.map((l) => l.outcome)));
+        if (mode === "restart") {
+          const recover = (live: boolean) =>
+            recoverRestartBackgroundWork({
+              bindings: [],
+              liveThreadIds: new Set(live ? [id] : []),
+              settings: { resumeActiveTurnsAfterRestart: false, projectSettingsOverrides: {} },
+            });
+          yield* recover(true);
+          assert.deepEqual(yield* read, ["completed", "active"]);
+          yield* recover(false);
+        } else if (mode === "retired") {
+          yield* sql`INSERT INTO provider_session_runtime (thread_id,status,runtime_payload_json)
+            VALUES (${id}, 'running', '{"sessionGeneration":5}')`;
+          const freshSince = "2026-01-02T00:00:00.000Z";
+          yield* work.expireStale({ freshSince, expiredAt: freshSince });
+          assert.deepEqual(yield* read, ["completed", "expired"]);
+          return;
+        } else {
+          yield* work.recordProviderEvent({
+            ...base(5),
+            sessionGeneration: 3,
+            type: "session.exited",
+            payload: {},
+          });
+          assert.deepEqual(yield* read, ["completed", "active"]);
+          yield* work.recordProviderEvent({
+            ...eventBase(6),
+            threadId: id,
+            type: "session.exited",
+            payload: {},
+          });
+        }
+        assert.deepEqual(yield* read, ["interrupted", "interrupted"]);
+      }),
+    );
+  }
   it.effect(
     "records the Grok launch before settlement and attributes its late ACK without an active turn",
     () =>
@@ -359,8 +436,15 @@ it.layer(testLayer)("ThreadBackgroundWork", (it) => {
         type: "task.started",
         payload: { taskId, nativeParentSessionId: "original-session" },
       });
+      const { turnId: originalTurn, ...unattributed } = eventBase(2);
       yield* work.recordProviderEvent({
-        ...eventBase(2),
+        ...unattributed,
+        type: "task.started",
+        payload: { taskId },
+      });
+      assert.equal((yield* work.getThreadSnapshot(threadId)).entries[0]?.turnId, originalTurn);
+      yield* work.recordProviderEvent({
+        ...eventBase(3),
         type: "task.completed",
         payload: { taskId, status: "completed" },
       });
@@ -501,6 +585,99 @@ it.layer(testLayer)("ThreadBackgroundWork", (it) => {
       }),
   );
 
+  it.effect("keeps an explicit send distinct from a superseded native consumer", () =>
+    Effect.gen(function* () {
+      yield* migrateBackgroundWork;
+      const sql = yield* SqlClient.SqlClient;
+      const work = yield* ThreadBackgroundWork;
+      const id = ThreadId.makeUnsafe("consumer-types");
+      yield* sql`CREATE TABLE IF NOT EXISTS projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT)`;
+      yield* sql`INSERT INTO projection_threads (thread_id) VALUES (${id})`;
+      const workflow = JSON.stringify({ implementation: { threadId: id, status: "implementing" } });
+      yield* sql`INSERT INTO projection_planning_workflows VALUES (${workflow},${workflow},NULL)`;
+      const base = (n: number) => ({ ...eventBase(n), threadId: id });
+      const explicit = TurnId.makeUnsafe("question");
+      const native = TurnId.makeUnsafe("wake");
+      for (const [i, item] of ["a", "b"].entries()) {
+        const taskId = RuntimeTaskId.makeUnsafe(item);
+        yield* work.recordProviderEvent({
+          ...base(i * 2),
+          type: "task.started",
+          payload: { taskId, taskType: "shell", resultHandling: "native" },
+        });
+        yield* work.recordProviderEvent({
+          ...base(i * 2 + 1),
+          type: "task.completed",
+          payload: { taskId, status: "completed", disposition: "unobserved" },
+        });
+      }
+      yield* work.recordProviderEvent({
+        ...base(4),
+        turnId: explicit,
+        type: "turn.started",
+        payload: {},
+      });
+      yield* work.recordProviderEvent({
+        ...base(5),
+        turnId: explicit,
+        type: "turn.completed",
+        payload: { state: "completed", resultTurn: "explicit", backgroundResults: ["a"] },
+      });
+      yield* work.recordProviderEvent({
+        ...base(6),
+        turnId: native,
+        type: "turn.started",
+        payload: { backgroundResults: ["b"] },
+      });
+      const read = work.readWorkflowWork(id, [turnId]);
+      const [a, b] = (yield* read).launches;
+      assert.equal(a?.consumer, explicit);
+      assert.equal(a?.handling, "workflow");
+      assert.isBelow(a!.consumerOrder!, b!.consumerOrder!);
+      yield* work.recordProviderEvent({
+        ...base(7),
+        turnId: native,
+        type: "turn.completed",
+        payload: { state: "completed", resultTurn: "superseded" },
+      });
+      const closed = (yield* read).launches[1]!;
+      assert.equal(closed.consumer, null);
+      assert.equal(closed.outcome, "interrupted");
+    }),
+  );
+
+  it.effect("keeps terminal-only launches visible to a later verified repair", () =>
+    Effect.gen(function* () {
+      yield* migrateBackgroundWork;
+      const sql = yield* SqlClient.SqlClient;
+      const work = yield* ThreadBackgroundWork;
+      const id = ThreadId.makeUnsafe("missing-start");
+      yield* sql`CREATE TABLE IF NOT EXISTS projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT)`;
+      yield* sql`INSERT INTO projection_threads (thread_id) VALUES (${id})`;
+      const workflow = JSON.stringify({ implementation: { threadId: id, status: "implementing" } });
+      yield* sql`INSERT INTO projection_planning_workflows VALUES (${workflow},${workflow},NULL)`;
+      yield* work.recordProviderEvent({
+        ...eventBase(1),
+        threadId: id,
+        type: "task.completed",
+        payload: { taskId: RuntimeTaskId.makeUnsafe("unknown"), status: "completed" },
+      });
+      const launch = (yield* work.readWorkflowWork(id, [turnId])).launches[0]!;
+      assert.equal(launch.started, 0);
+      assert.equal(launch.needsResult, 1);
+      yield* work.recordProviderEvent({
+        ...eventBase(2),
+        threadId: id,
+        type: "turn.started",
+        turnId: TurnId.makeUnsafe("inspect"),
+        payload: {},
+      });
+      const [snapshot] =
+        yield* sql`SELECT available_results FROM workflow_background_turns WHERE thread_id=${id}`;
+      assert.equal(snapshot?.available_results, JSON.stringify([launch.id]));
+    }),
+  );
+
   it.effect("records completion without an earlier start as inactive and unprotected", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -637,7 +814,7 @@ it.layer(testLayer)("ThreadBackgroundWork", (it) => {
     }),
   );
 
-  it.effect("bounds snapshots without evicting active work", () =>
+  it.effect("bounds snapshots and periodically prunes ordinary chat history", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* sql`CREATE TABLE IF NOT EXISTS projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT)`;
@@ -659,7 +836,7 @@ it.layer(testLayer)("ThreadBackgroundWork", (it) => {
         FROM projection_thread_background_work
         WHERE thread_id = ${threadId}
       `;
-      assert.equal(rows[0]?.count, 300);
+      assert.ok((rows[0]?.count ?? Number.POSITIVE_INFINITY) <= 299);
       assert.equal((yield* work.getSnapshot).entries.length, 200);
     }),
   );

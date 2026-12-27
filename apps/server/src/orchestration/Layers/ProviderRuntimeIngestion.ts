@@ -2898,38 +2898,60 @@ const make = Effect.gen(function* () {
             : { ...event, payload: { ...event.payload, usageLimit } };
       }
 
-      yield* threadBackgroundWork.recordProviderEvent(event).pipe(
-        Effect.catchCause((cause) =>
-          increment(providerProjectionWriteFailuresTotal, {
-            projection: "background_work",
-            provider: event.provider,
-            eventType: event.type,
-          }).pipe(
-            Effect.andThen(
-              Effect.logWarning("provider runtime ingestion failed to persist background work", {
-                eventId: event.eventId,
-                eventType: event.type,
-                threadId: event.threadId,
-                cause: Cause.pretty(cause),
-              }),
-            ),
-            Effect.andThen(
-              isProviderTerminalRuntimeEvent(event)
-                ? Effect.failCause(cause)
-                : event.type === "task.progress"
-                  ? Effect.void
-                  : (providerService.requireHistoryReconciliation?.(event) ?? Effect.void).pipe(
-                      Effect.catchCause((markCause) =>
-                        Effect.logError("could not persist incomplete background history marker", {
-                          eventId: event.eventId,
-                          cause: Cause.pretty(markCause),
-                        }),
+      const tracksStage = () =>
+        readModel.planningWorkflows.some((workflow) => {
+          const stage = workflow.implementation;
+          return (
+            !workflow.deletedAt &&
+            !workflow.archivedAt &&
+            stage?.threadId === thread.id &&
+            (stage.status === "implementing" ||
+              stage.status === "applying_reviews" ||
+              stage.status === "implemented" ||
+              stage.status === "code_reviews_requested" ||
+              (stage.status === "error" && !!stage.completion))
+          );
+        });
+      const boundary =
+        event.type === "turn.started" ||
+        event.type === "turn.completed" ||
+        event.type === "turn.aborted";
+      if (!boundary || tracksStage())
+        yield* threadBackgroundWork.recordProviderEvent(event).pipe(
+          Effect.catchCause((cause) =>
+            increment(providerProjectionWriteFailuresTotal, {
+              projection: "background_work",
+              provider: event.provider,
+              eventType: event.type,
+            }).pipe(
+              Effect.andThen(
+                Effect.logWarning("provider runtime ingestion failed to persist background work", {
+                  eventId: event.eventId,
+                  eventType: event.type,
+                  threadId: event.threadId,
+                  cause: Cause.pretty(cause),
+                }),
+              ),
+              Effect.andThen(
+                isProviderTerminalRuntimeEvent(event)
+                  ? Effect.failCause(cause)
+                  : event.type === "task.progress" || !tracksStage()
+                    ? Effect.void
+                    : (providerService.requireHistoryReconciliation?.(event) ?? Effect.void).pipe(
+                        Effect.catchCause((markCause) =>
+                          Effect.logError(
+                            "could not persist incomplete background history marker",
+                            {
+                              eventId: event.eventId,
+                              cause: Cause.pretty(markCause),
+                            },
+                          ),
+                        ),
                       ),
-                    ),
+              ),
             ),
           ),
-        ),
-      );
+        );
 
       yield* Effect.gen(function* () {
         if (event.type !== "thread.started") {

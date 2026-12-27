@@ -2624,7 +2624,32 @@ describe("ClaudeAdapterLive", () => {
             Stream.takeUntil((e) => e.type === "turn.completed"),
             Stream.runCollect,
           );
-          assert.equal(forced.find((e) => e.type === "turn.completed")?.payload.state, "cancelled");
+          const closed = forced.find((e) => e.type === "turn.completed");
+          assert.equal(closed?.payload.state, "completed");
+          assert.equal(closed?.payload.resultTurn, "superseded");
+          harness.query.emit({
+            type: "system",
+            subtype: "task_notification",
+            task_id: "older-export",
+            status: "completed",
+            uuid: "old-export",
+            session_id: BACKGROUND_SESSION_ID,
+          } as unknown as SDKMessage);
+          harness.query.emit({
+            type: "assistant",
+            uuid: "checked-export",
+            parent_tool_use_id: null,
+            session_id: BACKGROUND_SESSION_ID,
+            message: { content: [{ type: "text", text: "Checked." }] },
+          } as unknown as SDKMessage);
+          emitClaudeSuccessResult(harness.query, { uuid: "after-send" });
+          const explicit = yield* adapter.streamEvents.pipe(
+            Stream.takeUntil((e) => e.type === "turn.completed"),
+            Stream.runCollect,
+          );
+          const reply = explicit.find((e) => e.type === "turn.completed");
+          assert.equal(reply?.payload.resultTurn, "explicit");
+          assert.deepEqual(reply?.payload.backgroundResults, ["older-export"]);
         }).pipe(Effect.provide(harness.layer));
       },
     );

@@ -2442,7 +2442,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
       status: ProviderRuntimeTurnStatus,
       errorMessage?: string,
       result?: SDKResultMessage,
-      options?: { usageLimit?: RuntimeUsageLimit },
+      options?: { usageLimit?: RuntimeUsageLimit; superseded?: boolean },
     ): Effect.Effect<void> =>
       Effect.gen(function* () {
         const turnState = context.turnState;
@@ -2496,8 +2496,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         // Close admission before publishing the terminal event: its consumers
         // may immediately try to dispatch a queued prompt.
         if (status === "completed") context.rejectedUsageLimits?.clear();
-        // A competing send closes a synthetic turn without retiring its session.
-        else if (!(turnState.synthetic && status === "cancelled")) context.retiring = true;
+        else context.retiring = true;
         reduceClaudeTurnLifecycle(context.lifecycle, { type: "turn-boundary" });
         if (context.settlementWatchdog) {
           yield* Deferred.succeed(context.settlementWatchdog.cancel, undefined);
@@ -2632,6 +2631,11 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             : {}),
           payload: {
             state: status,
+            ...(options?.superseded
+              ? { resultTurn: "superseded" as const }
+              : !turnState.synthetic && turnState.observedTaskResults?.size
+                ? { resultTurn: "explicit" as const }
+                : {}),
             ...(turnState.observedTaskResults?.size
               ? { backgroundResults: [...turnState.observedTaskResults] }
               : {}),
@@ -3597,11 +3601,9 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             createdAt: turnStartedStamp.createdAt,
             threadId: context.session.threadId,
             turnId,
-            payload: {
-              ...(context.pendingTaskResults.size
-                ? { backgroundResults: [...context.pendingTaskResults] }
-                : {}),
-            },
+            payload: context.pendingTaskResults.size
+              ? { backgroundResults: [...context.pendingTaskResults] }
+              : {},
             providerRefs: {
               ...nativeProviderRefs(context),
               providerTurnId: turnId,
@@ -4428,13 +4430,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                 : undefined);
             const orphaned =
               message.reason === "worker_restart" || message.reason === "unfinished_at_resume";
-            if (
-              !orphaned &&
-              (!context.turnState ||
-                context.turnState.synthetic ||
-                completedTaskTurnId === context.turnState.turnId)
-            )
-              context.pendingTaskResults.add(resultId);
+            if (!orphaned) context.pendingTaskResults.add(resultId);
             const taskStatus =
               message.reason === "unfinished_at_resume" ? "stopped" : message.status;
             yield* resolvePendingInteractions(context, message.task_id);
@@ -8056,7 +8052,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         if (context.turnState?.synthetic) {
           // Auto-close a stale synthetic turn (from background agent responses
           // between user prompts) to prevent blocking the user's next turn.
-          yield* completeTurn(context, "cancelled");
+          yield* completeTurn(context, "completed", undefined, undefined, { superseded: true });
           yield* ensureLive;
         }
 
@@ -8243,7 +8239,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           if (context.turnState?.synthetic) {
             // Background replies can arrive during preparation. Settle them
             // before capturing the start timestamp and claiming the query.
-            yield* completeTurn(context, "cancelled");
+            yield* completeTurn(context, "completed", undefined, undefined, { superseded: true });
           }
           const turnStarted = yield* prepareRuntimeEvent({
             ...(yield* makeEventStamp(context)),

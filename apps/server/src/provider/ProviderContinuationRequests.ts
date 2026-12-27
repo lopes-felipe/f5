@@ -47,6 +47,14 @@ const makeRequests = (record?: ReturnType<typeof workflowBackgroundWork>["native
     const pending = new Map<ThreadId, ProviderContinuationRequest>();
     const changes = yield* PubSub.unbounded<ThreadId>();
     let closed = false;
+    const reject = (request: ProviderContinuationRequest) =>
+      record
+        ? record(request, true).pipe(
+            Effect.catch((error) =>
+              Effect.logError("Unable to record rejected native wake", error),
+            ),
+          )
+        : Effect.void;
     yield* Effect.addFinalizer(() =>
       Effect.gen(function* () {
         closed = true;
@@ -77,7 +85,8 @@ const makeRequests = (record?: ReturnType<typeof workflowBackgroundWork>["native
               Effect.tapError((error) => Effect.logError("Unable to persist native wake", error)),
               Effect.isSuccess,
             ));
-          const accepted = saved && (yield* Queue.offer(queue, request));
+          const accepted = saved && !closed && (yield* Queue.offer(queue, request));
+          if (saved && !accepted) yield* reject(request);
           if (!accepted && pending.get(request.threadId) === request)
             pending.delete(request.threadId);
           yield* PubSub.publish(changes, request.threadId);
@@ -88,11 +97,7 @@ const makeRequests = (record?: ReturnType<typeof workflowBackgroundWork>["native
         Effect.gen(function* () {
           if (pending.get(request.threadId) === request) {
             if (record && (yield* request.status) !== "adopted") {
-              yield* record(request, true).pipe(
-                Effect.catch((error) =>
-                  Effect.logError("Unable to record rejected native wake", error),
-                ),
-              );
+              yield* reject(request);
             }
             if (pending.get(request.threadId) !== request) return;
             pending.delete(request.threadId);

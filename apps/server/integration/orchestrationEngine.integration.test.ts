@@ -288,6 +288,20 @@ it.live(
             .getReadModel()
             .pipe(Effect.map((model) => model.planningWorkflows[0]!.implementation!));
         assert.isNull((yield* stage()).implementationTurnId);
+        yield* adapter.queueTurnResponse(THREAD_ID, response("question"));
+        yield* startTurn({
+          harness,
+          commandId: "ask",
+          messageId: "question",
+          text: "What is running?",
+        });
+        yield* untilEvent(
+          (e) =>
+            e.type === "thread.turn-processing-quiesced" &&
+            e.payload.threadId === THREAD_ID &&
+            e.payload.turnId === "question",
+        );
+        assert.isNull((yield* stage()).implementationTurnId);
         yield* adapter.queueTurnResponse(THREAD_ID, {
           ...response("verify"),
           mutateWorkspace: ({ cwd }) =>
@@ -314,7 +328,7 @@ it.live(
         const implementation = yield* stage();
         assert.isNull(implementation.error);
         assert.equal(implementation.implementationTurnId, "verify");
-        assert.equal(implementation.reviewArtifact?.sourceTurnCount, 2);
+        assert.equal(implementation.reviewArtifact?.sourceTurnCount, 3);
         assert.include(implementation.reviewArtifact!.patchText, "verified render");
       }),
     ),

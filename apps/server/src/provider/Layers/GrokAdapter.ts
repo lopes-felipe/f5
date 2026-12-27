@@ -3117,19 +3117,37 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                   yield* Effect.gen(function* () {
                     while (!ctx.stopped && ctx.antigravityTasks.taskIds.length) {
                       yield* Effect.sleep(Duration.seconds(2));
+                      if (ctx.promptsInFlight) continue;
                       const observed = ctx.antigravityTasks.taskIds;
+                      const lastTurn = ctx.turns.at(-1);
                       const atWork = yield* readAntigravityChildrenAtWork({
                         profileDirectory,
                         rootSessionId: ctx.acpSessionId,
                         toolCallIds: observed,
                       });
-                      for (const eventData of ctx.antigravityTasks.settleDetached(atWork, observed))
-                        yield* offerRuntimeEvent({
-                          ...eventData,
-                          ...(yield* makeEventStamp(ctx)),
-                          provider: PROVIDER,
-                          threadId: ctx.threadId,
-                        } as ProviderRuntimeEvent);
+                      yield* withThreadLock(
+                        ctx.threadId,
+                        Effect.gen(function* () {
+                          if (
+                            ctx.stopped ||
+                            sessions.get(ctx.threadId) !== ctx ||
+                            ctx.promptsInFlight ||
+                            ctx.turns.at(-1) !== lastTurn
+                          )
+                            return;
+                          for (const eventData of ctx.antigravityTasks.settleDetached(
+                            atWork,
+                            observed,
+                            false,
+                          ))
+                            yield* offerRuntimeEvent({
+                              ...eventData,
+                              ...(yield* makeEventStamp(ctx)),
+                              provider: PROVIDER,
+                              threadId: ctx.threadId,
+                            } as ProviderRuntimeEvent);
+                        }),
+                      );
                     }
                   }).pipe(
                     Effect.ensuring(

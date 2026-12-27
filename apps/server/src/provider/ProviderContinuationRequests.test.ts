@@ -3,6 +3,7 @@ import { Deferred, Effect, Exit, Fiber, Layer, Option, Scope } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as SqliteClient from "../persistence/NodeSqliteClient.ts";
 import { expect, it } from "vitest";
+import { MAX_NATIVE_CONTINUATION_REQUESTS } from "./continuationPolicy.ts";
 import {
   makeProviderContinuationRequests,
   ProviderContinuationRequests,
@@ -110,6 +111,19 @@ it("keeps a replacement Pi wake pending while the previous rejection is being re
         { item_id: "thread", outcome: "interrupted" },
         { item_id: "replacement", outcome: "completed" },
       ]);
+      // Settled requests may still occupy queue slots when the worker is behind.
+      yield* broker.settle(next);
+      for (let i = 1; i < MAX_NATIVE_CONTINUATION_REQUESTS; i++) {
+        const entry = request(`queued-${i}`);
+        expect(yield* broker.offer(entry)).toBe(true);
+        yield* broker.settle(entry);
+      }
+      const overflow = { ...request("thread"), requestId: "overflow" };
+      expect(yield* broker.offer(overflow)).toBe(false);
+      expect(broker.pendingFor(overflow.threadId)).toBeUndefined();
+      expect(
+        yield* sql`SELECT outcome FROM workflow_background_launches WHERE item_id='overflow'`,
+      ).toEqual([{ outcome: "interrupted" }]);
     }).pipe(
       Effect.provide(
         ProviderContinuationRequestsLive.pipe(Layer.provideMerge(SqliteClient.layerMemory())),

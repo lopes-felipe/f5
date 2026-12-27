@@ -273,17 +273,18 @@ it.effect("republishes the restored queue when rewind preflight fails", () =>
 const snapshotReason = (snapshot: NextTurnQueueSnapshot) =>
   snapshot.holds[0]?.reasonCode ?? snapshot.wait?.reasonCode ?? null;
 
-const insert = (index: number, threadId: ThreadId) =>
+const insert = (index: number, threadId: ThreadId, result?: CommandId) =>
   Effect.gen(function* () {
     const store = yield* NextTurnQueueStore;
     return yield* store.insertSubmission({
-      submissionId: CommandId.makeUnsafe(`dispatcher-submission-${index}`),
+      submissionId: result ?? CommandId.makeUnsafe(`dispatcher-submission-${index}`),
+      ...(result ? { submissionSource: "automation" as const } : {}),
       requestHash: `dispatcher-hash-${index}`,
       itemId: CommandId.makeUnsafe(`dispatcher-item-${index}`),
       atHead: false,
       command: {
         type: "thread.turn.start",
-        commandId: CommandId.makeUnsafe(`dispatcher-command-${index}`),
+        commandId: result ?? CommandId.makeUnsafe(`dispatcher-command-${index}`),
         threadId,
         message: {
           messageId: MessageId.makeUnsafe(`dispatcher-message-${index}`),
@@ -299,6 +300,23 @@ const insert = (index: number, threadId: ThreadId) =>
       },
     });
   });
+
+it.effect("advances past a superseded workflow result before claim without a sweep", () =>
+  Effect.gen(function* () {
+    const dispatcher = yield* NextTurnQueueDispatcher;
+    const store = yield* NextTurnQueueStore;
+    const threadId = ThreadId.makeUnsafe("early-cancellation");
+    const commandId = CommandId.makeUnsafe("workflow:results:superseded");
+    yield* seedThread(threadId);
+    yield* insert(101, threadId, commandId);
+    yield* insert(102, threadId);
+    const before = dispatched.length;
+    yield* dispatcher.notify(threadId);
+    yield* dispatcher.drain;
+    assert.equal((yield* store.getBySubmissionId(commandId))?.disposition, "canceled");
+    assert.deepEqual(dispatched.slice(before), ["dispatcher-command-102"]);
+  }).pipe(Effect.provide(makeTestLayer())),
+);
 
 it.effect("retires a superseded workflow result after claim without holding the human queue", () =>
   Effect.gen(function* () {
