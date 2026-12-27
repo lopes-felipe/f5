@@ -7,7 +7,7 @@ import {
   InvestigationWorkflowId,
   type InvestigationWorkflow,
 } from "@t3tools/contracts";
-import { captureInvestigation } from "./continueWithWorkflow";
+import { captureConversation, captureInvestigation, canContinue } from "./continueWithWorkflow";
 import { useStore } from "../store";
 import type { Thread } from "../types";
 const history = vi.hoisted(() => vi.fn());
@@ -59,6 +59,48 @@ it("copies the loaded pin without reasoning or a history request", async () => {
   const captured = await captureInvestigation(source, workflow);
   expect(captured.result).toBe("evidence");
   expect(history).not.toHaveBeenCalled();
+});
+const reply = {
+  threadId,
+  completedReply: {
+    status: "found",
+    messageId: id,
+    threadId,
+    turnId,
+    text: message.text,
+    completedAt: "now",
+    originalRequest: "Question",
+  },
+};
+it("rejects changed selections, changed latest turns and old servers", async () => {
+  history.mockResolvedValueOnce({});
+  await expect(captureConversation(source)).rejects.toThrow(/server/);
+  history.mockResolvedValue(reply);
+  await expect(captureConversation(source, { ...message, text: "old" })).rejects.toThrow(/changed/);
+  const pending = captureConversation(source);
+  useStore.setState({
+    threads: [{ ...source.thread, latestTurn: { turnId: TurnId.make("new") } } as Thread],
+  });
+  await expect(pending).rejects.toThrow(/changed/);
+});
+it("does not transfer across remote, scratch or archived sources", () => {
+  const project = { id: projectId } as import("../types").Project;
+  const thread = { ...source.thread, projectId };
+  expect(canContinue(thread, project)).toBe(true);
+  expect(canContinue(thread, { ...project, environmentId: "ssh" })).toBe(false);
+  expect(canContinue(thread, { ...project, kind: "scratch" })).toBe(false);
+  expect(canContinue({ ...thread, archivedAt: "now" }, project)).toBe(false);
+});
+it("captures once without expanding or refreshing the source", async () => {
+  history.mockResolvedValue(reply);
+  const captured = await captureConversation(source, message);
+  useStore.setState({ threads: [] });
+  expect(captured).toMatchObject({
+    result: "evidence",
+    selection: "message",
+    originalRequest: "Question",
+  });
+  expect(history).toHaveBeenCalledTimes(1);
 });
 const unloaded = { ...source, thread: { ...source.thread, messages: [] } };
 it("reads only around the exact anchor and rejects a changed pin", async () => {

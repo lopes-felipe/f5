@@ -389,6 +389,8 @@ interface MessagesTimelineProps {
    * working label it would return focus to is gone too (the turn ended).
    */
   onWorkingRibbonFocusLost?: (() => void) | undefined;
+  incompleteTurnId?: TurnId | undefined;
+  onContinueMessage?: TimelineRowActions["continueMessage"] | undefined;
   /** Quotes a settled assistant message into the composer; omitted hides "Quote in reply". */
   onQuoteAssistantMessage?:
     | ((messageId: MessageId, text: string, reply?: boolean) => void)
@@ -549,6 +551,8 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   chatDiffContext = EMPTY_CHAT_DIFF_CONTEXT,
   onWorkingRibbonFocusLost,
   onQuoteAssistantMessage,
+  onContinueMessage,
+  incompleteTurnId,
   onNavigateToEntry,
   leaveEndRef,
   onLeaveEnd,
@@ -1845,6 +1849,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     pinEndThroughDisclosure,
     preserveWorkGroupPosition,
     onQuoteAssistantMessage,
+    onContinueMessage,
   };
   const latestRowInputsRef = useRef(latestRowInputs);
   useLayoutEffect(() => {
@@ -1924,6 +1929,8 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       },
       setChangedFilesPresentationOverrides,
       startRibbon: (origin) => setRibbonOrigin(origin),
+      continueMessage: (destination, selected) =>
+        latestRowInputsRef.current.onContinueMessage?.(destination, selected),
       quoteAssistantMessage: (messageId, text, reply) =>
         reply
           ? latestRowInputsRef.current.onQuoteAssistantMessage?.(messageId, text, true)
@@ -2026,10 +2033,21 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     readonly externals: ReadonlyMap<string, TimelineRowExternalsEntry>;
     readonly basis?: TimelineRowExternalsBasis;
   }>({ externals: new Map() });
+  const continuationIds = useMemo(() => {
+    if (!onContinueMessage) return undefined;
+    const ids = new Set<string>();
+    for (const item of assistantRailItems) {
+      const row = rows[item.rowIndex];
+      if (row?.kind === "message" && row.message.turnId && row.message.turnId !== incompleteTurnId)
+        ids.add(row.id);
+    }
+    return ids;
+  }, [assistantRailItems, rows, incompleteTurnId, onContinueMessage]);
   const rowExternalsState = useMemo(() => {
     const basis: TimelineRowExternalsBasis = {
       rows,
       inputs: {
+        continuationIds,
         threadId,
         expandedWorkGroups,
         workGroupCollapseOverrides,
@@ -2061,6 +2079,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       ),
     };
   }, [
+    continuationIds,
     cacheMissByAssistantMessageId,
     changedFilesPresentationOverrides,
     expandedCommandExecutions,
@@ -3751,6 +3770,16 @@ function AssistantMessageRowContent(props: {
                 {settledText && canQuoteAssistantMessages ? (
                   <AssistantMessageActions
                     onQuote={() => actions.quoteAssistantMessage(messageId, rawText)}
+                    onContinue={
+                      externals.canContinue && row.message.turnId && rawText.trim()
+                        ? (destination) =>
+                            actions.continueMessage(destination, {
+                              id: messageId,
+                              turnId: row.message.turnId!,
+                              text: row.message.text,
+                            })
+                        : undefined
+                    }
                   />
                 ) : null}
               </div>
@@ -4439,6 +4468,7 @@ export function buildTimelineRows(input: {
 }
 
 export interface TimelineRowExternalsInputs {
+  continuationIds?: ReadonlySet<string> | undefined;
   threadId: ThreadId | null;
   expandedWorkGroups: Readonly<Record<string, number>>;
   workGroupCollapseOverrides: Readonly<Record<string, boolean>>;
@@ -4587,9 +4617,11 @@ function describeTimelineRowExternals(
         const isNewest =
           turnSummary !== undefined && turnSummary.turnId === inputs.newestTurnDiffId;
         const cacheMiss = inputs.cacheMissByAssistantMessageId.get(row.message.id);
+        const canContinue = inputs.continuationIds?.has(row.id) ?? false;
         return {
           version: [
             "assistant",
+            canContinue,
             timelineObjectVersion(turnSummary),
             presentationOverride ?? "",
             isNewest ? "newest" : "older",
@@ -4602,6 +4634,7 @@ function describeTimelineRowExternals(
             presentationOverride,
             isNewest,
             inLatestTurn,
+            canContinue,
             cacheMiss,
           }),
         };

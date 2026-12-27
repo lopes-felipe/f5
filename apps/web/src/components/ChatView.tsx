@@ -41,6 +41,13 @@ import { AgentComputerLiveCard } from "./AgentComputerLiveCard";
 import { parseNativeReviewTarget } from "@t3tools/shared/nativeReviewTarget";
 import { isScratchProject } from "@t3tools/shared/scratchProject";
 import {
+  canContinue,
+  captureConversation,
+  useContinueWithWorkflow,
+  type SelectedResponse,
+} from "../lib/continueWithWorkflow";
+import type { ContinuationDestination } from "../lib/workflowContinuation";
+import {
   resolveThreadWorkspaceCwd,
   threadWorkspaceCwd,
   threadAttachmentWorkspaceRoots,
@@ -1377,6 +1384,19 @@ export default memo(function ChatView({
   const latestTurnSettled = isLatestTurnSettled(activeLatestTurn, activeThread?.session ?? null);
   const activeTurnPromptStartedAt = activeLatestTurn?.requestedAt ?? activeLatestTurn?.startedAt;
   const activeProject = projects.find((p) => p.id === activeThread?.projectId);
+  const eligibleForContinuation =
+    !embedded &&
+    !activeWorkflow &&
+    serverThread?.detailsLoaded &&
+    !serverThread.sideChatOf &&
+    !serverThread.scheduledOrigin &&
+    canContinue(serverThread, activeProject);
+  const continueWith = useContinueWithWorkflow(eligibleForContinuation ? threadId : null);
+  const handleContinue = useStableCallback(
+    (destination: ContinuationDestination, selected?: SelectedResponse) => {
+      void continueWith(destination, (source) => captureConversation(source, selected));
+    },
+  );
   const projectBreadcrumbActions = useProjectBreadcrumbActions({
     project: activeProject,
     thread: activeThread,
@@ -8768,6 +8788,7 @@ export default memo(function ChatView({
           <AppTitlebar className={isElectron ? undefined : "sm:px-4"}>
             <ChatHeaderWithPanelState
               panelThreadId={threadId}
+              onContinue={eligibleForContinuation ? handleContinue : undefined}
               repositoryQueryOptions={repositoryQueryOptions}
               navigationHostRef={setNavigationHost}
               isServerThread={isServerThread}
@@ -9031,6 +9052,12 @@ export default memo(function ChatView({
                         chatDiffContext={chatDiffContext}
                         onWorkingRibbonFocusLost={scheduleComposerFocus}
                         onQuoteAssistantMessage={onQuoteAssistantMessage}
+                        onContinueMessage={eligibleForContinuation ? handleContinue : undefined}
+                        incompleteTurnId={
+                          activeLatestTurn?.state === "completed"
+                            ? undefined
+                            : activeLatestTurn?.turnId
+                        }
                         listHeaderContent={timelineListHeaderContent}
                         onNavigateToEntry={navigateToTimelineEntry}
                         onEntryRowIndexMapCommit={timelineNavigation.handleRowMapCommit}

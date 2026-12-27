@@ -1,4 +1,6 @@
 import { ScheduledOriginBadge } from "../scheduled/ScheduledOriginBadge";
+import type { ContinuationDestination } from "../../lib/workflowContinuation";
+import { ContinueWithMenu } from "../workflow/ContinueWithMenu";
 import { ContextMenuIcon } from "../ContextMenuIcon";
 import { ThreadSettlementControl } from "../thread/ThreadSettlementControl";
 import { ThreadAutomationsButton } from "../scheduled/ThreadAutomationsButton";
@@ -103,6 +105,7 @@ interface ChatHeaderProps {
   workflowTitle?: string | undefined;
   workflowType?: WorkflowTypeValue | undefined;
   onOpenWorkflow?: (() => void) | undefined;
+  onContinue?: ((destination: ContinuationDestination) => void) | undefined;
   threadStatus?: ThreadStatusPill | null | undefined;
   /** Runtime info and details, folded in from their own row (compact chat layout). */
   runtimeControls?: ReactNode;
@@ -183,6 +186,7 @@ export const ChatHeader = memo(function ChatHeader({
   workflowTitle,
   workflowType,
   onOpenWorkflow,
+  onContinue,
   threadStatus,
   runtimeControls,
   isGitRepo,
@@ -614,6 +618,12 @@ export const ChatHeader = memo(function ChatHeader({
             <TooltipPopup side="bottom">Thread actions</TooltipPopup>
           </Tooltip>
           <MenuPopup side="bottom" align="end">
+            {onContinue && (
+              <>
+                <ContinueWithMenu submenu onSelect={onContinue} />
+                <MenuSeparator />
+              </>
+            )}
             {threadActionItems.map((item) => (
               <ThreadActionMenuEntry
                 key={item.id}

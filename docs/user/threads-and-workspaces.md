@@ -6,6 +6,13 @@ afterwards.
 
 ![Chat thread with commands, file changes and the diff panel open on a new Postgres adapter](../../assets/screenshots/thread.png)
 
+## Use a response in a workflow
+
+Choose **Continue with…** in **Message actions** or **Thread actions** to
+[copy a completed response into a Feature or Document](workflows.md#continue-with).
+The workflow receives a fixed copy. It gains no permission to read the source or linked threads.
+To authorize a thread separately, insert its reference in your own destination instructions.
+
 ## How to
 
 1. Click **New thread** (`mod+N`), or [start it from Home](#start-a-thread-from-home).

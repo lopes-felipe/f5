@@ -97,6 +97,7 @@ import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelSt
 import { useThreadSelectionStore } from "../threadSelectionStore";
 import { getRouter } from "../router";
 import { useStore } from "../store";
+import { useWorkflowCreateDialogStore } from "../workflowCreateDialogStore";
 import { reconcileDraftThreadsAfterStartupSnapshot } from "../orchestration/syncController";
 import { createTestServerProvider } from "../testServerProvider";
 import { createPlanningWorkflow, createDocumentReaderPass } from "../test/workflowFixtures";
@@ -13057,6 +13058,91 @@ describe("ChatView timeline (full app)", () => {
     });
   });
 
+  it.each([
+    ["Thread", "Feature"],
+    ["Thread", "Document"],
+    ["Message", "Feature"],
+    ["Message", "Document"],
+  ])("continues a completed %s response to %s", async (menu, destination) => {
+    const snapshot = createSnapshotWithRichAssistantTarget();
+    const turnId = TurnId.make("turn-rich-assistant-target");
+    const message = snapshot.threads[0]!.messages.find(
+      (m) => m.id === "msg-assistant-rich-target",
+    )!;
+    const requests: unknown[] = [];
+    const mounted = await mountChatView({
+      viewport: DEFAULT_VIEWPORT,
+      snapshot: {
+        ...snapshot,
+        threads: snapshot.threads.map((t) => ({
+          ...t,
+          messages: t.messages.map((m) => (m === message ? { ...m, turnId } : m)),
+        })),
+      },
+      configureFixture: (next) => {
+        next.resolveWsRequest = (body) => {
+          if (body._tag !== ORCHESTRATION_WS_METHODS.getThreadHistoryPage) return null;
+          requests.push(body.anchorMessageId);
+          return {
+            type: "result",
+            result: {
+              threadId: THREAD_ID,
+              detailSequence: 1,
+              messages: [],
+              checkpoints: [],
+              completedReply: {
+                status: "found",
+                threadId: THREAD_ID,
+                messageId: message.id,
+                turnId,
+                text: message.text,
+                originalRequest: "First question",
+                completedAt: isoAt(124),
+                requestOmitted: false,
+                hasAttachments: false,
+              },
+            },
+          };
+        };
+      },
+    });
+    try {
+      if (menu === "Thread")
+        await page.getByRole("button", { name: "Thread actions", exact: true }).click();
+      else {
+        const trigger = await vi.waitFor(() => {
+          const element = document.querySelector<HTMLButtonElement>(
+            '[data-message-id="msg-assistant-rich-target"] button[aria-label="Message actions"]',
+          );
+          expect(element).toBeTruthy();
+          return element!;
+        });
+        trigger.scrollIntoView({ block: "center" });
+        trigger.click();
+      }
+      await page.getByRole("menuitem", { name: "Continue with…" }).hover();
+      await expect
+        .element(page.getByRole("menuitem", { name: destination, exact: true }))
+        .toBeVisible();
+      expect(requests).toHaveLength(0);
+      await page.getByRole("menuitem", { name: destination, exact: true }).click();
+      await vi.waitFor(() =>
+        expect(useWorkflowCreateDialogStore.getState()).toMatchObject({
+          destination: destination === "Feature" ? "planning" : "document",
+          continuation: {
+            selection: menu === "Thread" ? "latest" : "message",
+            result: message.text,
+            originalRequest: "First question",
+          },
+        }),
+      );
+      expect(requests).toEqual([menu === "Thread" ? null : message.id]);
+      expect(getDispatchCommandRequests("thread.turn.start")).toHaveLength(0);
+    } finally {
+      useWorkflowCreateDialogStore.getState().close();
+      await mounted.cleanup();
+    }
+  });
   describe("Quote in reply", () => {
     async function openQuoteMenu() {
       const row = await vi.waitFor(() => {

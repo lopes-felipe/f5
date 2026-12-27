@@ -1,6 +1,7 @@
 import {
   MessageId,
   type ThreadId,
+  type TurnId,
   type InvestigationWorkflow,
   type InvestigationWorkflowSummary,
 } from "@t3tools/contracts";
@@ -110,6 +111,81 @@ export function useContinueWithWorkflow(threadId: ThreadId | null) {
       toastManager.close("workflow-context-" + request);
     }
   };
+}
+
+export interface SelectedResponse {
+  readonly id: MessageId;
+  readonly turnId: TurnId;
+  readonly text: string;
+}
+
+export async function captureConversation(
+  { thread, ...scope }: CaptureSource,
+  selected?: SelectedResponse,
+) {
+  const latest = thread.latestTurn;
+  const page = await ensureNativeApi().orchestration.getThreadHistoryPage({
+    threadId: thread.id,
+    completedReplyForProjectId: scope.projectId,
+    anchorMessageId: selected?.id ?? null,
+    beforeMessageCursor: null,
+    beforeCheckpointTurnCount: null,
+    beforeCommandExecutionCursor: null,
+    activityCursor: null,
+  });
+  const reply = page.completedReply;
+  if (!reply)
+    throw new Error(
+      "This server does not support copying completed replies. Update the server and try again.",
+    );
+  if (reply.status !== "found")
+    throw new Error(
+      {
+        unavailable: "The conversation is no longer available in this project.",
+        incomplete: "Choose the final response from a successfully completed turn.",
+        empty: "There is no completed text response in this conversation.",
+        tooLarge: "The full response exceeds the history limit. Choose a shorter response.",
+      }[reply.status],
+    );
+  const current = selectThreadById(useStore.getState(), thread.id);
+  const loaded = current?.messages.find((m) => m.id === reply.messageId);
+  if (
+    page.threadId !== scope.threadId ||
+    reply.threadId !== scope.threadId ||
+    !current ||
+    (selected
+      ? !loaded ||
+        selected.id !== reply.messageId ||
+        selected.turnId !== reply.turnId ||
+        selected.text !== reply.text
+      : current.latestTurn?.turnId !== latest?.turnId ||
+        current.latestTurn?.state !== latest?.state ||
+        current.latestTurn?.assistantMessageId !== latest?.assistantMessageId) ||
+    (loaded &&
+      (loaded.streaming ||
+        loaded.role !== "assistant" ||
+        loaded.text !== reply.text ||
+        loaded.turnId !== reply.turnId)) ||
+    (current.latestTurn?.turnId === reply.turnId && current.latestTurn.state !== "completed")
+  )
+    throw new Error("The response changed while loading. Choose it again.");
+  return captureContinuation(
+    {
+      ...scope,
+      kind: "conversation",
+      title: thread.title,
+      selection: selected ? "message" : "latest",
+      messageId: reply.messageId,
+      turnId: reply.turnId,
+      completedAt: reply.completedAt,
+      result: reply.text,
+      originalRequest: reply.originalRequest,
+    },
+    [
+      ...(reply.hasAttachments ? ["attachments"] : []),
+      ...(reply.requestOmitted ? ["original request (too large to load)"] : []),
+    ],
+  );
 }
 
 export function completedInvestigation(workflow: InvestigationWorkflowSummary) {

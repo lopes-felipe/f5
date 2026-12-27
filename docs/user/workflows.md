@@ -25,6 +25,12 @@ In a completed Investigation, open **Continue with…** on **Root Cause Analysis
 default. Inspect either text, turn off **Include original request**, or **Remove** the context.
 Add instructions and configure models as usual. Only **Start workflow** starts the new run.
 
+In an ordinary conversation, choose **Continue with…** under **Message actions** for a specific
+completed response, or under **Thread actions** for the latest successful reply. Message actions
+copy the response alone by default. Thread actions include the initiating request when F5 can
+verify it. Inspect the response and use **Close and choose another response** to go back.
+Older interrupted turns recorded as successful by earlier versions may still appear eligible.
+
 The copy stays fixed if the source changes. Changing projects clears it. The new workflow uses
 the project's usual checkout. Source files, terminal captures, resource payloads, quotes and
 reasoning stay behind. Embedded F5 links become plain text and grant no access.
