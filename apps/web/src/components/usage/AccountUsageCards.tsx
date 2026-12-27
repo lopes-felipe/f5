@@ -205,6 +205,20 @@ function hasPaceWindow(windows: ReadonlyArray<QuotaWindow>): boolean {
   return windows.some((window) => window.durationMinutes !== null);
 }
 
+export function codexSpendTone(used: string, cap: string | null, reached: boolean): string {
+  if (reached) return "text-destructive-foreground";
+  if (cap === null) return "text-muted-foreground";
+  // Compare at a common decimal scale without rounding or overflowing Number.
+  const [usedWhole, usedFraction = ""] = used.split(".");
+  const [capWhole, capFraction = ""] = cap.split(".");
+  const scale = Math.max(usedFraction.length, capFraction.length);
+  const usedHundredths = BigInt(usedWhole + usedFraction.padEnd(scale, "0")) * 100n;
+  const scaledCap = BigInt(capWhole + capFraction.padEnd(scale, "0"));
+  if (usedHundredths >= scaledCap * 85n) return "text-destructive-foreground";
+  if (usedHundredths >= scaledCap * 70n) return "text-warning-foreground";
+  return "text-muted-foreground";
+}
+
 function CodexLimits(props: {
   readonly account: UsageAccount;
   readonly section: CodexLimitsSection;
@@ -262,13 +276,7 @@ function CodexLimits(props: {
           {limit.spend &&
             (() => {
               const { used, limit: cap, unit, reached } = limit.spend;
-              const ratio = cap === null ? 0 : Number(used) / Number(cap);
-              const tone =
-                reached || ratio >= 0.85
-                  ? "text-destructive-foreground"
-                  : ratio >= 0.7
-                    ? "text-warning-foreground"
-                    : "text-muted-foreground";
+              const tone = codexSpendTone(used, cap, reached);
               return (
                 <p className={`text-xs tabular-nums ${tone}`}>
                   {unit === "usd" ? "Monthly spend (USD)" : "Monthly credit"} · {used}
