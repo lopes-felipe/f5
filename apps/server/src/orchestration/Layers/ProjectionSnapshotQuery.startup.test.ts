@@ -382,9 +382,9 @@ projectionSnapshotLayer("ProjectionSnapshotQuery lazy loading", (it) => {
       assert.deepEqual(page.messages, []);
       assert.deepEqual(page.completedReply, {
         status: "found",
-        threadId: "thread-1",
-        turnId: "turn-1",
-        messageId: "message-1",
+        threadId: asThreadId("thread-1"),
+        turnId: asTurnId("turn-1"),
+        messageId: asMessageId("message-1"),
         text: "Loaded on demand",
         completedAt: "2026-04-01T09:00:08.000Z",
         originalRequest: "Initial request",
