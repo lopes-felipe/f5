@@ -38,11 +38,13 @@ const sendLimits = {
  * actually runs the service, so clients never see the capability without its routes.
  */
 export const serverBootstrap = (options: {
+  readonly localCoordinator?: boolean;
   readonly remoteEnvironments: boolean;
 }): ServerBootstrap => ({
   ...SERVER_BOOTSTRAP,
   capabilities: [
     ...(options.remoteEnvironments ? ["remote-environments"] : []),
+    ...(options.localCoordinator ? ["thread-orchestrator"] : []),
     ...SERVER_BOOTSTRAP.capabilities.filter((capability) => capability !== "remote-environments"),
   ],
 });

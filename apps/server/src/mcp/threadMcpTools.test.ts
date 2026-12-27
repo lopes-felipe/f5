@@ -402,6 +402,37 @@ it.effect("serves a read-only HTTP thread session", () =>
       assert.notEqual(read.result?.isError, true);
       assert.deepStrictEqual(seen, ["thread_read"]);
       session.dispose();
+      const owner = ThreadId.makeUnsafe("coordinator");
+      broker.coordinatorRuns.set(owner, "run");
+      const scoped = server.createSessionConfig({
+        threadId: owner,
+        catalog: "thread",
+        threadAccess: "read-only",
+      });
+      const call = async (method: string, params?: unknown) => {
+        const response = await postMcp(server.getUrl("thread"), Object.values(scoped.env)[0]!, {
+          jsonrpc: "2.0",
+          id: 1,
+          method,
+          ...(params ? { params } : {}),
+        });
+        const body = (await response.json()) as {
+          result: { tools?: Array<{ name: string }>; isError?: boolean };
+        };
+        return body.result;
+      };
+      const names = () =>
+        Effect.promise(async () => (await call("tools/list")).tools?.map((t) => t.name) ?? []);
+      assert.include(yield* names(), "orchestrator_decide");
+      assert.notInclude(yield* names(), "pull_request_merge");
+      const inspect = () =>
+        Effect.promise(() => call("tools/call", { name: "orchestrator_status", arguments: {} }));
+      assert.notEqual((yield* inspect()).isError, true);
+      broker.coordinatorRuns.delete(owner);
+      assert.deepStrictEqual(yield* names(), READ_ONLY_CATALOG);
+      assert.isTrue((yield* inspect()).isError);
+      assert.deepStrictEqual(seen, ["thread_read", "orchestrator_status"]);
+      scoped.dispose();
     }),
   ),
 );

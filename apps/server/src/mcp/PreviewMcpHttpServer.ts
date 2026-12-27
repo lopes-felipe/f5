@@ -584,11 +584,15 @@ export const makePreviewMcpHttpServer = Effect.gen(function* () {
         automationSessionId: generation,
         catalog,
         coordinatorRun,
-        threadAccess: coordinatorRun
-          ? "coordinator"
-          : input.threadAccess === "coordinator"
+        get threadAccess(): ThreadToolAccess {
+          if (coordinatorRun)
+            return thread?.coordinatorRuns?.get(input.threadId) === coordinatorRun
+              ? "coordinator"
+              : "read-only";
+          return input.threadAccess === "coordinator"
             ? "read-only"
-            : (input.threadAccess ?? "full"),
+            : (input.threadAccess ?? "full");
+        },
         geometry,
         ...(computerScope ? { computerScope } : {}),
         ...(catalog === "integration" ? { integration: input.integration! } : {}),

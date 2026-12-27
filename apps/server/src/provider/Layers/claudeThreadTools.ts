@@ -34,8 +34,14 @@ export function makeClaudeThreadMcpServer(input: {
           definition.description,
           definition.shape,
           async (args) => {
+            const access =
+              input.access === "coordinator" &&
+              (!input.coordinatorRun ||
+                input.broker.coordinatorRuns?.get(input.threadId) !== input.coordinatorRun)
+                ? "read-only"
+                : input.access;
             const result = await callThreadTool(
-              { ...input, claudeSdk: true },
+              { ...input, access, claudeSdk: true },
               definition.name,
               args,
             );

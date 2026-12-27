@@ -36,6 +36,7 @@ import { parseNaturalLanguageSchedule } from "./scheduledTasks/naturalLanguage.t
 import { TURN_SUBMISSION_FAILURES } from "./TurnSubmissionError.ts";
 import { makeTurnSubmissionService } from "./TurnSubmissionService.ts";
 import { RouteRequestError } from "./turnSubmissionErrors.ts";
+import { makeCoordinator } from "./threadOrchestrator/Service.ts";
 import { makeScheduledTaskService } from "./scheduledTasks/Service.ts";
 import { makeScheduledTaskStore, scheduleError } from "./scheduledTasks/Store.ts";
 import { McpAppService } from "./mcpApps/McpAppService.ts";
@@ -1198,6 +1199,7 @@ export const createServer = Effect.fn(function* (
   const htmlPreviewBroker = makeHtmlPreviewBroker();
   yield* Effect.addFinalizer(() => Effect.sync(() => htmlPreviewBroker.close()));
   const threadMcpBroker = yield* Effect.serviceOption(ThreadMcpBroker);
+  let coordinator: ReturnType<typeof makeCoordinator> | undefined;
   const threadMcpFederation = yield* Effect.serviceOption(PrHubFederation);
   const prHubExtensions = yield* Effect.serviceOption(PrHubExtensions);
   const diskSpaceMonitor = yield* Effect.serviceOption(DiskSpaceMonitor);
@@ -1383,7 +1385,12 @@ export const createServer = Effect.fn(function* (
       cause: remoteLoadFailure.cause,
     });
   const remoteEnvironments = remoteLoadFailure ? undefined : remoteCandidate;
-  const bootstrap = serverBootstrap({ remoteEnvironments: remoteEnvironments !== undefined });
+  const localCoordinator =
+    !protocolWindow && !serverConfig.guestProfileId && Option.isSome(threadMcpBroker);
+  const bootstrap = serverBootstrap({
+    remoteEnvironments: remoteEnvironments !== undefined,
+    localCoordinator,
+  });
   if (remoteEnvironments) {
     yield* Effect.addFinalizer(() => Effect.promise(() => remoteEnvironments.close()));
     yield* registerShutdown("remote-environments", "admission", () =>
@@ -3131,6 +3138,9 @@ export const createServer = Effect.fn(function* (
         yield* threadMcpBroker.value
           .register(
             makeThreadToolHandler({
+              coordinate: (id, request) =>
+                coordinator?.tool(id, request) ??
+                Effect.fail(new ThreadToolError({ message: "Coordinator starting." })),
               ...threadContextRepositories,
               sql,
               engine: orchestrationEngine,
@@ -3814,6 +3824,64 @@ export const createServer = Effect.fn(function* (
         Effect.mapError(toAgentBridgeHostError),
       ),
   };
+  const orchestrator = makeCoordinator({
+    host: agentBridgeHost,
+    sql,
+    git,
+    diff: checkpointDiffQuery,
+    queue: nextTurnQueueStore,
+    desktop: mode === "desktop",
+    local: localCoordinator,
+    settingsChanges: serverSettings.streamChanges,
+    roles: Option.getOrUndefined(threadMcpBroker)?.coordinatorRuns ?? new Map(),
+    publish: (r) =>
+      pushBus
+        .publishAll(WS_CHANNELS.threadOrchestratorChanged, {
+          threadId: r.threadId,
+          runId: r.runId,
+          revision: r.revision,
+        })
+        .pipe(Effect.asVoid, Effect.ignore),
+    runtime: awaitOrchestrationRuntimeForRoute.pipe(
+      Effect.map((rt) => ({
+        engine: rt.orchestrationEngine,
+        delivery: rt.providerTurnDeliveryWorker,
+        backgroundChanges: rt.threadBackgroundWork.lifecycleChanges,
+        workflows: {
+          planning: rt.workflowService,
+          investigation: rt.investigationWorkflowService,
+          codeReview: rt.codeReviewWorkflowService,
+        },
+        notify: (id: ThreadId) =>
+          rt.nextTurnQueueDispatcher
+            .notify(id)
+            .pipe(Effect.andThen(rt.providerTurnDeliveryWorker.wakeScheduled?.(id) ?? Effect.void)),
+      })),
+    ),
+    chrome: (r, model) =>
+      Effect.gen(function* () {
+        if (mode !== "desktop") return false;
+        const project = (yield* agentBridgeHost.readSnapshot).projects.find(
+          (p) => p.id === r.projectId,
+        );
+        if (
+          !project ||
+          !(yield* readProjectSettings(yield* serverSettings.getSettings, project)).settings
+            .enableClaudeInChrome
+        )
+          return false;
+        const instance = yield* providerInstanceRegistry.getInstance(model.instanceId);
+        if (!instance?.enabled || !instance.adapter.getChromeReadiness) return false;
+        return (yield* instance.adapter.getChromeReadiness()).eligibility === "ready";
+      }),
+  });
+  coordinator = orchestrator;
+  yield* orchestrator.start.pipe(
+    Effect.provideService(Scope.Scope, subscriptionsScope),
+    Effect.catchCause((cause) => Effect.logError("Coordinator startup failed", cause)),
+  );
+  const coordinatorError = (error: { message: string }) =>
+    new RouteRequestError({ message: error.message });
   const scheduledTaskStore = yield* makeScheduledTaskStore.pipe(
     Effect.provideService(SqlClient.SqlClient, sql),
   );
@@ -4639,6 +4707,17 @@ export const createServer = Effect.fn(function* (
       return yield* answerFromTable(routeTable, request.body, ws);
     }
     switch (request.body._tag) {
+      case WS_METHODS.threadOrchestratorGet:
+        return yield* orchestrator
+          .get(request.body.threadId)
+          .pipe(Effect.mapError(coordinatorError));
+      case WS_METHODS.threadOrchestratorStart:
+        return yield* orchestrator
+          .begin(stripRequestTag(request.body))
+          .pipe(Effect.mapError(coordinatorError));
+      case WS_METHODS.threadOrchestratorRespond:
+      case WS_METHODS.threadOrchestratorControl:
+        return yield* orchestrator.mutate(request.body).pipe(Effect.mapError(coordinatorError));
       case WS_METHODS.environmentsList:
         return remoteEnvironments?.list() ?? [];
       case WS_METHODS.environmentsTest: {

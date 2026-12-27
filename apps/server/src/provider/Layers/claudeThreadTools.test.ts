@@ -155,6 +155,53 @@ it("lists only the reading tools on a read-only thread server", async () => {
   }
 });
 
+it("restricts Claude coordination to the original authenticated SDK session", async () => {
+  const broker = await Effect.runPromise(makeThreadMcpBroker);
+  const threadId = ThreadId.makeUnsafe("owner");
+  const scope = await Effect.runPromise(Scope.make());
+  await Effect.runPromise(
+    broker
+      .register((id, request) => Effect.succeed({ id, request }))
+      .pipe(Effect.provideService(Scope.Scope, scope)),
+  );
+  broker.coordinatorRuns.set(threadId, "owned-run");
+  const server = makeClaudeThreadMcpServer({
+    broker,
+    threadId,
+    existingServerNames: new Set(),
+    access: "coordinator",
+    coordinatorRun: "owned-run",
+  });
+  const client = new Client({ name: "test-coordinator", version: "1" });
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  try {
+    await Promise.all([server.config.instance.connect(st), client.connect(ct)]);
+    const names = (await client.listTools()).tools.map((t) => t.name);
+    expect(names).toContain("orchestrator_decide");
+    expect(names).not.toContain("pull_request_merge");
+    const status = () => client.callTool({ name: "orchestrator_status", arguments: {} });
+    expect((await status()).structuredContent).toEqual({
+      id: threadId,
+      request: { name: "orchestrator_status", runId: "owned-run" },
+    });
+    broker.coordinatorRuns.set(threadId, "other-run");
+    expect((await status()).isError).toBe(true);
+    const name = "mcp__f5_thread__orchestrator_decide";
+    expect(
+      isF5ReadOnlyThreadTool(name, { source: "sdk", name: "f5_thread" }, "f5_thread", true),
+    ).toBe(true);
+    expect(
+      isF5ReadOnlyThreadTool(name, { source: "stdio", name: "f5_thread" }, "f5_thread", true),
+    ).toBe(false);
+    expect(isF5ReadOnlyThreadTool(name, undefined, "f5_thread")).toBe(false);
+  } finally {
+    await Promise.allSettled([
+      client.close(),
+      server.config.instance.close(),
+      Effect.runPromise(Scope.close(scope, Exit.void)),
+    ]);
+  }
+});
 it("recognizes only F5's own read-only thread tools", () => {
   const tool = "mcp__f5_thread__thread_read";
   expect(isF5ReadOnlyThreadTool(tool, undefined, "f5_thread")).toBe(true);
