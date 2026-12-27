@@ -2840,8 +2840,9 @@ const make = Effect.gen(function* () {
       }
       if (
         !isProviderTerminalRuntimeEvent(event) &&
-        event.sessionGeneration !== undefined &&
+        (event.sessionGeneration !== undefined || event.type === "turn.aborted") &&
         (event.type.startsWith("session.") ||
+          event.type === "turn.aborted" ||
           event.type === "thread.started" ||
           event.type === "thread.state.changed" ||
           event.type === "thread.token-usage.updated" ||
@@ -2861,9 +2862,10 @@ const make = Effect.gen(function* () {
         const starting = providerService.getStartingSessionIdentity?.(event.threadId);
         const generation =
           starting?.generation ?? readPersistedSessionGeneration(binding?.runtimePayload);
-        const instance = starting?.instanceId ?? binding?.providerInstanceId;
+        const instance =
+          starting?.instanceId ?? binding?.providerInstanceId ?? thread.session?.providerInstanceId;
         if (
-          event.sessionGeneration !== generation ||
+          (event.sessionGeneration !== undefined && event.sessionGeneration !== generation) ||
           (event.providerInstanceId !== undefined &&
             instance != null &&
             event.providerInstanceId !== instance)

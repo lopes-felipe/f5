@@ -2013,6 +2013,47 @@ describe("ProviderRuntimeIngestion", () => {
     expect(receipts).toEqual([{ appliedAt: null, attempt: 1 }]);
   });
 
+  it("ignores retired aborts even when the replacement reuses the native turn ID", async () => {
+    const harness = await createHarness();
+    const threadId = asThreadId("thread-1");
+    const turnId = asTurnId("reused");
+    const providerInstanceId = ProviderInstanceId.makeUnsafe("current");
+    await Effect.runPromise(
+      harness.providerSessionDirectory.upsert({
+        threadId,
+        provider: "codex",
+        providerInstanceId,
+        runtimePayload: { sessionGeneration: 2, activeTurnId: turnId },
+      }),
+    );
+    const base = {
+      provider: "codex" as const,
+      threadId,
+      turnId,
+      providerInstanceId,
+      createdAt: new Date().toISOString(),
+      sessionGeneration: 2,
+    };
+    harness.emit({ ...base, type: "turn.started", eventId: asEventId("new"), payload: {} });
+    await waitForThread(harness.engine, (thread) => thread.session?.activeTurnId === turnId);
+    for (const stale of [
+      { sessionGeneration: 1 },
+      { providerInstanceId: ProviderInstanceId.makeUnsafe("retired") },
+    ]) {
+      harness.emit({
+        ...base,
+        ...stale,
+        type: "turn.aborted",
+        eventId: asEventId("old-" + Object.keys(stale)[0]),
+        payload: { reason: "interrupted" },
+      });
+      await harness.drain();
+      const thread = (await Effect.runPromise(harness.engine.getReadModel())).threads[0]!;
+      expect(thread.session?.activeTurnId).toBe(turnId);
+      expect(thread.latestTurn?.state).toBe("running");
+    }
+  });
+
   it.each(["interrupted", "cancelled", "aborted"] as const)(
     "keeps partial output unsuccessful after Stop and %s",
     async (outcome) => {

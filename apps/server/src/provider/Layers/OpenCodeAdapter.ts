@@ -2025,7 +2025,7 @@ export function makeOpenCodeAdapter(
       ).pipe(
         Effect.mapError(toRequestError),
         // On failure: clear active-turn state, flip the session back to ready
-        // with lastError set, emit turn.aborted, then let the typed error
+        // with lastError set, report a failed turn, then let the typed error
         // propagate. We don't need to rebuild the error here — `toRequestError`
         // already produced the right shape.
         Effect.tapError((requestError) =>
@@ -2049,9 +2049,10 @@ export function makeOpenCodeAdapter(
                 threadId: input.threadId,
                 turnId,
               })),
-              type: "turn.aborted",
+              type: "turn.completed",
               payload: {
-                reason: requestError.detail,
+                state: "failed",
+                errorMessage: requestError.detail,
               },
             });
           }),

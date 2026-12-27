@@ -1842,6 +1842,14 @@ it.layer(OpenCodeAdapterTestLayer)("OpenCodeAdapterLive", (it) => {
       });
 
       runtimeMock.state.promptAsyncError = new Error("prompt failed");
+      const terminal = yield* adapter.streamEvents.pipe(
+        Stream.filter((event) => event.threadId === "thread-send-turn-failure"),
+        Stream.takeUntil(
+          (event) => event.type === "turn.aborted" || event.type === "turn.completed",
+        ),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
       const error = yield* adapter
         .sendTurn({
           threadId: asThreadId("thread-send-turn-failure"),
@@ -1867,6 +1875,9 @@ it.layer(OpenCodeAdapterTestLayer)("OpenCodeAdapterLive", (it) => {
       assert.equal(sessions[0]?.status, "ready");
       assert.equal(sessions[0]?.activeTurnId, undefined);
       assert.equal(sessions[0]?.lastError, "prompt failed");
+      const failure = Array.from(yield* Fiber.join(terminal)).at(-1);
+      assert.equal(failure?.type, "turn.completed");
+      assert.deepEqual(failure?.payload, { state: "failed", errorMessage: "prompt failed" });
     }),
   );
 
