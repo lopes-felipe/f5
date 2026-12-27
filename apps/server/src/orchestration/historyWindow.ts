@@ -3,6 +3,7 @@
  * the 1 MiB window for each (less 16 KiB for metadata), and at most 125 rows each. Always make progress
  * for a single oversized row; never truncate a message or tool payload.
  */
+export const HISTORY_STREAM_BYTES = 258_048;
 export function boundedHistoryRows<Row>(
   rows: ReadonlyArray<Row>,
   forward = false,
@@ -16,7 +17,9 @@ export function boundedHistoryRows<Row>(
     const size = Buffer.byteLength(JSON.stringify(row), "utf8") + 1;
     if (
       count > 0 &&
-      (count >= 125 || (turns >= 10 && (!forward || isUserTurn(row))) || bytes + size > 258_048)
+      (count >= 125 ||
+        (turns >= 10 && (!forward || isUserTurn(row))) ||
+        bytes + size > HISTORY_STREAM_BYTES)
     )
       break;
     bytes += size;

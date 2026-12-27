@@ -1,5 +1,6 @@
 import { ScheduledOrigin, WORKTREE_SETUP_ACTIVITY_KIND } from "@t3tools/contracts";
 import { boundedHistoryStreams } from "../historyWindow.ts";
+import { readCompletedReply } from "../completedReply.ts";
 import { compareActivities } from "@t3tools/shared/pendingActivityWindow";
 import { ReadSqlClient } from "../../persistence/ReadSqlClient.ts";
 import { makeThreadFind } from "../threadFind.ts";
@@ -3346,6 +3347,23 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           name: "minProjectionSequence",
           effect: projectionStateRepository.minLastAppliedSequence(),
         });
+        if (input.completedReplyForProjectId !== undefined) {
+          const completedReply = yield* readCompletedReply(
+            sql,
+            input.threadId,
+            input.completedReplyForProjectId,
+            input.anchorMessageId,
+          );
+          return yield* decodeThreadHistoryPage({
+            threadId: input.threadId,
+            detailSequence: detailSequence ?? 0,
+            messages: [],
+            checkpoints: [],
+            completedReply,
+          }).pipe(
+            Effect.mapError(toPersistenceDecodeError("ProjectionSnapshotQuery.completedReply")),
+          );
+        }
         const threadOption = yield* withTimedLog({
           kind: "query",
           scope: "getThreadHistoryPage",

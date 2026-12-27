@@ -1,5 +1,6 @@
-import { CheckpointRef, EventId, MessageId, ThreadId, TurnId } from "@t3tools/contracts";
+import { CheckpointRef, EventId, MessageId, ThreadId, TurnId, ProjectId } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
+import { completedReplySql } from "../completedReply.ts";
 import { Effect, Layer } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
@@ -330,6 +331,90 @@ const seedProjectionFixture = (sql: SqlClient.SqlClient) =>
   });
 
 projectionSnapshotLayer("ProjectionSnapshotQuery lazy loading", (it) => {
+  it.effect("looks up replies by indexed turn and thread even after a long history", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* seedProjectionFixture(sql);
+      yield* sql`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2000)
+    INSERT INTO projection_turns(thread_id,turn_id,state,requested_at,checkpoint_files_json)
+    SELECT 'thread-1','empty-'||i,'running','2026-11-01','[]' FROM n`;
+      for (const anchor of [null, asMessageId("message-1")]) {
+        const statement = completedReplySql(
+          sql,
+          asThreadId("thread-1"),
+          ProjectId.make("project-1"),
+          anchor,
+        );
+        const [query, params] = statement.compile();
+        const plan = yield* sql.unsafe<{ detail: string }>("EXPLAIN QUERY PLAN " + query, params);
+        assert.isTrue(plan.some((row) => row.detail.includes("projection_messages_turn_reply")));
+        assert.isTrue(plan.some((row) => row.detail.startsWith("SEARCH t USING")));
+        assert.equal((yield* statement)[0]?.messageId, "message-1");
+      }
+    }),
+  );
+  it.effect("selects a completed final response and only its verified initiating request", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const query = yield* ProjectionSnapshotQuery;
+      yield* seedProjectionFixture(sql);
+      const read = (anchor?: string, project = "project-1") =>
+        query.getThreadHistoryPage({
+          threadId: asThreadId("thread-1"),
+          completedReplyForProjectId: ProjectId.make(project),
+          anchorMessageId: anchor ? asMessageId(anchor) : null,
+          beforeCheckpointTurnCount: null,
+          beforeCommandExecutionCursor: null,
+          beforeMessageCursor: null,
+          activityCursor: null,
+        });
+      yield* sql`INSERT INTO projection_thread_messages(message_id,thread_id,turn_id,role,text,is_streaming,created_at,updated_at) VALUES
+     ('question','thread-1',NULL,'user','Initial request',0,'1','1'),
+     ('early','thread-1','turn-1','assistant','intermediate',0,'1','1'),
+     ('thought','thread-1','turn-1','assistant','  ',0,'3','3'),
+     ('later','thread-1','turn-2','assistant','partial',0,'4','4')`;
+      yield* sql`INSERT INTO thread_message_authorship VALUES('question','thread-1','human')`;
+      yield* sql`INSERT INTO projection_turns(thread_id,turn_id,state,requested_at,completed_at,checkpoint_files_json) VALUES('thread-1','turn-2','interrupted','2026-12-01','2026-12-01','[]')`;
+      yield* sql`INSERT INTO provider_turn_deliveries(delivery_id,thread_id,command_id,message_id,state,provider_turn_id,event_json,created_at,updated_at) VALUES
+    ('steer','thread-1','st','wrong','accepted','turn-1','{"type":"thread.turn-steer-requested"}','1','1'),
+    ('start','thread-1','go','question','accepted','turn-1','{}','2','2')`;
+      const page = yield* read();
+      assert.deepEqual(page.messages, []);
+      assert.deepEqual(page.completedReply, {
+        status: "found",
+        threadId: "thread-1",
+        turnId: "turn-1",
+        messageId: "message-1",
+        text: "Loaded on demand",
+        completedAt: "2026-04-01T09:00:08.000Z",
+        originalRequest: "Initial request",
+        requestOmitted: false,
+        hasAttachments: false,
+      });
+      assert.deepEqual((yield* read("message-1")).completedReply, page.completedReply);
+      for (const id of ["early", "later", "thought", "missing"])
+        assert.equal((yield* read(id)).completedReply?.status, "incomplete");
+      assert.equal((yield* read(undefined, "other")).completedReply?.status, "unavailable");
+      yield* sql`UPDATE projection_turns SET pending_message_id='question' WHERE turn_id='turn-1'`;
+      yield* sql`DELETE FROM provider_turn_deliveries WHERE delivery_id IN ('steer','start')`;
+      yield* sql`UPDATE projection_thread_messages SET text=${"x".repeat(260000)} WHERE message_id='question'`;
+      const large = (yield* read()).completedReply;
+      assert.isTrue(
+        large?.status === "found" && large.requestOmitted && large.originalRequest === null,
+      );
+      yield* sql`UPDATE thread_message_authorship SET source='automation'`;
+      const auto = (yield* read()).completedReply;
+      assert.isTrue(
+        auto?.status === "found" && !auto.requestOmitted && auto.originalRequest === null,
+      );
+      yield* sql`UPDATE projection_thread_messages SET text=${"\n".repeat(140000) + "end"} WHERE message_id='message-1'`;
+      assert.equal((yield* read()).completedReply?.status, "tooLarge");
+      yield* sql`UPDATE projection_turns SET state='error'`;
+      assert.equal((yield* read()).completedReply?.status, "empty");
+      yield* sql`UPDATE projection_threads SET archived_at='2026-04-02T00:00:00Z'`;
+      assert.equal((yield* read()).completedReply?.status, "unavailable");
+    }),
+  );
   it.effect("can page older work when alignment leaves an empty activity stream", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;

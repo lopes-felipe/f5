@@ -300,7 +300,24 @@ export const OrchestrationThreadTailDetails = Schema.Struct({
 });
 export type OrchestrationThreadTailDetails = typeof OrchestrationThreadTailDetails.Type;
 
+export const CompletedReply = Schema.Union([
+  Schema.Struct({ status: Schema.Literals(["unavailable", "incomplete", "empty", "tooLarge"]) }),
+  Schema.Struct({
+    status: Schema.Literal("found"),
+    threadId: ThreadId,
+    turnId: TurnId,
+    messageId: MessageId,
+    completedAt: IsoDateTime,
+    text: Schema.String,
+    originalRequest: Schema.NullOr(Schema.String),
+    requestOmitted: Schema.Boolean,
+    hasAttachments: Schema.Boolean,
+  }),
+]);
+export type CompletedReply = typeof CompletedReply.Type;
+
 export const OrchestrationGetThreadHistoryPageInput = Schema.Struct({
+  completedReplyForProjectId: Schema.optional(ProjectId),
   threadId: ThreadId,
   anchorMessageId: Schema.optional(Schema.NullOr(MessageId)),
   anchorActivityId: Schema.optional(Schema.NullOr(EventId)),
@@ -324,6 +341,23 @@ export const OrchestrationGetThreadHistoryPageInput = Schema.Struct({
   commandExecutionLimit: Schema.optional(NonNegativeInt),
 }).check(
   Schema.makeFilter((input) => {
+    if (
+      input.completedReplyForProjectId !== undefined &&
+      [
+        input.anchorActivityId,
+        input.beforeMessageCursor,
+        input.afterMessageCursor,
+        input.afterActivityCursor,
+        input.beforeCheckpointTurnCount,
+        input.beforeCommandExecutionCursor,
+        input.activityCursor,
+        input.activityLimit,
+        input.commandExecutionLimit,
+        input.checkpointLimit,
+        input.messageLimit,
+      ].some((value) => value != null)
+    )
+      return "Completed reply selection accepts only a message anchor";
     const messageWindowSelectors = [
       input.anchorMessageId,
       input.anchorActivityId,
@@ -337,6 +371,7 @@ export type OrchestrationGetThreadHistoryPageInput =
   typeof OrchestrationGetThreadHistoryPageInput.Type;
 
 export const OrchestrationThreadHistoryPage = Schema.Struct({
+  completedReply: Schema.optional(CompletedReply),
   threadId: ThreadId,
   messages: Schema.Array(OrchestrationMessage),
   checkpoints: Schema.Array(OrchestrationCheckpointSummary),
