@@ -141,12 +141,13 @@ vi.mock("../../nativeApi", () => {
   };
 });
 
+const navigateMock = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("@tanstack/react-router", async () => {
   const actual =
     await vi.importActual<typeof import("@tanstack/react-router")>("@tanstack/react-router");
   return {
     ...actual,
-    useNavigate: () => vi.fn(async () => {}),
+    useNavigate: () => navigateMock,
   };
 });
 
@@ -1883,6 +1884,35 @@ describe("WorkflowCreateDialog", () => {
     }
   });
 
+  it("finalizes creation once even if navigation fails", async () => {
+    const close = vi.fn(),
+      created = vi.fn();
+    navigateMock.mockRejectedValueOnce(new Error("navigation failed"));
+    const screen = await renderWithQueryClient(
+      <WorkflowCreateDialog
+        open
+        projectId={ProjectId.make("project-1")}
+        onOpenChange={close}
+        onWorkflowCreated={created}
+      />,
+      {},
+    );
+    try {
+      await page.viewport(1320, 900);
+      await page.getByRole("button", { name: "Document", exact: true }).click();
+      await typeRequirementPrompt("Record why we chose queues");
+      const warning = vi.spyOn(toastManager, "add");
+      await page.getByRole("button", { name: /Start workflow/ }).click();
+      await vi.waitFor(() => expect(created).toHaveBeenCalledTimes(1));
+      expect(close).toHaveBeenCalledWith(false);
+      await vi.waitFor(() =>
+        expect(warning).toHaveBeenCalledWith(expect.objectContaining({ type: "warning" })),
+      );
+      expect(nativeApiMocks.createRun).toHaveBeenCalledTimes(1);
+    } finally {
+      await screen.unmount();
+    }
+  });
   it("creates an ADR with reader review and no implementation fields", async () => {
     const host = document.createElement("div");
     document.body.append(host);

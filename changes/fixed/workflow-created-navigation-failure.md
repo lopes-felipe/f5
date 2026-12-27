@@ -1,0 +1,1 @@
+- When a new Document or Investigation fails to open, the dialog closes and offers a link to the workflow that was created.

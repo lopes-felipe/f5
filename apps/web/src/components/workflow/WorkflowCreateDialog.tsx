@@ -1108,6 +1108,23 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
           ? { selfReviewEnabled: investigationSelfReviewEnabled }
           : {}),
       };
+      const openCreated = async (
+        to: "/workflow/$workflowId" | "/investigation/$workflowId",
+        workflowId: string,
+      ) => {
+        try {
+          await navigate({ to, params: { workflowId } });
+        } catch {
+          toastManager.add({
+            type: "warning",
+            title: "Workflow created. Open it from the project sidebar.",
+            actionProps: {
+              children: "Open workflow",
+              onClick: () => void openCreated(to, workflowId),
+            },
+          });
+        }
+      };
       // Saved only once the run exists, so a cancelled or failed start changes nothing.
       const onCreated = (workflowId: string) => {
         const preferences = useWorkflowCreatePreferencesStore.getState();
@@ -1127,6 +1144,8 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
           }
         }
         props.onWorkflowCreated?.(workflowId);
+        reset();
+        props.onOpenChange(false);
       };
       if (workflowType === "planning") {
         const result = await api.workflowPlatform.createRun({
@@ -1177,7 +1196,7 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
           },
         });
         onCreated(result.workflowId);
-        await navigate({ to: "/workflow/$workflowId", params: { workflowId: result.workflowId } });
+        void openCreated("/workflow/$workflowId", result.workflowId);
       } else if (workflowType === "codeReview") {
         const result = await api.workflowPlatform.createRun({
           templateId: "builtin.code-review.dual",
@@ -1222,13 +1241,8 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
           },
         });
         onCreated(result.workflowId);
-        await navigate({
-          to: "/investigation/$workflowId",
-          params: { workflowId: result.workflowId },
-        });
+        void openCreated("/investigation/$workflowId", result.workflowId);
       }
-      reset();
-      props.onOpenChange(false);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
       submittingRef.current = false;
