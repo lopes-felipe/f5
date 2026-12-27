@@ -339,9 +339,8 @@ export const makeCodexAdapter = (options?: CodexAdapterLiveOptions) =>
           options?.defaultProviderOptions,
           input.providerOptions,
         );
-        // A read-only workflow stage gets only F5's read-only thread catalog. MCP tools run
-        // outside Codex's shell sandbox and Codex never asks before using them, so the user's
-        // servers, the preview server and plugins would each be a way to write.
+        // MCP tools run outside Codex's shell sandbox. Read-only stages get only
+        // the thread catalog scoped by F5, never user servers, preview or plugins.
         const readOnlyStage = input.workflowExecutionProfile !== undefined;
         if (readOnlyStage) yield* assertCodexReadOnlyWorkspace(input.cwd, "startSession");
         const baseProviderMcpServers = readOnlyStage ? undefined : providerOptions?.mcpServers;
@@ -666,6 +665,23 @@ export const makeCodexAdapter = (options?: CodexAdapterLiveOptions) =>
                 }),
             })
           : {};
+        const mcpServers = providerMcpServers
+          ? (translateMcpForCodex(providerMcpServers, {
+              ...mcpInterpolationEnv,
+              ownBearerEnvVars: new Set(Object.keys(mcpEnvironment ?? {})),
+            }) ?? {})
+          : undefined;
+        // Codex asks before calling a mutating MCP tool, which interrupts unattended
+        // turns. Only preapprove staging a decision on the run-bound F5 endpoint.
+        // The coordinator still validates it and gates supervised work separately.
+        if (readOnlyStage && threadMcpSession?.isCoordinator) {
+          const server = mcpServers?.[threadMcpSession.serverName];
+          if (server?.type === "http") {
+            Object.assign(server, {
+              tools: { orchestrator_decide: { approval_mode: "approve" } },
+            });
+          }
+        }
         const chromeGeneration = chromeBroker?.generation(input.threadId);
         const managerInput: CodexAppServerStartSessionInput = {
           ...(chromeServer && chromeBroker && chromeGeneration
@@ -739,16 +755,7 @@ export const makeCodexAdapter = (options?: CodexAdapterLiveOptions) =>
             }).fastMode,
             inheritsFastMode(input.model ?? input.modelSelection?.model),
           ),
-          ...(providerMcpServers
-            ? {
-                mcpServers:
-                  translateMcpForCodex(providerMcpServers, {
-                    ...mcpInterpolationEnv,
-                    // F5's own catalogs and hub endpoints read their credentials from these.
-                    ownBearerEnvVars: new Set(Object.keys(mcpEnvironment ?? {})),
-                  }) ?? {},
-              }
-            : {}),
+          ...(mcpServers ? { mcpServers } : {}),
           ...(mcpEnvironment ? { mcpEnvironment } : {}),
           ...(chromeInstructions ? { integrationInstructions: [chromeInstructions] } : {}),
           ...(mcpOAuthCallbackConfig.port

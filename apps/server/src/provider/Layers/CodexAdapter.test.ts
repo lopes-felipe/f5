@@ -32,6 +32,13 @@ import {
 } from "../../codexAppServerManager.ts";
 import { ServerConfig } from "../../config.ts";
 import * as browserAccess from "../../mcp/browserAccess.ts";
+import {
+  makePreviewAutomationBroker,
+  PreviewAutomationBroker,
+} from "../../mcp/PreviewAutomationBroker.ts";
+import { makePreviewMcpHttpServer } from "../../mcp/PreviewMcpHttpServer.ts";
+import { makeThreadMcpBroker, ThreadMcpBroker } from "../../mcp/threadMcpTools.ts";
+import { buildCodexAppServerCommand } from "../codexLaunchArgs.ts";
 import * as codexChromeIntegration from "../codexChromeIntegration.ts";
 import * as codexExecutable from "../codexExecutable.ts";
 import { CommandNotFoundError } from "../../spawn/resolveCommand.ts";
@@ -5108,6 +5115,48 @@ it.effect(
       ),
     );
   },
+);
+
+it.effect("preapproves only decision staging for a run-bound Codex coordinator", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const broker = yield* makeThreadMcpBroker;
+      const previewMcpHttpServer = yield* makePreviewMcpHttpServer.pipe(
+        Effect.provideService(PreviewAutomationBroker, makePreviewAutomationBroker()),
+        Effect.provideService(ThreadMcpBroker, broker),
+      );
+      const manager = new FakeCodexManager();
+      const layer = makeCodexAdapterLive({ manager, previewMcpHttpServer }).pipe(
+        Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "codex-coordinator-" })),
+        Layer.provideMerge(providerSessionDirectoryTestLayer),
+        Layer.provideMerge(NodeServices.layer),
+      );
+      const parent = asThreadId("coordinator");
+      broker.coordinatorRuns.set(parent, "owned-run");
+      yield* Effect.gen(function* () {
+        const adapter = yield* CodexAdapter;
+        const launch = (threadId: ThreadId, readOnly = true) =>
+          Effect.gen(function* () {
+            yield* adapter.startSession({
+              threadId,
+              runtimeMode: "full-access",
+              ...(readOnly ? { workflowExecutionProfile: "unattended-readonly" as const } : {}),
+            });
+            const input = manager.startSessionImpl.mock.calls.at(-1)![0];
+            const { argv } = buildCodexAppServerCommand({ mcpServers: input.mcpServers ?? {} });
+            return argv.find((arg) => arg.startsWith("mcp_servers="))!;
+          });
+        const config = yield* launch(parent);
+        assert.ok(config.includes('"f5_thread"='));
+        assert.ok(config.includes('"tools"={"orchestrator_decide"={"approval_mode"="approve"}}'));
+        assert.doesNotMatch(config, /default_tools_approval_mode/);
+        assert.doesNotMatch(yield* launch(asThreadId("research")), /approval_mode/);
+        assert.doesNotMatch(yield* launch(parent, false), /approval_mode/);
+        broker.coordinatorRuns.delete(parent);
+        assert.doesNotMatch(yield* launch(parent), /approval_mode/);
+      }).pipe(Effect.provide(layer));
+    }),
+  ),
 );
 
 it.effect("gives a read-only Codex workflow stage a read-only thread catalog", () => {

@@ -128,6 +128,8 @@ interface PreviewMcpSessionScope {
 export interface PreviewMcpSessionConfig {
   readonly serverName: string;
   readonly serverDefinition: McpServerDefinition;
+  /** Set only for a thread credential bound to a server-owned coordinator run. */
+  readonly isCoordinator?: true;
   readonly env: Record<string, string>;
   readonly dispose: () => void;
   readonly endTurn?: (turnId: string) => void;
@@ -640,6 +642,7 @@ export const makePreviewMcpHttpServer = Effect.gen(function* () {
 
       return {
         serverName,
+        ...(coordinatorRun ? { isCoordinator: true as const } : {}),
         serverDefinition: {
           type: "http",
           url: catalogUrl(catalog),
