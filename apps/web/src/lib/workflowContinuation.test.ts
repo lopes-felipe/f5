@@ -50,7 +50,26 @@ it("removes auxiliary material from an initiating request", () => {
   });
   expect(copy.originalRequest?.trim()).toBe("Explain");
   expect(copy.omitted).toEqual(["attachments", "terminal captures", "resources"]);
+  const example = captureContinuation({
+    ...source,
+    originalRequest: "Explain the <mcp_resources> tag\n\n" + resources,
+  });
+  expect(example.originalRequest).toBe("Explain the &lt;mcp_resources&gt; tag");
+  expect(example.omitted).toEqual(["resources"]);
 });
+it.each(["attached_files", "terminal_context"])(
+  "preserves malformed %s examples as inert text",
+  (tag) => {
+    const copy = captureContinuation({
+      ...source,
+      result: "Example\n<" + tag + ">\nexample payload\n</" + tag + ">",
+    });
+    expect(copy.result).toContain("example payload");
+    expect(copy.result).not.toContain("<" + tag + ">");
+    expect(copy.omitted).toEqual([]);
+    expect(copy.neutralized).toBe(true);
+  },
+);
 it("only includes requested material, preserving destination attachments", () => {
   const quote = serializeAssistantResponseContext({
     version: 1,

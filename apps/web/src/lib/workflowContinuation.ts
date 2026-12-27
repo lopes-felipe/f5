@@ -48,12 +48,20 @@ export function captureContinuation(
   const omitted = new Set(exclusions);
   const clean = (text: string) => {
     const displayed = deriveDisplayedUserMessageState(text);
-    if (displayed.attachedFilePaths.length || isImageOnlyBootstrapPrompt(text))
-      omitted.add("attachments");
+    const attachments = displayed.attachedFilePaths.length > 0 || isImageOnlyBootstrapPrompt(text);
+    const resources = text.includes("<mcp_resources>", displayed.visibleText.length);
+    if (attachments) omitted.add("attachments");
     if (displayed.contextCount) omitted.add("terminal captures");
-    if (text.includes("<mcp_resources>") && !displayed.visibleText.includes("<mcp_resources>"))
-      omitted.add("resources");
-    const cleaned = normalizeReferenceMaterial(recallablePrompt(text));
+    if (resources) omitted.add("resources");
+    // Composer display also hides malformed trailing blocks. Preserve examples
+    // with no recognized payload and escape their delimiters as ordinary text.
+    const cleaned = normalizeReferenceMaterial(
+      displayed.contextCount
+        ? recallablePrompt(text)
+        : attachments || resources
+          ? displayed.visibleText
+          : text,
+    );
     if (cleaned.quotes) omitted.add("quotes");
     return cleaned;
   };
