@@ -38,6 +38,7 @@ import {
 } from "../ui/menu";
 
 const CODEX_REASONING_LABELS: Record<CodexReasoningEffort, string> = {
+  persistent: "Persistent",
   ultra: "Ultra",
   max: "Max",
   xhigh: "Extra High",

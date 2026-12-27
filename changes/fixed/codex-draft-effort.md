@@ -1,0 +1,1 @@
+- Preserve an explicit Persistent reasoning selection in saved Codex drafts.
