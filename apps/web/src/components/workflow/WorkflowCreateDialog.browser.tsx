@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { ThreadId, MessageId, TurnId, InvestigationWorkflowId } from "@t3tools/contracts";
+import { captureContinuation } from "../../lib/workflowContinuation";
 import type { ProviderModelOptions } from "@t3tools/contracts";
 import { READ_ONLY_WORKFLOW_UNCERTIFIED_ANTIGRAVITY_MESSAGE } from "@t3tools/shared/workflowProviders";
 import {
@@ -1884,6 +1886,63 @@ describe("WorkflowCreateDialog", () => {
     }
   });
 
+  it.each(["planning", "document"] as const)(
+    "inspects and submits a copied synthesis to %s",
+    async (destination) => {
+      const projectId = ProjectId.make("project-1");
+      const continuation = captureContinuation({
+        kind: "investigation",
+        workflowId: InvestigationWorkflowId.make("investigation"),
+        projectId,
+        title: "Intermittent project reload failures",
+        completedAt: "2026-12-27T16:32:00Z",
+        threadId: ThreadId.make("thread"),
+        turnId: TurnId.make("turn"),
+        messageId: MessageId.make("message"),
+        profileId: null,
+        environmentId: "local",
+        workspaceRoot: "/repo/project",
+        originalRequest: "Why does the workspace disappear after reconnecting?",
+        result:
+          "The project list is cleared during reconnect. The previous subscription can deliver a stale snapshot after the new one starts.",
+      });
+      await page.viewport(destination === "document" ? 390 : 1320, 900);
+      const screen = await renderWithQueryClient(
+        <WorkflowCreateDialog
+          open
+          projectId={projectId}
+          continuation={continuation}
+          destination={destination}
+          onOpenChange={() => {}}
+        />,
+      );
+      try {
+        expect(document.body.textContent).not.toContain("Code Review");
+        await page.getByText("Inspect full response").click();
+        await page.getByText("Inspect original request").click();
+        await expect.element(page.getByText(continuation.originalRequest!)).toBeVisible();
+        expect(nativeApiMocks.createRun).not.toHaveBeenCalled();
+        document.querySelector('[data-slot="dialog-panel"]')?.scrollTo(0, 0);
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        await page.screenshot({ path: "/tmp/f5-" + destination + ".png" });
+        if (destination === "document") await page.getByText("Include original request").click();
+        await page.getByRole("button", { name: /Start workflow/ }).click();
+        await vi.waitFor(() => expect(nativeApiMocks.createRun).toHaveBeenCalledTimes(1));
+        const request = nativeApiMocks.createRun.mock.calls[0]![0];
+        expect(request.templateId).toBe("builtin." + destination + ".dual");
+        expect(request.input.title).toContain(continuation.title);
+        if ("requirementPrompt" in request.input) {
+          expect(request.input.requirementPrompt).toContain(continuation.result);
+          expect(request.input.requirementPrompt.includes(continuation.originalRequest!)).toBe(
+            destination === "planning",
+          );
+        }
+      } finally {
+        await screen.unmount();
+        await page.viewport(1280, 900);
+      }
+    },
+  );
   it("finalizes creation once even if navigation fails", async () => {
     const close = vi.fn(),
       created = vi.fn();

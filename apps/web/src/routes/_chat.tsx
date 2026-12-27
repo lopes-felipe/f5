@@ -60,6 +60,8 @@ const WorkflowCreateDialog = lazy(() =>
 );
 
 function WorkflowCreateDialogHost() {
+  const { revision, continuation, destination, removeContinuation } =
+    useWorkflowCreateDialogStore();
   const projectId = useWorkflowCreateDialogStore((state) => state.projectId);
   const close = useWorkflowCreateDialogStore((state) => state.close);
   const notifyCreated = useWorkflowCreateDialogStore((state) => state.notifyCreated);
@@ -68,6 +70,10 @@ function WorkflowCreateDialogHost() {
   return (
     <Suspense fallback={null}>
       <WorkflowCreateDialog
+        key={revision}
+        continuation={continuation}
+        destination={destination}
+        onRemoveContinuation={removeContinuation}
         open
         projectId={projectId}
         onOpenChange={(open) => {

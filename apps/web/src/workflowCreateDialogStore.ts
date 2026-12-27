@@ -1,7 +1,16 @@
 import { type ProjectId } from "@t3tools/contracts";
 import { create } from "zustand";
+import type { WorkflowContinuation, ContinuationDestination } from "./lib/workflowContinuation";
 
 interface WorkflowCreateDialogStore {
+  revision: number;
+  continuation: WorkflowContinuation | null;
+  destination: ContinuationDestination | null;
+  openContinuation: (
+    destination: ContinuationDestination,
+    continuation: WorkflowContinuation,
+  ) => void;
+  removeContinuation: () => void;
   projectId: ProjectId | null;
   /**
    * Id of the most recently created workflow, until the sidebar consumes it.
@@ -21,9 +30,32 @@ interface WorkflowCreateDialogStore {
 export const useWorkflowCreateDialogStore = create<WorkflowCreateDialogStore>((set) => ({
   projectId: null,
   lastCreatedWorkflowId: null,
-  open: (projectId) => set({ projectId }),
-  setProject: (projectId) => set((state) => (state.projectId === null ? state : { projectId })),
-  close: () => set({ projectId: null }),
+  continuation: null,
+  destination: null,
+  revision: 0,
+  open: (projectId) =>
+    set((state) =>
+      state.destination ? state : { projectId, revision: state.revision + 1, continuation: null },
+    ),
+  openContinuation: (destination, continuation) =>
+    set((state) =>
+      state.projectId
+        ? state
+        : {
+            projectId: continuation.projectId,
+            destination,
+            continuation,
+            revision: state.revision + 1,
+          },
+    ),
+  removeContinuation: () => set({ continuation: null }),
+  setProject: (projectId) =>
+    set((state) =>
+      state.projectId === null || state.projectId === projectId
+        ? state
+        : { projectId, continuation: null },
+    ),
+  close: () => set({ projectId: null, continuation: null, destination: null }),
   notifyCreated: (workflowId) => set({ lastCreatedWorkflowId: workflowId }),
   clearCreated: (workflowId) =>
     set((state) =>
