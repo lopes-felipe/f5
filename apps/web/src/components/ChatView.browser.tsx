@@ -2115,6 +2115,8 @@ async function mountChatView(options: {
     }),
   );
 
+  // Load the lazy route before starting the first composer assertion's timeout.
+  await router.load();
   const screen = await render(<RouterProvider router={router} />, {
     container: host,
   });
@@ -11050,7 +11052,8 @@ describe("ChatView timeline (full app)", () => {
 
   it("restores the draft prompt, image, and terminal context after an unresolved send", async () => {
     const otherThreadId = "thread-recovery-navigation" as ThreadId;
-    const prompt = `Check @src/main.ts screenshot ${INLINE_TERMINAL_CONTEXT_PLACEHOLDER}`;
+    const origin = { scope: "local", threadId: otherThreadId };
+    const prompt = `Check @src/main.ts screenshot [Source thread](${promptLinkScheme}://thread/${otherThreadId}) ${INLINE_TERMINAL_CONTEXT_PLACEHOLDER}`;
     const mentions = [createComposerMention("src/main.ts", 6)];
     const image = createComposerImageAttachment({
       id: "image-recovery",
@@ -11082,6 +11085,7 @@ describe("ChatView timeline (full app)", () => {
       },
     });
     useComposerDraftStore.getState().setPrompt(THREAD_ID, prompt, mentions);
+    useComposerDraftStore.getState().setDraftThreadContext(THREAD_ID, { continuedFrom: origin });
     useComposerDraftStore.getState().addImage(THREAD_ID, image);
     useComposerDraftStore.getState().addTerminalContext(THREAD_ID, terminalContext);
 
@@ -11136,6 +11140,9 @@ describe("ChatView timeline (full app)", () => {
           const draft = useComposerDraftStore.getState().draftsByThreadId[THREAD_ID];
           expect(draft?.prompt).toBe(prompt);
           expect(useComposerDraftStore.getState().getDraftThread(THREAD_ID)?.promoting).toBe(false);
+          expect(useComposerDraftStore.getState().getDraftThread(THREAD_ID)?.continuedFrom).toEqual(
+            origin,
+          );
           expect(
             useComposerDraftStore.getState().getDraftThreadByProjectId(PROJECT_ID)?.threadId,
           ).toBe(THREAD_ID);

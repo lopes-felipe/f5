@@ -1887,11 +1887,16 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
           ) {
             nextProjectDraftThreadIdByProjectId[nextProjectDraftKey] = threadId;
           }
+          const threads = { ...state.draftThreadsByThreadId, [threadId]: nextDraftThread };
           return {
-            draftThreadsByThreadId: {
-              ...state.draftThreadsByThreadId,
-              [threadId]: nextDraftThread,
-            },
+            draftThreadsByThreadId:
+              existing.promoting && options.promoting === false
+                ? reconcileDraftOrigin(
+                    threads,
+                    threadId,
+                    state.draftsByThreadId[threadId]?.prompt ?? "",
+                  )
+                : threads,
             projectDraftThreadIdByProjectId: nextProjectDraftThreadIdByProjectId,
           };
         });
@@ -3121,6 +3126,7 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
               "Saved prompt images exceed the local stash storage budget. Remove images or keep them in the composer.",
           };
         }
+        const previousThreads = get().draftThreadsByThreadId;
         const clearedDraft = {
           ...clearSendableComposerDraftContent(sourceDraft),
           ...(keepThreadContext
@@ -3142,6 +3148,11 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
           }
           return {
             draftsByThreadId: nextDraftsByThreadId,
+            draftThreadsByThreadId: reconcileDraftOrigin(
+              previousThreads,
+              threadId,
+              clearedDraft.prompt,
+            ),
             promptStashes: nextPromptStashes,
           };
         });
@@ -3154,6 +3165,7 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
         } catch (error) {
           set((state) => ({
             draftsByThreadId: { ...state.draftsByThreadId, [threadId]: sourceDraft },
+            draftThreadsByThreadId: previousThreads,
             promptStashes: previousStashes,
           }));
           try {

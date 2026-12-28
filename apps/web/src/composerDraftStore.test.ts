@@ -877,6 +877,29 @@ describe("composerDraftStore prompt stash", () => {
     });
   });
 
+  it.each([true, false])(
+    "detaches a stashed source only after a successful save (fail: %s)",
+    async (fail) => {
+      const store = useComposerDraftStore.getState();
+      const threadId = destinationThreadId;
+      const origin = { scope: "local", threadId: sourceThreadId };
+      const reference = "[Source thread](f5://thread/" + sourceThreadId + ")";
+      store.setProjectDraftThreadId(projectId, threadId);
+      store.setPrompt(threadId, reference);
+      store.setDraftThreadContext(threadId, { continuedFrom: origin });
+      if (fail)
+        baseStorage.setItem.mockImplementation(() => {
+          throw new Error("quota exceeded");
+        });
+      const result = await store.stashPromptDraft({ threadId, projectId, workspaceRoot: "/repo" });
+      expect(result.status).toBe(fail ? "failed" : "stored");
+      expect(store.getDraftThread(threadId)?.continuedFrom).toEqual(fail ? origin : undefined);
+      expect(useComposerDraftStore.getState().draftsByThreadId[threadId]?.prompt ?? "").toBe(
+        fail ? reference : "",
+      );
+    },
+  );
+
   it("rolls back the composer if durable stash persistence fails", async () => {
     useComposerDraftStore.getState().setPrompt(sourceThreadId, "Never lose this");
     baseStorage.setItem.mockImplementation(() => {
@@ -1302,6 +1325,23 @@ describe("composerDraftStore project draft thread mapping", () => {
       useComposerDraftStore.getState().draftThreadsByThreadId[threadId]?.continuedFrom,
     ).toEqual(keep ? origin : undefined);
   });
+
+  it.each([true, false])(
+    "uses the final prompt after a failed first send (restore: %s)",
+    (restore) => {
+      const store = useComposerDraftStore.getState();
+      const origin = { scope: "local", threadId: otherThreadId };
+      const reference = "[Source thread](f5://thread/" + otherThreadId + ")";
+      store.setProjectDraftThreadId(projectId, threadId);
+      store.setPrompt(threadId, reference);
+      store.setDraftThreadContext(threadId, { continuedFrom: origin, promoting: true });
+      store.setPrompt(threadId, "");
+      store.setPrompt(threadId, restore ? reference : "Another task");
+      expect(store.getDraftThread(threadId)?.continuedFrom).toEqual(origin);
+      settleDraftThreadPromotion(threadId, "restored");
+      expect(store.getDraftThread(threadId)?.continuedFrom).toEqual(restore ? origin : undefined);
+    },
+  );
 
   it.each([true, false])(
     "promotes a continued draft only when its chip remains (keep: %s)",

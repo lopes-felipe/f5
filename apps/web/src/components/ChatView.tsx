@@ -4270,11 +4270,15 @@ export default memo(function ChatView({
         }
 
         clearPendingTurnDispatch({ commandId: input.command.commandId });
-        settleDraftThreadPromotion(input.command.threadId, "restored");
         useNextTurnQueueStore
           .getState()
           .removeOptimistic(input.command.threadId, input.command.commandId);
-        input.onNonTransportFailure?.(message, input.rollback, error);
+        // Recovery chooses between the original prompt and new input typed during send.
+        try {
+          input.onNonTransportFailure?.(message, input.rollback, error);
+        } finally {
+          settleDraftThreadPromotion(input.command.threadId, "restored");
+        }
         return { ok: false as const, transportFailure: false as const };
       }
     },
@@ -7074,13 +7078,9 @@ export default memo(function ChatView({
     const artifacts = getPendingTurnDispatchArtifacts(pending.commandId);
     removeOptimisticMessage(pending.optimisticMessageId);
     clearPendingTurnDispatch({ commandId: pending.commandId });
+    if (artifacts) restoreComposerRollback(artifacts.rollback);
     settleDraftThreadPromotion(threadId, "restored");
-    if (artifacts) {
-      restoreComposerRollback(artifacts.rollback);
-      setThreadError(artifacts.command.threadId, null);
-      return;
-    }
-    setThreadError(threadId, null);
+    setThreadError(artifacts?.command.threadId ?? threadId, null);
   });
 
   /** Returns the model actually selected, or null when the selection was refused. */
