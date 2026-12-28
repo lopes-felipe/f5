@@ -939,6 +939,76 @@ describe("applyDomainEvent", () => {
     },
   );
 
+  it.each(["ready", "missing"] as const)(
+    "repairs a failed reply across a %s checkpoint and successful settlement",
+    (status) => {
+      const threadId = ThreadId.makeUnsafe("thread-1");
+      const turnId = TurnId.makeUnsafe("recovering");
+      const at = "2026-04-01T09:00:00.000Z";
+      const id = MessageId.makeUnsafe("reply");
+      const thread = makeThread({
+        id: threadId,
+        messages: [
+          { id, role: "assistant", text: "Answer", createdAt: at, streaming: false, turnId },
+        ],
+        latestTurn: {
+          turnId,
+          state: "running",
+          requestedAt: at,
+          startedAt: at,
+          completedAt: null,
+          assistantMessageId: id,
+        },
+      });
+      const settle = (status: "error" | "ready", sequence: number) =>
+        makeEvent(
+          "thread.session-set",
+          {
+            threadId,
+            settledTurnId: turnId,
+            session: {
+              threadId,
+              status,
+              providerName: "codex",
+              runtimeMode: "auto-accept-edits",
+              activeTurnId: null,
+              lastError: status === "error" ? "Transient" : null,
+              updatedAt: at,
+            },
+          },
+          { sequence },
+        );
+      const batch = createDomainEventBatch();
+      const failed = applyDomainEvent(makeState({ threads: [thread] }), settle("error", 1), batch);
+      expect(failed.threads[0]?.messages[0]?.unsuccessfulTurn).toBe(true);
+      const repaired = applyDomainEvent(
+        failed,
+        makeEvent(
+          "thread.turn-diff-completed",
+          {
+            threadId,
+            turnId,
+            checkpointTurnCount: 1,
+            checkpointRef: CheckpointRef.makeUnsafe("refs/f5/checkpoint/1"),
+            status,
+            files: [],
+            assistantMessageId: id,
+            completedAt: at,
+          },
+          { sequence: 2 },
+        ),
+        batch,
+      );
+      expect(repaired.threads[0]?.messages[0]?.unsuccessfulTurn).toBe(status === "missing");
+      const settled = applyDomainEvent(repaired, settle("ready", 3), batch);
+      expect(settled.threads[0]?.latestTurn?.state).toBe("completed");
+      expect(settled.threads[0]?.messages[0]?.unsuccessfulTurn).toBe(false);
+      expect(settled.detailCoverageByThreadId?.get(threadId)?.outcomeSequence).toBe(
+        status === "ready" ? 2 : 3,
+      );
+    },
+  );
+
   it("updates the mapped session state and thread error", () => {
     const turnId = TurnId.makeUnsafe("turn-2");
     const next = applyDomainEvent(

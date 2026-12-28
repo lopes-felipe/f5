@@ -1,0 +1,1 @@
+- Restore **Continue with…** on a successful reply when its checkpoint arrives before recovery from a temporary error.

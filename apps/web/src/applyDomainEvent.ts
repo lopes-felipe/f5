@@ -738,9 +738,10 @@ export function applyDomainEvent(
   if (batch) batch.changed = false;
   // A batch can update its owned thread array in place. Capture the prior turn first.
   const previousTurn =
-    event.type === "thread.session-set" &&
-    event.payload.session.status === "ready" &&
-    event.payload.settledTurnId
+    (event.type === "thread.turn-diff-completed" && event.payload.status === "ready") ||
+    (event.type === "thread.session-set" &&
+      event.payload.session.status === "ready" &&
+      event.payload.settledTurnId)
       ? state.threads.find((thread) => thread.id === event.payload.threadId)?.latestTurn
       : null;
   let next = reduceDomainEvent(state, event, batch);
@@ -750,6 +751,9 @@ export function applyDomainEvent(
   const key = detailEntityKey(event);
   // These settlements also change assistant rows, but are not replayed by the detail buffer.
   const changesOutcome =
+    (event.type === "thread.turn-diff-completed" &&
+      previousTurn?.state === "error" &&
+      previousTurn.turnId === event.payload.turnId) ||
     (event.type === "thread.turn-interrupt-requested" && event.payload.turnId !== undefined) ||
     (event.type === "thread.session-set" &&
       (event.payload.settledTurnOutcome === "interrupted" ||
@@ -1771,7 +1775,9 @@ function reduceDomainEvent(
         }
         const preserveTurn =
           previousTurn?.turnId === event.payload.turnId &&
-          (previousTurn.state === "running" || previousTurn.state === "interrupted");
+          (previousTurn.state === "running" ||
+            previousTurn.state === "interrupted" ||
+            event.payload.status === "missing");
         const latestTurn = preserveTurn
           ? {
               ...previousTurn,
@@ -1806,6 +1812,10 @@ function reduceDomainEvent(
         return {
           ...thread,
           ...(turnDiffSummaries !== thread.turnDiffSummaries ? { turnDiffSummaries } : {}),
+          // The checkpoint can repair the turn before the successful session settlement.
+          ...(previousTurn?.state === "error" && latestTurn.state === "completed"
+            ? { messages: markTurnMessages(thread.messages, latestTurn.turnId, false) }
+            : {}),
           latestTurn,
           lastInteractionAt: event.occurredAt,
         };
