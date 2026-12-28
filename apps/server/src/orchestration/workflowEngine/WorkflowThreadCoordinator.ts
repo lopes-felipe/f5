@@ -144,14 +144,18 @@ export function upsertPlanningWorkflowRecord(
   orchestrationEngine: OrchestrationEngineShape,
   workflow: PlanningWorkflow,
   createdAt: string,
+  guard?: Parameters<OrchestrationEngineShape["dispatch"]>[1],
 ) {
-  return orchestrationEngine.dispatch({
+  const command = {
     type: "project.workflow.upsert",
     commandId: CommandId.makeUnsafe(timeOrderedUuid()),
     projectId: workflow.projectId,
     workflow,
     createdAt,
-  });
+  } as const;
+  return guard
+    ? orchestrationEngine.dispatch(command, guard)
+    : orchestrationEngine.dispatch(command);
 }
 
 export type WorkflowDeleteCompensationInput =

@@ -8,6 +8,7 @@ import {
   findThreadSearchOccurrences,
 } from "@t3tools/shared/threadSearch";
 import { isImageOnlyBootstrapPrompt } from "@t3tools/shared/composerSendText";
+import { workflowMessageText } from "@t3tools/shared/proposedPlan";
 import { searchableThreadSegments } from "@t3tools/shared/threadFindText";
 import { Effect, Schema, Semaphore } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
@@ -24,7 +25,7 @@ export const makeThreadFind = Effect.gen(function* () {
   const scans = new Map<string, { revision: string; documents: readonly Document[] }>();
   const refused = (detail: string) =>
     new PersistenceSqlError({ operation: "threads.search", detail });
-  const readText = (threadId: string, entry: Entry) =>
+  const readText = (threadId: string, entry: Entry, declarationIds: readonly string[]) =>
     Effect.gen(function* () {
       // Report an error instead of silently claiming complete results for an oversized body.
       if (entry.size > 2 * 1024 * 1024)
@@ -34,7 +35,8 @@ export const makeThreadFind = Effect.gen(function* () {
           ? yield* sql<{
               text: string;
               role: string;
-            }>`SELECT text, role FROM projection_thread_messages WHERE thread_id=${threadId} AND message_id=${entry.id}`
+              streaming: number;
+            }>`SELECT text, role, is_streaming AS streaming FROM projection_thread_messages WHERE thread_id=${threadId} AND message_id=${entry.id}`
           : yield* sql<{
               text: string;
               role: string;
@@ -42,8 +44,17 @@ export const makeThreadFind = Effect.gen(function* () {
       if (!rows[0]) return yield* refused("The matching item is no longer available.");
       // The timeline hides this prompt, so find must not match text nobody can see.
       if (rows[0].role === "user" && isImageOnlyBootstrapPrompt(rows[0].text)) return [];
+      const text = workflowMessageText(
+        {
+          id: entry.id,
+          role: rows[0].role,
+          text: rows[0].text,
+          streaming: "streaming" in rows[0] && !!rows[0].streaming,
+        },
+        declarationIds,
+      );
       // User bubbles show alert markers literally; other surfaces render them as titles.
-      return searchableThreadSegments(rows[0].text, { renderAlerts: rows[0].role !== "user" });
+      return searchableThreadSegments(text, { renderAlerts: rows[0].role !== "user" });
     });
   const search = (input: ThreadSearchInput) =>
     Effect.gen(function* () {
@@ -52,6 +63,11 @@ export const makeThreadFind = Effect.gen(function* () {
       const active =
         yield* sql`SELECT t.thread_id FROM projection_threads t JOIN projection_projects p ON p.project_id=t.project_id WHERE t.thread_id=${input.threadId} AND t.deleted_at IS NULL AND p.deleted_at IS NULL`;
       if (!active.length) return yield* refused("The thread is unavailable.");
+      const declarationIds = (yield* sql<{ id: string }>`
+        SELECT j.value AS id FROM projection_planning_workflows w,
+          json_each(w.summary_json, '$.implementation.stageDeclarationMessageIds') j
+        WHERE w.deleted_at IS NULL AND json_extract(w.summary_json,'$.implementation.threadId') = ${input.threadId}
+      `).map((row) => row.id);
       // Every projector contributes: an advancing lagging projector must invalidate a scan
       // even when another projector already owns a higher sequence.
       const revision = JSON.stringify(
@@ -77,7 +93,7 @@ export const makeThreadFind = Effect.gen(function* () {
           for (const entry of rows) {
             if (++visited > 200_000)
               return yield* refused("This thread exceeds the search scan limit.");
-            const segments = yield* readText(input.threadId, entry);
+            const segments = yield* readText(input.threadId, entry, declarationIds);
 
             const count = segments.reduce(
               (sum, text) => sum + countThreadSearchOccurrences(text, query),
@@ -105,7 +121,7 @@ export const makeThreadFind = Effect.gen(function* () {
           occurrence -= entry.count;
           continue;
         }
-        const segments = yield* readText(input.threadId, entry);
+        const segments = yield* readText(input.threadId, entry, declarationIds);
         const plan =
           entry.kind === "plan"
             ? yield* sql`SELECT plan_id AS id, turn_id AS "turnId", plan_markdown AS "planMarkdown", implemented_at AS "implementedAt", implementation_thread_id AS "implementationThreadId", created_at AS "createdAt", updated_at AS "updatedAt" FROM projection_thread_proposed_plans WHERE thread_id=${input.threadId} AND plan_id=${entry.id}`.pipe(

@@ -980,6 +980,7 @@ export type ServerCoreRuntimeServices =
 
 export type ServerRuntimeServices =
   | ServerCoreRuntimeServices
+  | import("./provider/ProviderContinuationRequests.ts").ProviderContinuationRequests
   | CheckpointStore
   | GitManager
   | GitCore
@@ -4960,10 +4961,14 @@ export const createServer = Effect.fn(function* (
             const details = yield* projectionReadModelQuery
               .getThreadDetails({ threadId: source.id })
               .pipe(Effect.mapError((error) => new RouteRequestError({ message: String(error) })));
-            const captured = captureSideChatContext({
-              messages: details.messages,
-              compaction: source.compaction,
-            });
+            const captured = captureSideChatContext(
+              {
+                messages: details.messages,
+                compaction: source.compaction,
+              },
+              snapshot.planningWorkflows.find((w) => w.implementation?.threadId === source.id)
+                ?.implementation?.stageDeclarationMessageIds,
+            );
             const seed = {
               id: "side-chat:" + targetId,
               mode: "full" as const,

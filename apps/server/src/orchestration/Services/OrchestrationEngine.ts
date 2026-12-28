@@ -20,7 +20,10 @@ import { ServiceMap } from "effect";
 import type { Effect, Scope, Stream } from "effect";
 
 import type { OrchestrationDispatchError, OrchestrationOverloadError } from "../Errors.ts";
-import type { OrchestrationEventStoreError } from "../../persistence/Errors.ts";
+import type {
+  OrchestrationEventStoreError,
+  ProjectionRepositoryError,
+} from "../../persistence/Errors.ts";
 import type { ReadFromSequenceOptions } from "../../persistence/Services/OrchestrationEventStore.ts";
 
 /**
@@ -30,7 +33,11 @@ export type { ProviderControlOrigin as ControlOrigin } from "../../provider/cont
 import type { ProviderControlOrigin as ControlOrigin } from "../../provider/controlTarget.ts";
 
 /** Evaluated under the command worker's read-model lock immediately before dispatch. */
-export type OrchestrationCommandGuard = (current: OrchestrationReadModel) => boolean;
+export type OrchestrationCommandGuard = {
+  (current: OrchestrationReadModel): boolean;
+  /** Recheck external projection evidence inside the command's SQLite transaction. */
+  readonly inTransaction?: Effect.Effect<boolean, ProjectionRepositoryError>;
+};
 
 export interface OrchestrationEngineShape {
   /** Releases a reserved control slot after its provider-side outcome is recorded. */

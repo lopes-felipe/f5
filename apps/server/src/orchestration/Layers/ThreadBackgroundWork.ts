@@ -279,6 +279,8 @@ const make = Effect.gen(function* () {
   const repository = yield* ThreadBackgroundWorkRepository;
   const directory = yield* ProviderSessionDirectory;
   const changesPubSub = yield* PubSub.unbounded<ThreadId | null>();
+  const lifecycle = yield* PubSub.unbounded<ThreadId>();
+  const terminalApplied = (id: ThreadId) => PubSub.publish(lifecycle, id).pipe(Effect.asVoid);
   const sessionIdentityByThreadId = new Map<
     ThreadId,
     {
@@ -298,11 +300,14 @@ const make = Effect.gen(function* () {
         sessionIdentityByThreadId.delete(event.threadId);
         return;
       }
-      if (event.type === "session.exited") {
-        yield* repository.markThreadInactive({
-          threadId: event.threadId,
-          completedAt: event.createdAt,
-        });
+      if (
+        event.type === "session.exited" ||
+        event.type === "turn.started" ||
+        event.type === "turn.completed" ||
+        event.type === "turn.aborted"
+      ) {
+        if (yield* repository.recordLifecycle(event)) yield* terminalApplied(event.threadId);
+        if (event.type !== "session.exited") return;
         sessionIdentityByThreadId.delete(event.threadId);
         yield* publish(event.threadId);
         return;
@@ -312,7 +317,11 @@ const make = Effect.gen(function* () {
       if (transition === null) return;
 
       let sessionIdentity = sessionIdentityByThreadId.get(event.threadId);
-      if (sessionIdentity === undefined) {
+      if (
+        sessionIdentity === undefined ||
+        (event.providerInstanceId &&
+          sessionIdentity.providerInstanceId !== event.providerInstanceId)
+      ) {
         const binding = yield* directory
           .getBinding(event.threadId)
           .pipe(Effect.catch(() => Effect.succeed(Option.none())));
@@ -330,12 +339,15 @@ const make = Effect.gen(function* () {
         sessionIdentityByThreadId.set(event.threadId, sessionIdentity);
       }
 
-      yield* repository.upsertTransition({
+      const row = {
         ...transition,
         ...(event.type === "task.progress" ? { progressOnly: true } : {}),
         ...sessionIdentity,
         ...boundedOutput(transition.latestOutput),
-      });
+      };
+      if (row.progressOnly) yield* repository.upsertTransition(row);
+      else if (yield* repository.recordLifecycle(event, row))
+        yield* terminalApplied(event.threadId);
       transitionsSincePrune += 1;
       const pruneNow = Date.now();
       const lifecyclePruneDue =
@@ -373,12 +385,18 @@ const make = Effect.gen(function* () {
     });
 
   const expireStale: ThreadBackgroundWorkShape["expireStale"] = (input) =>
-    repository.expireStale(input).pipe(Effect.andThen(publish(null)));
+    repository.expireStale(input).pipe(
+      Effect.flatMap((ids) => Effect.forEach(ids, terminalApplied, { discard: true })),
+      Effect.andThen(publish(null)),
+    );
 
   const listProtectedThreadIds: ThreadBackgroundWorkShape["listProtectedThreadIds"] = (input) =>
     repository.listProtectedThreadIds(input).pipe(Effect.map((threadIds) => new Set(threadIds)));
 
   return {
+    lifecycleChanges: Stream.fromPubSub(lifecycle),
+    terminalApplied,
+    readWorkflowWork: repository.readWorkflowWork,
     recordProviderEvent,
     getSnapshot,
     getThreadSnapshot,

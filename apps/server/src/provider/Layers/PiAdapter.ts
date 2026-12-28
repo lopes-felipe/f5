@@ -893,7 +893,19 @@ export const makePiAdapter = (settings: PiSettings, options: PiAdapterOptions) =
             activeTurnId: turnId,
             updatedAt: new Date().toISOString(),
           };
-          yield* emit(ctx, { type: "turn.started", turnId, payload: { model: ctx.session.model } });
+          yield* emit(ctx, {
+            type: "turn.started",
+            turnId,
+            payload: {
+              model: ctx.session.model,
+              ...(ctx.lastTurnId
+                ? {
+                    continuationOf: ctx.lastTurnId,
+                    backgroundResults: [input.continuationRequestId],
+                  }
+                : {}),
+            },
+          });
           for (const event of records) yield* nativeEvent(ctx, event);
           return { threadId: input.threadId, turnId, resumeCursor: ctx.cursor };
         }),

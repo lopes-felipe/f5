@@ -3,6 +3,17 @@ import { planningBranches } from "./workflowParticipants";
 
 export type PlanningWorkflowBranchFailureStage = "authoring" | "reviews" | "revision";
 
+export const implementationWaitingLabels = {
+  work: "Waiting for background tasks",
+  results: "Processing background task results",
+  implementation: "Waiting for implementation to finish",
+} as const;
+
+export function implementationWaitingLabel(stage: PlanningWorkflowSummary["implementation"]) {
+  if (stage?.status !== "implementing" && stage?.status !== "applying_reviews") return null;
+  return stage.waitingReason ? implementationWaitingLabels[stage.waitingReason] : null;
+}
+
 export function canRetryFailedPlanningWorkflow(workflow: PlanningWorkflowSummary): boolean {
   return (
     workflow.readerPass?.status === "error" ||

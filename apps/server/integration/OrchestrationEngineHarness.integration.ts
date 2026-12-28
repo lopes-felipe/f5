@@ -74,6 +74,13 @@ import { SessionNotesServiceLive } from "../src/orchestration/Layers/SessionNote
 import { CodeReviewWorkflowServiceLive } from "../src/orchestration/Layers/CodeReviewWorkflowService.ts";
 import { InvestigationWorkflowServiceLive } from "../src/orchestration/Layers/InvestigationWorkflowService.ts";
 import { WorkflowServiceLive } from "../src/orchestration/Layers/WorkflowService.ts";
+import { WorkflowCompletionRuntimeLive } from "../src/orchestration/Layers/WorkflowCompletionRuntime.ts";
+import { ProviderContinuationRequestsLive } from "../src/provider/ProviderContinuationRequests.ts";
+import { NextTurnQueueStoreLive } from "../src/nextTurnQueue/Layers/NextTurnQueueStore.ts";
+import { ProjectionThreadSessionRepositoryLive } from "../src/persistence/Layers/ProjectionThreadSessions.ts";
+import { CheckpointDiffQueryLive } from "../src/checkpointing/Layers/CheckpointDiffQuery.ts";
+import { ProjectionThreadRepositoryLive } from "../src/persistence/Layers/ProjectionThreads.ts";
+import { ProjectionProjectRepositoryLive } from "../src/persistence/Layers/ProjectionProjects.ts";
 import { makeAdapterRegistryMock } from "../src/provider/testUtils/providerAdapterRegistryMock.ts";
 import {
   OrchestrationEngineService,
@@ -92,7 +99,7 @@ import {
 } from "./TestProviderAdapter.integration.ts";
 import { ServerConfig } from "../src/config.ts";
 import { ServerSettingsService } from "../src/serverSettings.ts";
-import { NextTurnQueueDispatcher } from "../src/nextTurnQueue/Services/NextTurnQueueDispatcher.ts";
+import { NextTurnQueueDispatcherLive } from "../src/nextTurnQueue/Layers/NextTurnQueueDispatcher.ts";
 
 function runGit(cwd: string, args: ReadonlyArray<string>) {
   return execFileSync("git", args, {
@@ -301,8 +308,8 @@ export const makeOrchestrationIntegrationHarness = (
           OrchestrationEngineService,
           Effect.map(OrchestrationEngineService.asEffect(), (engine) => ({
             ...engine,
-            dispatch: (command: OrchestrationCommand) =>
-              beforeDispatch(command).pipe(Effect.andThen(engine.dispatch(command))),
+            dispatch: (command, guard) =>
+              beforeDispatch(command).pipe(Effect.andThen(engine.dispatch(command, guard))),
           })),
         ).pipe(Layer.provide(baseOrchestrationLayer))
       : baseOrchestrationLayer;
@@ -454,12 +461,6 @@ export const makeOrchestrationIntegrationHarness = (
     const sessionNotesServiceLayer = SessionNotesServiceLive.pipe(
       Layer.provideMerge(runtimeServicesLayer),
     );
-    const workflowServiceLayer = WorkflowServiceLive.pipe(
-      Layer.provideMerge(runtimeServicesLayer),
-      Layer.provideMerge(OrchestrationProjectionSnapshotQueryLive),
-      Layer.provideMerge(textGenerationLayer),
-      Layer.provideMerge(gitCoreLayer),
-    );
     const codeReviewWorkflowServiceLayer = CodeReviewWorkflowServiceLive.pipe(
       Layer.provideMerge(runtimeServicesLayer),
       Layer.provideMerge(OrchestrationProjectionSnapshotQueryLive),
@@ -470,28 +471,33 @@ export const makeOrchestrationIntegrationHarness = (
       Layer.provideMerge(OrchestrationProjectionSnapshotQueryLive),
       Layer.provideMerge(textGenerationLayer),
     );
-    const nextTurnQueueDispatcherLayer = Layer.succeed(NextTurnQueueDispatcher, {
-      start: Effect.void,
-      notify: () => Effect.void,
-      drain: Effect.void,
-      submitAndSettle: () => Effect.die("unsupported in orchestration harness"),
-      getSnapshot: () => Effect.die("unsupported in orchestration harness"),
-      diagnostics: () => Effect.die("unsupported in orchestration harness"),
-      getWorkspaceStatus: () => Effect.succeed(null),
-      setWorkspaceRestorer: () => Effect.void,
-      getSummary: Effect.die("unsupported in orchestration harness"),
-      promote: () => Effect.die("unsupported in orchestration harness"),
-      refreshGate: () => Effect.die("unsupported in orchestration harness"),
-      scheduleUsageLimitResume: () => Effect.die("unsupported"),
-      cancelUsageLimitResume: () => Effect.die("unsupported"),
-      resendAuthFailedTurn: () => Effect.die("unsupported"),
-      refreshUsageLimitResume: () => Effect.die("unsupported"),
-      getBlockingDelivery: () => Effect.succeed(null),
-      reconcileDeliveryPause: () => Effect.void,
-      handleDeliveryOutcome: () => Effect.void,
-      changes: Stream.empty,
-      summaryChanges: Stream.empty,
-    });
+    const nextTurnQueueDispatcherLayer = NextTurnQueueDispatcherLive.pipe(
+      Layer.provide(runtimeServicesLayer),
+      Layer.provide(gitCoreLayer),
+      Layer.provide(NextTurnQueueStoreLive),
+      Layer.provide(ProjectionThreadRepositoryLive),
+      Layer.provide(ProjectionThreadSessionRepositoryLive),
+      Layer.provide(OrchestrationCommandReceiptRepositoryLive),
+    );
+    const workflowServiceLayer = WorkflowServiceLive.pipe(
+      Layer.provide(
+        CheckpointDiffQueryLive.pipe(
+          Layer.provide(ProjectionProjectRepositoryLive),
+          Layer.provide(ProjectionThreadRepositoryLive),
+        ),
+      ),
+      Layer.provide(
+        WorkflowCompletionRuntimeLive.pipe(
+          Layer.provide(nextTurnQueueDispatcherLayer),
+          Layer.provide(ProviderContinuationRequestsLive),
+          Layer.provide(NextTurnQueueStoreLive),
+        ),
+      ),
+      Layer.provideMerge(runtimeServicesLayer),
+      Layer.provideMerge(OrchestrationProjectionSnapshotQueryLive),
+      Layer.provideMerge(textGenerationLayer),
+      Layer.provideMerge(gitCoreLayer),
+    );
     const providerTurnDeliveryWorkerLayer = ProviderTurnDeliveryWorkerLive.pipe(
       Layer.provideMerge(runtimeServicesLayer),
       Layer.provideMerge(providerCommandReactorLayer),
@@ -504,6 +510,7 @@ export const makeOrchestrationIntegrationHarness = (
       Layer.provideMerge(projectSkillSyncServiceLayer),
       Layer.provideMerge(sessionNotesServiceLayer),
       Layer.provideMerge(workflowServiceLayer),
+      Layer.provideMerge(NextTurnQueueStoreLive),
       Layer.provideMerge(codeReviewWorkflowServiceLayer),
       Layer.provideMerge(investigationWorkflowServiceLayer),
       Layer.provideMerge(nextTurnQueueDispatcherLayer),
@@ -522,6 +529,7 @@ export const makeOrchestrationIntegrationHarness = (
     );
 
     const runtime = ManagedRuntime.make(layer);
+
     const engine = yield* tryRuntimePromise("load OrchestrationEngine service", () =>
       runtime.runPromise(Effect.service(OrchestrationEngineService)),
     ).pipe(Effect.orDie);
@@ -710,6 +718,7 @@ export const makeOrchestrationIntegrationHarness = (
       workspaceDir,
       dbPath,
       adapterHarness,
+
       engine,
       snapshotQuery,
       providerService,

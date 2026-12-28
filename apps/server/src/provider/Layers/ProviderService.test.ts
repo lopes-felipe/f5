@@ -6048,6 +6048,43 @@ it.live(
   },
 );
 
+it.effect("excludes a previous session's in-memory history fence after a fresh start", () => {
+  const codex = makeFakeCodexAdapter();
+  const layer = makeProviderServiceLayerForAdapters(new Map([["codex", codex.adapter]]));
+  return Effect.gen(function* () {
+    const provider = yield* ProviderService;
+    const directory = yield* ProviderSessionDirectory;
+    const threadId = asThreadId("retired-history-marker");
+    const input = { provider: "codex" as const, threadId, runtimeMode: "full-access" as const };
+    yield* provider.startSession(threadId, input);
+    const write = vi
+      .spyOn(directory, "updateHistoryReconciliationIfCurrent")
+      .mockReturnValueOnce(Effect.succeed(false));
+    try {
+      yield* provider.requireHistoryReconciliation!({
+        type: "runtime.error",
+        provider: "codex",
+        threadId,
+        eventId: asEventId("missing-output"),
+        createdAt: new Date().toISOString(),
+        payload: { class: "transport_error", message: "Output incomplete" },
+      });
+    } finally {
+      write.mockRestore();
+    }
+    assert.isTrue(provider.hasIncompleteHistory!(threadId));
+    yield* provider.stopSession({ threadId });
+    assert.isTrue(provider.hasIncompleteHistory!(threadId));
+    yield* provider.startSession(threadId, { ...input, discardResumeCursor: true });
+    assert.isFalse(provider.hasIncompleteHistory!(threadId));
+    assert.isNull(
+      yield* provider.nativeOperations!.historyRecovery!({ threadId, action: "inspect" }),
+    );
+    yield* provider.stopSession({ threadId });
+    assert.isFalse(provider.hasIncompleteHistory!(threadId));
+  }).pipe(Effect.provide(layer), Effect.scoped);
+});
+
 it.live(
   "failed history-marker persistence remains fenced in memory and can be explicitly recovered",
   () => {

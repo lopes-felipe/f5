@@ -30,6 +30,26 @@ function mapper() {
 }
 
 describe("Grok background tasks", () => {
+  it("reserves an unmatched completion against its active turn before the ACK arrives", () => {
+    const { tasks, update } = mapper();
+    const completions = new GrokBackgroundTaskCompletions();
+    const notification = { sessionId: "session", update: { task_id: "shell-1" } };
+    completions.remember(notification, turnId, tasks);
+    expect(completions.reserveUnacknowledged(tasks)[0]).toMatchObject({
+      type: "task.started",
+      turnId,
+      payload: { taskId: "shell-1" },
+    });
+    completions.remember(notification, turnId, tasks);
+    expect(completions.reserveUnacknowledged(tasks)).toEqual([]);
+    expect(completions.drain(tasks, turnId)).toEqual([]);
+    expect(update(shell, { completions, turnId: undefined })[0]?.turnId).toBe(turnId);
+    expect(completions.drain(tasks)[0]).toMatchObject({
+      type: "task.completed",
+      turnId,
+      payload: { disposition: "unobserved" },
+    });
+  });
   it("keeps an unmatched completion through settlement until a late ACK arrives", () => {
     const { tasks, update } = mapper();
     const completions = new GrokBackgroundTaskCompletions();
@@ -39,7 +59,7 @@ describe("Grok background tasks", () => {
     expect(completions.drain(tasks)).toEqual([
       {
         type: "task.completed",
-        payload: { taskId: "shell-1", status: "completed" },
+        payload: { taskId: "shell-1", status: "completed", disposition: "unobserved" },
       },
     ]);
   });
@@ -55,18 +75,24 @@ describe("Grok background tasks", () => {
           task_snapshot: { exit_code: 2, output: "failed\nmore" },
         },
       };
-      if (early) completions.remember(failure);
+      if (early) completions.remember(failure, turnId, tasks);
       expect(update(shell, { completions, toolCallStatus: "inProgress" })[0]?.type).toBe(
         "task.started",
       );
       if (!early) completions.remember(failure);
       completions.remember({ sessionId: "session", update: { task_id: "shell-1" } });
       expect(tasks.has("shell-1")).toBe(true);
+      expect(completions.reserveUnacknowledged(tasks)).toEqual([]);
       expect(completions.drain(tasks, turnId)).toEqual([
         {
           type: "task.completed",
           turnId,
-          payload: { taskId: "shell-1", status: "failed", summary: "failed" },
+          payload: {
+            taskId: "shell-1",
+            status: "failed",
+            summary: "failed",
+            disposition: "unobserved",
+          },
         },
       ]);
       expect(tasks.has("shell-1")).toBe(false);
@@ -82,7 +108,7 @@ describe("Grok background tasks", () => {
       {
         type: "task.started",
         turnId,
-        payload: { taskId: id, taskType, description },
+        payload: { taskId: id, taskType, description, toolUseId: "call-1" },
       },
     ]);
     expect(update(output)).toEqual([]);
@@ -104,7 +130,12 @@ describe("Grok background tasks", () => {
       {
         type: "task.started",
         turnId,
-        payload: { taskId: "shell-1", taskType: "shell", description: "Background command" },
+        payload: {
+          taskId: "shell-1",
+          taskType: "shell",
+          description: "Background command",
+          toolUseId: "call-1",
+        },
       },
     ]);
   });

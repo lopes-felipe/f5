@@ -437,6 +437,15 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
       }),
     );
 
+  const requireEditable = (item: NextTurnQueueItem) =>
+    item.submissionId.startsWith("workflow:results:")
+      ? Effect.fail(
+          new NextTurnQueueConflictError({
+            message: "This turn processes workflow results. Cancel it or retry the workflow step.",
+          }),
+        )
+      : Effect.void;
+
   const rejectAcceptedMutation = (item: NextTurnQueueItem) =>
     item.command.presentation === "continuation" &&
     item.scheduleReason !== "usage_limit_reset" &&
@@ -521,6 +530,7 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
               });
             }
             yield* rejectAcceptedMutation(item);
+            yield* requireEditable(item);
             if (input.condition && item.command.expectedTurnId)
               return yield* new NextTurnQueueConflictError({
                 message: "This turn is already queued for steering.",
@@ -1041,6 +1051,7 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
           Effect.gen(function* () {
             const item = yield* requireItem(itemId);
             yield* rejectAcceptedMutation(item);
+            yield* requireEditable(item);
             if (item.sendCondition)
               return yield* new NextTurnQueueConflictError({
                 message: "Remove the send condition before steering this turn.",
@@ -1127,6 +1138,7 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
               });
             }
             yield* rejectAcceptedMutation(item);
+            yield* requireEditable(item);
             const at = now();
             const commandId = CommandId.makeUnsafe(timeOrderedUuid());
             const messageId = MessageId.makeUnsafe(
@@ -1182,6 +1194,7 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
               });
             }
             yield* rejectAcceptedMutation(item);
+            yield* requireEditable(item);
             const at = now();
             const commandId = CommandId.makeUnsafe(timeOrderedUuid());
             const messageId = MessageId.makeUnsafe(
@@ -1768,6 +1781,7 @@ export const makeNextTurnQueueStore = Effect.gen(function* () {
     duplicate: (input) =>
       Effect.gen(function* () {
         const item = yield* requireItem(input.itemId);
+        yield* requireEditable(item);
         if (item.status === "dispatching") {
           return yield* new NextTurnQueueItemDispatchingError({
             message: "That turn is already being sent. Stop the turn to duplicate it.",

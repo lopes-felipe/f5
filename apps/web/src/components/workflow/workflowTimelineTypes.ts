@@ -4,6 +4,7 @@ export type WorkflowTimelinePhaseState = "completed" | "active" | "pending" | "e
 export type WorkflowTimelineStepState = "completed" | "active" | "pending" | "error" | "skipped";
 
 export interface WorkflowTimelineStep {
+  waiting?: boolean;
   key: string;
   label: string;
   /** null when the step has not yet been created (placeholder) */

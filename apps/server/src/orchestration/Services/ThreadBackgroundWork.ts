@@ -17,6 +17,9 @@ import type {
 } from "../../persistence/Services/ThreadBackgroundWork.ts";
 
 export interface ThreadBackgroundWorkShape {
+  readonly lifecycleChanges: Stream.Stream<ThreadId>;
+  readonly readWorkflowWork: ThreadBackgroundWorkRepositoryShape["readWorkflowWork"];
+  readonly terminalApplied: (threadId: ThreadId) => Effect.Effect<void>;
   readonly getOwnedEntries: ThreadBackgroundWorkRepositoryShape["getOwnedEntries"];
   readonly recordProviderEvent: (
     event: ProviderRuntimeEvent,

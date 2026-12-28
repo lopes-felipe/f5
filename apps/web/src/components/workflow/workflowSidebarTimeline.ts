@@ -5,7 +5,10 @@ import type {
   WorkflowBranch,
   WorkflowParticipantId,
 } from "@t3tools/contracts";
-import { planningWorkflowBranchFailureStage } from "@t3tools/shared/planningWorkflow";
+import {
+  implementationWaitingLabel,
+  planningWorkflowBranchFailureStage,
+} from "@t3tools/shared/planningWorkflow";
 import {
   expectedPlanReviewEdges,
   planningBranches,
@@ -312,6 +315,7 @@ function deriveMergePhase(workflow: PlanningWorkflow): TimelinePhase {
 
 function deriveImplementationPhase(workflow: PlanningWorkflow): TimelinePhase {
   const impl = workflow.implementation;
+  const waiting = impl?.status === "implementing" ? implementationWaitingLabel(impl) : null;
 
   let state: PhaseState;
   if (!impl || impl.status === "not_started") {
@@ -333,7 +337,8 @@ function deriveImplementationPhase(workflow: PlanningWorkflow): TimelinePhase {
   const steps: TimelineStep[] = [
     {
       key: "implementation",
-      label: "Implementation",
+      label: waiting ?? "Implementation",
+      ...(waiting ? { waiting: true } : {}),
       threadId: impl?.threadId ?? null,
       turnId: impl?.implementationTurnId ?? null,
       state,
@@ -441,7 +446,11 @@ function deriveApplyReviewsPhase(workflow: PlanningWorkflow): TimelinePhase {
     steps: [
       {
         key: "apply-reviews",
-        label: "Apply Reviews",
+        label:
+          impl?.status === "applying_reviews"
+            ? (implementationWaitingLabel(impl) ?? "Apply Reviews")
+            : "Apply Reviews",
+        ...(impl?.status === "applying_reviews" && impl.waitingReason ? { waiting: true } : {}),
         threadId: impl?.threadId ?? null,
         turnId: impl?.revisionTurnId ?? null,
         state,

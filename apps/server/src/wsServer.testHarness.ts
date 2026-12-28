@@ -83,6 +83,7 @@ import {
   type ProviderRegistryShape,
 } from "./provider/Services/ProviderRegistry.ts";
 import { ProviderService, type ProviderServiceShape } from "./provider/Services/ProviderService";
+import { ProviderContinuationRequestsLive } from "./provider/ProviderContinuationRequests.ts";
 import {
   ProviderUpdateAdvisor,
   type ProviderUpdateAdvisorShape,
@@ -980,6 +981,7 @@ export function createWsServerTestHarness() {
       runtimeOverrides,
     );
     const dependenciesLayer = Layer.empty.pipe(
+      Layer.provideMerge(ProviderContinuationRequestsLive),
       Layer.provideMerge(runtimeLayer),
       Layer.provideMerge(ServerSettingsLive),
       Layer.provideMerge(providerHealthLayer),

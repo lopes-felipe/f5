@@ -1,4 +1,7 @@
 import { createHash } from "node:crypto";
+import { WorkflowCompletionRuntime } from "./WorkflowCompletionRuntime.ts";
+import { OrchestrationCommandInvariantError } from "../Errors.ts";
+import type { WorkflowLaunch } from "../../persistence/Layers/WorkflowBackgroundWork.ts";
 import {
   CheckpointDiffQuery,
   type CheckpointDiffQueryShape,
@@ -605,6 +608,18 @@ function applyWorkflowEventToSnapshot(
 async function createHarness(
   initialSnapshot: OrchestrationReadModel,
   options?: {
+    readonly launches?: () => readonly WorkflowLaunch[];
+    readonly blocked?: () => boolean;
+    readonly incomplete?: () => boolean;
+    readonly canceled?: () => boolean;
+    readonly resumes?: () => {
+      turnId: TurnId;
+      commandId: string;
+      human: number;
+      available: string[];
+    }[];
+    readonly continuations?: () => { turnId: TurnId; source: TurnId }[];
+    readonly enqueue?: (command: import("@t3tools/contracts").ThreadTurnStartCommand) => void;
     readonly getProviders?: () => ReadonlyArray<ServerProvider>;
     readonly recheckDelivery?: ProviderTurnDeliveryWorkerShape["recheck"];
     readonly retryDelivery?: ProviderTurnDeliveryWorkerShape["retry"];
@@ -629,6 +644,7 @@ async function createHarness(
   const acceptedCommandIds = new Set<string>();
   const queue = await Effect.runPromise(Queue.unbounded<OrchestrationEvent>());
   const outcomes = await Effect.runPromise(Queue.unbounded<ProviderTurnDeliveryOutcome>());
+  const changes = await Effect.runPromise(Queue.unbounded<ThreadId>());
   const generateThreadTitle = vi.fn<TextGenerationShape["generateThreadTitle"]>(() =>
     Effect.fail(
       new TextGenerationError({
@@ -676,8 +692,14 @@ async function createHarness(
   const engine: OrchestrationEngineShape = {
     getReadModel,
     readEvents: options?.readEvents ?? (() => Stream.empty),
-    dispatch: (command) =>
-      Effect.sync(() => {
+    dispatch: (command, guard) =>
+      Effect.gen(function* () {
+        if (guard && (!guard(snapshot) || (guard.inTransaction && !(yield* guard.inTransaction)))) {
+          return yield* new OrchestrationCommandInvariantError({
+            commandType: command.type,
+            detail: "The action is no longer current.",
+          });
+        }
         if (acceptedCommandIds.has(command.commandId)) {
           return { sequence: dispatched.length };
         }
@@ -696,6 +718,32 @@ async function createHarness(
 
   const runtime = ManagedRuntime.make(
     WorkflowServiceLive.pipe(
+      Layer.provideMerge(
+        Layer.succeed(WorkflowCompletionRuntime, {
+          changes: Stream.fromQueue(changes),
+          inspect: (_id, origins, _after, reviewHead) =>
+            Effect.sync(() => {
+              const resumes = options?.resumes?.() ?? [];
+              const scope = new Set([
+                ...origins,
+                ...(reviewHead ? resumes.filter((r) => r.human).map((r) => r.turnId) : []),
+              ]);
+              return {
+                launches: (options?.launches?.() ?? []).filter(
+                  (t) => t.origin && scope.has(t.origin),
+                ),
+                continuations: (options?.continuations?.() ?? []).filter((c) =>
+                  origins.includes(c.source),
+                ),
+                resumes,
+                blocked: options?.blocked?.() ?? false,
+                incomplete: options?.incomplete?.() ?? false,
+              };
+            }),
+          enqueue: (command) => Effect.sync(() => options?.enqueue?.(command)),
+          canceled: () => Effect.succeed(options?.canceled?.() ?? false),
+        }),
+      ),
       Layer.provideMerge(
         options?.reviewPatch
           ? Layer.succeed(CheckpointDiffQuery, {
@@ -903,6 +951,9 @@ async function createHarness(
     async emitOutcome(outcome: ProviderTurnDeliveryOutcome) {
       await Effect.runPromise(Queue.offer(outcomes, outcome));
     },
+    async backgroundChanged(id: ThreadId) {
+      await Effect.runPromise(Queue.offer(changes, id));
+    },
     async drain() {
       await runtime.runPromise(service.drain);
     },
@@ -924,6 +975,877 @@ describe("WorkflowService", () => {
       await harness.dispose();
     }
     harness = null;
+  });
+
+  describe("implementation background work", () => {
+    const threadId = ThreadId.makeUnsafe("implementation-thread");
+    const commandId = CommandId.makeUnsafe("root-dispatch");
+    const root = TurnId.makeUnsafe("render-turn");
+    const verify = TurnId.makeUnsafe("verification-turn");
+    const final = TurnId.makeUnsafe("final-turn");
+    const current = () => harness!.getSnapshot().planningWorkflows[0]!.implementation!;
+    const starts = () => harness!.dispatched.filter((c) => c.type === "thread.turn.start");
+    const launch = (item: string, origin = root): WorkflowLaunch => ({
+      item,
+      id: `launch-${item}`,
+      origin,
+      phase: "local_bash",
+      instance: "claudeAgent",
+      generation: 1,
+      tool: null,
+      handling: "native",
+      outcome: "active",
+      needsResult: 1,
+      consumer: null,
+      started: 1,
+    });
+    const thread = (turnId: TurnId, count = 1, text = "Turn output") => {
+      const id = MessageId.makeUnsafe(`assistant-${turnId}`);
+      return makeThread({
+        id: threadId,
+        latestTurn: {
+          turnId,
+          state: "completed",
+          requestedAt: NOW,
+          startedAt: NOW,
+          completedAt: NOW,
+          processingQuiescedAt: NOW,
+          assistantMessageId: id,
+        },
+        messages: [
+          { id, role: "assistant", turnId, text, streaming: false, createdAt: NOW, updatedAt: NOW },
+        ],
+        checkpoints: [
+          {
+            turnId,
+            checkpointRef: CheckpointRef.makeUnsafe(`refs/checkpoints/${turnId}`),
+            checkpointTurnCount: count,
+            status: "ready",
+            files: [],
+            assistantMessageId: id,
+            completedAt: NOW,
+          },
+        ],
+      });
+    };
+    const model = (mode: "review" | "disabled" | "revision", source = thread(root)) => {
+      const base = makeWorkflow();
+      return makeReadModel({
+        workflow: makeWorkflow({
+          templateId: "builtin.planning.dual",
+          templateVersion: 2,
+          additionalBranches: [
+            { ...base.branchA, branchId: "c", authorThreadId: ThreadId.makeUnsafe("author-c") },
+          ],
+          implementation: makeImplementation(
+            mode === "revision"
+              ? {
+                  status: "applying_reviews",
+                  revisionAttempt: 1,
+                  revisionDispatchCommandId: commandId,
+                  implementationTurnId: TurnId.makeUnsafe("original"),
+                }
+              : {
+                  implementationDispatchCommandId: commandId,
+                  codeReviewEnabled: mode === "review",
+                },
+          ),
+        }),
+        threads: [
+          source,
+          makeThread({
+            id: ThreadId.makeUnsafe("merge-thread"),
+            proposedPlans: [
+              {
+                id: "approved-plan",
+                turnId: TurnId.makeUnsafe("merge-turn"),
+                planMarkdown: "# Approved plan",
+                implementedAt: null,
+                implementationThreadId: null,
+                createdAt: NOW,
+                updatedAt: NOW,
+              },
+            ],
+          }),
+        ],
+      });
+    };
+    const setSource = (source: ReturnType<typeof makeThread>) => {
+      const snapshot = harness!.getSnapshot();
+      harness!.setSnapshot({
+        ...snapshot,
+        threads: snapshot.threads.map((t) => (t.id === threadId ? source : t)),
+      });
+    };
+    const accepted = (id: CommandId, providerTurnId: TurnId) => ({
+      ...makeProviderTurnDelivery(threadId, "accepted"),
+      commandId: id,
+      providerTurnId,
+    });
+    const getRevisionDelivery = (id: CommandId) =>
+      Effect.succeed(id === commandId ? accepted(id, root) : null);
+
+    it.each([true, false])(
+      "accepts only a verified placeholder rename (verified=%s)",
+      async (verified) => {
+        const worktreePath = "/tmp/project/worktrees/implementation";
+        const branch = "implementation-branch";
+        const base = model("disabled", { ...thread(root), branch, worktreePath });
+        harness = await createHarness(
+          {
+            ...base,
+            planningWorkflows: base.planningWorkflows.map((w) => ({
+              ...w,
+              implementation: {
+                ...w.implementation!,
+                branch: buildPlaceholderBranchName({ sourceText: "implement plan" }),
+                worktreePath,
+              },
+            })),
+          },
+          {
+            getRevisionDelivery,
+            readEvents: () =>
+              Stream.succeed({
+                ...makeEvent("thread.meta-updated", {
+                  threadId,
+                  branch,
+                  worktreePath,
+                  updatedAt: NOW,
+                }),
+                commandId: CommandId.makeUnsafe(
+                  verified ? "server:worktree-branch-rename:test" : "manual",
+                ),
+              } as OrchestrationEvent),
+          },
+        );
+        await harness.start();
+        expect(current().status).toBe(verified ? "completed" : "error");
+        if (verified) expect(current().branch).toBe(branch);
+        else expect(current().error).toContain("checkout changed");
+      },
+    );
+
+    it("gives an unrelated human answer no authority over a waiting implementation", async () => {
+      let completed = false;
+      let intervened = false;
+      harness = await createHarness(model("disabled"), {
+        getRevisionDelivery,
+        launches: () => [{ ...launch("render"), outcome: completed ? "completed" : "active" }],
+        resumes: () =>
+          intervened
+            ? [{ turnId: verify, commandId: "question", human: 1, available: ["launch-render"] }]
+            : [],
+      });
+      await harness.start();
+      const since = current().completion?.waitingSince;
+      completed = true;
+      await harness.backgroundChanged(threadId);
+      await waitFor(() => current().waitingReason === "results");
+      expect(current().completion?.waitingSince).toBe(since);
+      intervened = true;
+      setSource(thread(verify, 2, "Here is the answer to your question."));
+      await harness.backgroundChanged(threadId);
+      await harness.drain();
+      expect(current().implementationTurnId).toBeNull();
+      expect(current().status).toBe("implementing");
+      setSource(
+        thread(
+          verify,
+          2,
+          'Verified render.\n<workflow_stage>\n{"resolved":["render"]}\n</workflow_stage>',
+        ),
+      );
+      await harness.backgroundChanged(threadId);
+      await waitFor(() => current().status === "completed");
+      expect(current().implementationTurnId).toBe(verify);
+      expect(current().stageDeclarationMessageIds).toEqual(["assistant-verification-turn"]);
+    });
+
+    it("allows a later explicit intervention to detach an optional server", async () => {
+      let intervened = false;
+      harness = await createHarness(model("disabled"), {
+        getRevisionDelivery,
+        launches: () => [launch("server")],
+        resumes: () =>
+          intervened ? [{ turnId: verify, commandId: "detach", human: 1, available: [] }] : [],
+      });
+      await harness.start();
+      expect(current().waitingReason).toBe("work");
+      intervened = true;
+      setSource(
+        thread(verify, 2, 'Detached.\n<workflow_stage>\n{"passive":["server"]}\n</workflow_stage>'),
+      );
+      await harness.backgroundChanged(threadId);
+      await waitFor(() => current().status === "completed");
+      expect(current().completion?.passive).toEqual(["launch-server"]);
+    });
+
+    it.each([
+      ["disabled", true, "resume"],
+      ["disabled", false, "resume"],
+      ["revision", false, "resume"],
+      ["revision", false, "usage-resume"],
+    ] as const)(
+      "defers %s recovery and accepts verified interrupted work (saved=%s, %s)",
+      async (mode, saved, resume) => {
+        let blocked = false;
+        let resumed = false;
+        let interrupted = false;
+        const options = {
+          getRevisionDelivery,
+          blocked: () => blocked,
+          getProjectedTurn: () =>
+            Effect.succeed(
+              Option.some({
+                ...thread(root).latestTurn!,
+                threadId,
+                state: "interrupted" as const,
+                assistantMessageId: null,
+                pendingMessageId: null,
+                checkpointTurnCount: null,
+                checkpointRef: null,
+                checkpointStatus: null,
+                checkpointFiles: [],
+                processingQuiescedAt: NOW,
+              }),
+            ),
+          launches: () => [
+            { ...launch("render"), outcome: interrupted ? "interrupted" : "active" },
+          ],
+          resumes: () =>
+            resumed
+              ? [
+                  {
+                    turnId: verify,
+                    commandId:
+                      resume === "resume"
+                        ? `resume:${threadId}:${root}`
+                        : `usage-resume:${threadId}:instance:codex:turn:${root}`,
+                    human: 0,
+                    available: ["launch-render"],
+                  },
+                ]
+              : [],
+        };
+        let base = model(mode);
+        if (saved) {
+          harness = await createHarness(base, options);
+          await harness.start();
+          base = harness.getSnapshot();
+          await harness.dispose();
+        }
+        const original = thread(root);
+        const stopped = {
+          ...original,
+          latestTurn: { ...original.latestTurn!, state: "interrupted" as const },
+          session: {
+            threadId,
+            status: "stopped" as const,
+            providerName: "codex" as const,
+            runtimeMode: "full-access" as const,
+            activeTurnId: null,
+            lastError: null,
+            updatedAt: NOW,
+          },
+        };
+        interrupted = blocked = true;
+        harness = await createHarness(
+          { ...base, threads: base.threads.map((t) => (t.id === threadId ? stopped : t)) },
+          options,
+        );
+        await harness.start();
+        expect(current().status).toBe(mode === "revision" ? "applying_reviews" : "implementing");
+        blocked = false;
+        resumed = true;
+        const next = thread(
+          verify,
+          2,
+          'Rebuilt.\n<workflow_stage>\n{"resolved":["render"]}\n</workflow_stage>',
+        );
+        setSource(next);
+        await harness.backgroundChanged(threadId);
+        await waitFor(() => current().status === "completed");
+        expect(
+          mode === "revision" ? current().revisionTurnId : current().implementationTurnId,
+        ).toBe(verify);
+        expect(starts()).toHaveLength(0);
+      },
+    );
+
+    it("retries a legacy implementation error on the first request despite an accepted root", async () => {
+      const base = model("disabled");
+      const workflow = base.planningWorkflows[0]!;
+      harness = await createHarness(
+        {
+          ...base,
+          planningWorkflows: [
+            {
+              ...workflow,
+              implementation: {
+                ...workflow.implementation!,
+                status: "error",
+                errorStage: null,
+                error: "Session lost",
+              },
+            },
+          ],
+        },
+        { getRevisionDelivery, recheckDelivery: () => Effect.succeed(accepted(commandId, root)) },
+      );
+      await Effect.runPromise(harness.service.retryWorkflow({ workflowId: workflow.id }));
+      expect(starts()).toHaveLength(1);
+      expect(starts()[0]?.commandId).not.toBe(commandId);
+      expect(current().status).toBe("implementing");
+    });
+
+    it("replays a persisted retry intent with the original command after a crash before dispatch", async () => {
+      const base = model("disabled");
+      harness = await createHarness({
+        ...base,
+        planningWorkflows: base.planningWorkflows.map((w) => ({
+          ...w,
+          implementation: { ...w.implementation!, retryDispatch: { createdAt: NOW } },
+        })),
+      });
+      await harness.start();
+      expect(starts()).toHaveLength(1);
+      expect(starts()[0]?.commandId).toBe(commandId);
+      expect(starts()[0]?.message.text).toContain("# Approved plan");
+      expect(current().implementationTurnId).toBeNull();
+    });
+
+    it("drains multiple already settled continuation hops after a queued verification", async () => {
+      let command: CommandId | undefined;
+      let sent = false;
+      harness = await createHarness(model("disabled"), {
+        launches: () => [{ ...launch("render"), handling: "workflow", outcome: "completed" }],
+        enqueue: (c) => {
+          command = c.commandId;
+        },
+        getRevisionDelivery: (id) =>
+          sent && id === command ? Effect.succeed(accepted(id, verify)) : getRevisionDelivery(id),
+        continuations: () => (sent ? [{ source: verify, turnId: final }] : []),
+        getProjectedTurn: () =>
+          Effect.succeed(
+            Option.some({
+              ...thread(verify).latestTurn!,
+              threadId,
+              pendingMessageId: null,
+              checkpointTurnCount: null,
+              checkpointRef: null,
+              checkpointStatus: null,
+              checkpointFiles: [],
+              processingQuiescedAt: NOW,
+            }),
+          ),
+      });
+      await harness.start();
+      expect(command).toBeDefined();
+      sent = true;
+      setSource({
+        ...thread(final),
+        messages: [...thread(verify).messages, ...thread(final).messages],
+      });
+      await harness.backgroundChanged(threadId);
+      await waitFor(() => current().status === "completed");
+      expect(current().implementationTurnId).toBe(final);
+    });
+
+    it.each(["cancelled", "rejected", "abandoned"] as const)(
+      "accepts verification after %s result processing",
+      async (reason) => {
+        let canceled = false;
+        let acknowledged = false;
+        harness = await createHarness(model("disabled"), {
+          getRevisionDelivery: (id) =>
+            id !== commandId && canceled && reason !== "cancelled"
+              ? Effect.succeed({
+                  ...makeProviderTurnDelivery(threadId, reason),
+                  commandId: id,
+                  errorDetail: reason,
+                })
+              : getRevisionDelivery(id),
+          canceled: () => canceled,
+          resumes: () =>
+            acknowledged
+              ? [{ turnId: verify, commandId: "repair", human: 1, available: ["launch-render"] }]
+              : [],
+          launches: () => [{ ...launch("render"), handling: "workflow", outcome: "completed" }],
+        });
+        await harness.start();
+        canceled = true;
+        await harness.backgroundChanged(threadId);
+        await waitFor(() => current().status === "error");
+        expect(current().error).toContain(reason);
+        expect(current().completion?.continuation).toBeUndefined();
+        acknowledged = true;
+        setSource(
+          thread(
+            verify,
+            2,
+            'Verified.\n<workflow_stage>\n{"resolved":["render"]}\n</workflow_stage>',
+          ),
+        );
+        await harness.backgroundChanged(threadId);
+        await waitFor(() => current().status === "completed");
+        expect(current().implementationTurnId).toBe(verify);
+      },
+    );
+
+    it("surfaces incomplete history before review admission", async () => {
+      harness = await createHarness(model("review"), {
+        getRevisionDelivery,
+        incomplete: () => true,
+      });
+      await harness.start();
+      expect(current().error).toContain("history is incomplete");
+      expect(starts()).toHaveLength(0);
+    });
+
+    it("does not let a later unrelated turn complete an ambiguous legacy attempt", async () => {
+      const later = thread(verify);
+      const legacy = model("disabled", {
+        ...later,
+        messages: [...thread(root).messages, ...later.messages],
+      });
+      harness = await createHarness(
+        {
+          ...legacy,
+          planningWorkflows: legacy.planningWorkflows.map((w) => ({
+            ...w,
+            implementation: { ...w.implementation!, implementationDispatchCommandId: null },
+          })),
+        },
+        { launches: () => [launch("render")] },
+      );
+      await harness.start();
+      await harness.backgroundChanged(threadId);
+      expect(current()).toMatchObject({ status: "error", errorStage: "implementation" });
+      expect(starts()).toHaveLength(0);
+    });
+
+    it.each([true, false])(
+      "gates a queued human checkpoint without giving it completion authority (render=%s)",
+      async (render) => {
+        const source = thread(root);
+        const later = thread(verify, 2);
+        const reviewPatch = vi.fn<CheckpointDiffQueryShape["getImplementationReviewPatch"]>(() =>
+          Effect.succeed({
+            patchText: "diff --git a/later b/later\n+updated\n",
+            fullPatchHash: "b".repeat(64),
+            truncated: false,
+            truncationReason: null,
+          }),
+        );
+        harness = await createHarness(
+          model("review", {
+            ...later,
+            messages: [...source.messages, ...later.messages],
+            checkpoints: [...source.checkpoints, ...later.checkpoints],
+          }),
+          {
+            getRevisionDelivery,
+            resumes: () => [{ turnId: verify, commandId: "follow-up", human: 1, available: [] }],
+            launches: () => (render ? [launch("follow-up-shell", verify)] : []),
+            getProjectedTurn: () =>
+              Effect.succeed(
+                Option.some({
+                  ...source.latestTurn!,
+                  threadId,
+                  pendingMessageId: null,
+                  checkpointTurnCount: 1,
+                  checkpointRef: source.checkpoints[0]!.checkpointRef,
+                  checkpointStatus: "ready",
+                  checkpointFiles: [],
+                  processingQuiescedAt: NOW,
+                }),
+              ),
+            reviewPatch,
+          },
+        );
+        await harness.start();
+        if (render) {
+          expect(current().waitingReason).toBe("work");
+          expect(current().implementationTurnId).toBeNull();
+          expect(reviewPatch).not.toHaveBeenCalled();
+          expect(starts()).toHaveLength(0);
+          return;
+        }
+        expect(current().implementationTurnId).toBe(root);
+        expect(reviewPatch).toHaveBeenCalledWith({ threadId, toTurnCount: 2 });
+        expect(starts()).toHaveLength(3);
+      },
+    );
+
+    it("pins the latest consumer when two native results finish in reverse launch order", async () => {
+      let finished = false;
+      const reviewPatch = vi.fn<CheckpointDiffQueryShape["getImplementationReviewPatch"]>(() =>
+        Effect.succeed({
+          patchText: "+last verification",
+          fullPatchHash: "a".repeat(64),
+          truncated: false,
+          truncationReason: null,
+        }),
+      );
+      harness = await createHarness(model("review"), {
+        getRevisionDelivery,
+        reviewPatch,
+        launches: () =>
+          finished
+            ? [
+                { ...launch("first"), outcome: "completed", consumer: final, consumerOrder: 3 },
+                { ...launch("second"), outcome: "completed", consumer: verify, consumerOrder: 2 },
+              ]
+            : [launch("first"), launch("second")],
+        getProjectedTurn: ({ turnId }) =>
+          Effect.succeed(
+            Option.some({
+              ...thread(turnId).latestTurn!,
+              threadId,
+              pendingMessageId: null,
+              checkpointTurnCount: 2,
+              checkpointRef: null,
+              checkpointStatus: null,
+              checkpointFiles: [],
+              processingQuiescedAt: NOW,
+            }),
+          ),
+      });
+      await harness.start();
+      finished = true;
+      setSource({
+        ...thread(final, 3),
+        messages: [...thread(verify).messages, ...thread(final).messages],
+      });
+      await harness.backgroundChanged(threadId);
+      await waitFor(() => starts().length === 3);
+      expect(current().completion?.turns).toEqual([root, verify, final]);
+      expect(reviewPatch.mock.calls).toEqual([[{ threadId, toTurnCount: 3 }]]);
+    });
+
+    it("retries a stale capture and preserves sibling progress and cost during reviewer admission", async () => {
+      const update = (completed?: ThreadId) => {
+        const snapshot = harness!.getSnapshot();
+        harness!.setSnapshot({
+          ...snapshot,
+          planningWorkflows: snapshot.planningWorkflows.map((w) => ({
+            ...w,
+            totalCostUsd: w.totalCostUsd + 1,
+            implementation: {
+              ...w.implementation!,
+              codeReviews: w.implementation!.codeReviews.map((review) =>
+                completed && review.threadId === completed
+                  ? { ...review, status: "completed" as const }
+                  : review,
+              ),
+            },
+          })),
+        });
+      };
+      let captures = 0;
+      harness = await createHarness(model("review"), {
+        getRevisionDelivery,
+        reviewPatch: () =>
+          Effect.sync(() => {
+            if (++captures === 1) update();
+            return {
+              patchText: "diff --git a/out b/out\n+verified",
+              fullPatchHash: "a".repeat(64),
+              truncated: false,
+              truncationReason: null,
+            };
+          }),
+        dispatchDefect: (command) => {
+          if (command.type === "thread.turn.start" && !starts().length) update(command.threadId);
+          return null;
+        },
+      });
+      await harness.start();
+      await harness.drain();
+      expect(captures).toBe(2);
+      expect(starts()).toHaveLength(3);
+      expect(harness.getSnapshot().planningWorkflows[0]?.totalCostUsd).toBe(2);
+      expect(current().codeReviews.map((r) => r.status)).toEqual([
+        "completed",
+        "running",
+        "running",
+      ]);
+    });
+
+    it("does not overwrite an archive with a late checkpoint failure", async () => {
+      harness = await createHarness(model("review"), {
+        getRevisionDelivery,
+        reviewPatch: () =>
+          Effect.suspend(() => {
+            const saved = harness!.getSnapshot();
+            harness!.setSnapshot({
+              ...saved,
+              planningWorkflows: saved.planningWorkflows.map((w) => ({ ...w, archivedAt: NOW })),
+            });
+            return Effect.fail(
+              new CheckpointInvariantError({ operation: "test", detail: "late failure" }),
+            );
+          }),
+      });
+      await harness.start();
+      await harness.drain();
+      expect(harness.getSnapshot().planningWorkflows[0]?.archivedAt).toBe(NOW);
+      expect(current().error).toBeNull();
+      expect(starts()).toHaveLength(0);
+    });
+
+    it.each([false, true])(
+      "recaptures a stale review artifact only before delivery (sent=%s)",
+      async (sent) => {
+        const base = model("review", thread(verify, 2));
+        const workflow = base.planningWorkflows[0]!;
+        const reviewer = ThreadId.makeUnsafe("reviewer");
+        const retry = {
+          ...workflow,
+          implementation: makeImplementation({
+            status: "error",
+            errorStage: "review-setup",
+            error: "Patch changed",
+            implementationTurnId: root,
+            implementationDispatchCommandId: commandId,
+            reviewArtifact: {
+              sourceThreadId: threadId,
+              sourceTurnCount: 1,
+              patchText: "old",
+              fullPatchHash: "old",
+              truncated: false,
+              truncationReason: null,
+              createdAt: NOW,
+            },
+            codeReviews: [
+              {
+                reviewerSlot: workflow.branchA.authorSlot,
+                reviewerLabel: "Author A",
+                threadId: reviewer,
+                status: "pending",
+                error: null,
+                retryCount: 0,
+                lastRetryAt: null,
+                updatedAt: NOW,
+              },
+            ],
+          }),
+        };
+        const reviewPatch = vi.fn<CheckpointDiffQueryShape["getImplementationReviewPatch"]>(() =>
+          Effect.succeed({
+            patchText: "+follow-up",
+            fullPatchHash: "a".repeat(64),
+            truncated: false,
+            truncationReason: null,
+          }),
+        );
+        harness = await createHarness(
+          { ...base, planningWorkflows: [retry] },
+          {
+            getRevisionDelivery,
+            reviewPatch,
+            getLatestDelivery: (id) =>
+              Effect.succeed(
+                sent && id === reviewer ? makeProviderTurnDelivery(reviewer, "accepted") : null,
+              ),
+            resumes: () => [{ turnId: verify, commandId: "follow-up", human: 1, available: [] }],
+          },
+        );
+        await Effect.runPromise(harness.service.retryWorkflow({ workflowId: workflow.id }));
+        if (sent) {
+          expect(current().error).toContain("earlier patch");
+          expect(reviewPatch).not.toHaveBeenCalled();
+          expect(starts()).toHaveLength(0);
+        } else {
+          expect(current().reviewArtifact?.sourceTurnCount).toBe(2);
+          expect(starts()).toHaveLength(1);
+          expect(starts()[0]?.message.text).toContain("+follow-up");
+        }
+      },
+    );
+
+    it("waits for a background render across restart and reviews only the final verified patch once", async () => {
+      let tasks = [launch("render"), launch("export")];
+      const reviewPatch = vi.fn<CheckpointDiffQueryShape["getImplementationReviewPatch"]>(() =>
+        Effect.succeed({
+          patchText: "diff --git a/final b/final\n+verified-output\n",
+          fullPatchHash: "a".repeat(64),
+          truncated: false,
+          truncationReason: null,
+        }),
+      );
+      const options = { launches: () => tasks, getRevisionDelivery, reviewPatch };
+      const source = thread(root, 1, "Rendering in the background.");
+      harness = await createHarness(
+        model("review", {
+          ...source,
+          latestTurn: { ...source.latestTurn!, processingQuiescedAt: null },
+        }),
+        options,
+      );
+      await harness.start();
+      expect(current().status).toBe("implementing");
+      setSource(source);
+      await harness.emit(
+        makeEvent("thread.turn-processing-quiesced", {
+          threadId,
+          turnId: root,
+          processingQuiescedAt: NOW,
+        }),
+      );
+      await waitFor(() => current().waitingReason === "work");
+      const saved = harness.getSnapshot();
+      expect(current().implementationTurnId).toBeNull();
+      expect(starts()).toHaveLength(0);
+      await harness.dispose();
+      harness = await createHarness(saved, options);
+      await harness.start();
+      tasks = tasks.map((t) => ({ ...t, outcome: "completed" }));
+      await harness.backgroundChanged(threadId);
+      await waitFor(() => current().waitingReason === "results");
+      expect(reviewPatch).not.toHaveBeenCalled();
+      expect(starts()).toHaveLength(0);
+      tasks = [...tasks.map((t) => ({ ...t, consumer: verify })), launch("test", verify)];
+      setSource(thread(verify, 2));
+      await harness.backgroundChanged(threadId);
+      await waitFor(() => current().waitingReason === "work");
+      expect(current().completion?.pending).toEqual([{ id: "launch-test", outcome: "active" }]);
+      expect(starts()).toHaveLength(0);
+      tasks = tasks.map((t) =>
+        t.origin === verify ? { ...t, outcome: "completed", consumer: final } : t,
+      );
+      setSource(thread(final, 3));
+      await harness.backgroundChanged(threadId);
+      await harness.backgroundChanged(threadId);
+      await harness.emit(
+        makeEvent("thread.turn-processing-quiesced", {
+          threadId,
+          turnId: root,
+          processingQuiescedAt: NOW,
+        }),
+      );
+      await waitFor(() => starts().length >= 3 || current().status === "error");
+      await harness.drain();
+      expect(current().error).toBeNull();
+      expect(current().implementationTurnId).toBe(final);
+      expect(reviewPatch.mock.calls).toEqual([[{ threadId, toTurnCount: 3 }]]);
+      expect(starts()).toHaveLength(3);
+      expect(new Set(starts().map((c) => c.threadId)).size).toBe(3);
+      for (const start of starts()) expect(start.message.text).toContain("verified-output");
+    });
+
+    it.each(["disabled", "revision"] as const)(
+      "requires an owned result turn for %s",
+      async (mode) => {
+        let tasks = [launch("render")];
+        harness = await createHarness(model(mode), { getRevisionDelivery, launches: () => tasks });
+        await harness.start();
+        expect(current().status).toBe(mode === "disabled" ? "implementing" : "applying_reviews");
+        expect(current().waitingReason).toBe("work");
+        tasks = tasks.map((t) => ({ ...t, outcome: "completed" }));
+        await harness.backgroundChanged(threadId);
+        await waitFor(() => current().waitingReason === "results");
+        setSource(thread(final));
+        tasks = tasks.map((t) => ({ ...t, consumer: final }));
+        await harness.backgroundChanged(threadId);
+        await waitFor(() => current().status === "completed");
+        expect(
+          mode === "disabled" ? current().implementationTurnId : current().revisionTurnId,
+        ).toBe(final);
+        expect(starts()).toHaveLength(0);
+      },
+    );
+
+    it("completes synchronously with a detached server, a passive monitor and a previous attempt", async () => {
+      const output = 'Done.\n<workflow_stage>\n{"passive":["server"]}\n</workflow_stage>';
+      harness = await createHarness(model("disabled", thread(root, 1, output)), {
+        getRevisionDelivery,
+        launches: () => [
+          launch("server"),
+          { ...launch("monitor"), phase: "monitor" },
+          launch("build", verify),
+        ],
+      });
+      await harness.start();
+      expect(current().status).toBe("completed");
+      expect(starts()).toHaveLength(0);
+    });
+
+    it("discards a review patch when pending work appears during capture", async () => {
+      const tasks: WorkflowLaunch[] = [];
+      harness = await createHarness(model("review"), {
+        getRevisionDelivery,
+        launches: () => [...tasks],
+        reviewPatch: () =>
+          Effect.sync(() => {
+            tasks.push(launch("late"));
+            return {
+              patchText: "stale",
+              fullPatchHash: "a".repeat(64),
+              truncated: false,
+              truncationReason: null,
+            };
+          }),
+      });
+      await harness.start();
+      await waitFor(() => current().waitingReason === "work");
+      expect(current().implementationTurnId).toBeNull();
+      expect(current().reviewArtifact).toBeFalsy();
+      expect(current().codeReviews).toHaveLength(0);
+      expect(starts()).toHaveLength(0);
+    });
+
+    it("persists a result submission before admission and retries the original request after failure", async () => {
+      const commands: CommandId[] = [];
+      harness = await createHarness(model("disabled"), {
+        getRevisionDelivery: (id) =>
+          Effect.succeed(
+            id === commandId
+              ? accepted(id, root)
+              : commands.includes(id)
+                ? accepted(id, verify)
+                : null,
+          ),
+        launches: () => [{ ...launch("build"), handling: "workflow", outcome: "failed" }],
+        recheckDelivery: () => Effect.succeed(accepted(commands[0]!, verify)),
+        enqueue: (command) => {
+          expect(current().completion?.continuation?.commandId).toBe(command.commandId);
+          commands.push(command.commandId);
+        },
+      });
+      await harness.start();
+      expect(commands).toHaveLength(1);
+      const verified = thread(verify);
+      const request = { role: "user" as const, streaming: false, createdAt: NOW, updatedAt: NOW };
+      setSource({
+        ...verified,
+        messages: [
+          {
+            ...request,
+            id: accepted(commandId, root).messageId,
+            turnId: root,
+            text: "Original implementation request",
+          },
+          {
+            ...request,
+            id: MessageId.makeUnsafe("process-results"),
+            turnId: verify,
+            text: "Inspect the build.",
+          },
+          ...verified.messages,
+        ],
+      });
+      await harness.backgroundChanged(threadId);
+      await waitFor(() => current().status === "error");
+      expect(current().error).toContain("build");
+      expect(current().errorStage).toBe("implementation");
+      expect(current().implementationTurnId).toBeNull();
+      await Effect.runPromise(harness.service.retryWorkflow({ workflowId: makeWorkflow().id }));
+      expect(starts().map((c) => c.message.text)).toEqual(["Original implementation request"]);
+      expect(current().implementationDispatchCommandId).not.toBe(commandId);
+      expect(current().completion).toBeUndefined();
+    });
   });
 
   function documentWorkflow(overrides: Partial<PlanningWorkflow> = {}) {
@@ -2702,7 +3624,10 @@ describe("WorkflowService", () => {
           ],
         }),
         // No implementation user message: review setup must not require or replay one.
-        makeThread({ id: ThreadId.makeUnsafe("implementation-thread") }),
+        makeThread({
+          id: ThreadId.makeUnsafe("implementation-thread"),
+          worktreePath: implementation.worktreePath ?? null,
+        }),
         ...(options.acceptedFirst
           ? [makeThread({ id: ThreadId.makeUnsafe("code-review-a") })]
           : []),
@@ -4107,6 +5032,7 @@ describe("WorkflowService", () => {
               requestedAt: NOW,
               startedAt: NOW,
               completedAt: NOW,
+              processingQuiescedAt: NOW,
               assistantMessageId: MessageId.makeUnsafe("assistant-implementation"),
             },
             session: {
@@ -4347,6 +5273,7 @@ describe("WorkflowService", () => {
               requestedAt: NOW,
               startedAt: NOW,
               completedAt: NOW,
+              processingQuiescedAt: NOW,
               assistantMessageId: MessageId.makeUnsafe("assistant-implementation"),
             },
             session: {
@@ -4435,6 +5362,7 @@ describe("WorkflowService", () => {
               requestedAt: NOW,
               startedAt: NOW,
               completedAt: NOW,
+              processingQuiescedAt: NOW,
               assistantMessageId: MessageId.makeUnsafe("assistant-implementation"),
             },
             session: {
@@ -4533,6 +5461,7 @@ describe("WorkflowService", () => {
               requestedAt: NOW,
               startedAt: NOW,
               completedAt: NOW,
+              processingQuiescedAt: NOW,
               assistantMessageId: MessageId.makeUnsafe("assistant-implementation"),
             },
             session: {
@@ -4645,6 +5574,7 @@ describe("WorkflowService", () => {
               requestedAt: NOW,
               startedAt: NOW,
               completedAt: NOW,
+              processingQuiescedAt: NOW,
               assistantMessageId: MessageId.makeUnsafe("assistant-implementation"),
             },
             session: {
@@ -4687,16 +5617,10 @@ describe("WorkflowService", () => {
       }),
     );
 
-    await waitFor(
-      () =>
-        (lastWorkflowUpsert(harness!.dispatched)?.workflow.implementation?.status ?? "") ===
-        "completed",
-    );
-
-    expect(lastWorkflowUpsert(harness.dispatched)?.workflow.implementation?.status).toBe(
-      "completed",
-    );
-    expect(lastWorkflowUpsert(harness.dispatched)?.workflow.archivedAt).toBe(NOW);
+    await harness.drain();
+    expect(harness.getSnapshot().planningWorkflows[0]?.implementation?.status).toBe("implementing");
+    await Effect.runPromise(harness.service.unarchiveWorkflow(workflow.id));
+    expect(harness.getSnapshot().planningWorkflows[0]?.implementation?.status).toBe("completed");
   });
 
   it("starts an implementation revision turn once all code reviews complete", async () => {
@@ -5598,6 +6522,7 @@ describe("WorkflowService", () => {
             if (committed) {
               expect(revisionStarts).toHaveLength(1);
               expect(revisionStarts[0]?.commandId).toBe(request?.dispatchCommandId);
+              expect(restartedImplementation?.revisionCompaction).toBeNull();
             } else {
               expect(revisionStarts).toHaveLength(0);
               expect(restartedImplementation?.errorStage).toBe("apply-feedback");
@@ -5647,6 +6572,63 @@ describe("WorkflowService", () => {
       expect(current()?.status).toBe("applying_reviews");
       expect(current()?.revisionTurnId).toBeNull();
       expect(current()?.branch).toBe("implementation-branch");
+      if (scenario === "recovered") {
+        expect(current()?.revisionCompaction).toBeNull();
+        const revision = TurnId.makeUnsafe("compacted-revision");
+        const id = MessageId.makeUnsafe("compacted-response");
+        const snapshot = harness.getSnapshot();
+        const delivery = {
+          ...makeProviderTurnDelivery(threadId, "accepted"),
+          commandId: starts()[0]!.commandId,
+          providerTurnId: revision,
+        };
+        const finished = await createHarness(
+          {
+            ...snapshot,
+            threads: snapshot.threads.map((t) =>
+              t.id === threadId
+                ? {
+                    ...t,
+                    latestTurn: {
+                      turnId: revision,
+                      state: "completed" as const,
+                      requestedAt: NOW,
+                      startedAt: NOW,
+                      completedAt: NOW,
+                      processingQuiescedAt: NOW,
+                      assistantMessageId: id,
+                    },
+                    messages: [
+                      ...t.messages,
+                      {
+                        role: "assistant" as const,
+                        id,
+                        turnId: revision,
+                        text: "Revised",
+                        streaming: false,
+                        createdAt: NOW,
+                        updatedAt: NOW,
+                      },
+                    ],
+                  }
+                : t,
+            ),
+          },
+          {
+            getRevisionDelivery: (command) =>
+              Effect.succeed(command === delivery.commandId ? delivery : null),
+          },
+        );
+        try {
+          await finished.start();
+          expect(finished.getSnapshot().planningWorkflows[0]?.implementation).toMatchObject({
+            status: "completed",
+            revisionTurnId: revision,
+          });
+        } finally {
+          await finished.dispose();
+        }
+      }
       if (observedRename)
         expect(verifyCheckoutRename).toHaveBeenCalledWith({
           cwd: implementationThread.worktreePath,
@@ -11892,63 +12874,74 @@ describe("WorkflowService", () => {
     },
   );
 
-  it("auto-retries implementation turns on retryable session errors", async () => {
-    vi.useFakeTimers();
-    const workflow = makeWorkflow({
-      implementation: {
-        branch: "implementation",
-        worktreePath: null,
-        implementationSlot: { provider: "codex", model: "gpt-5-codex" },
-        threadId: ThreadId.makeUnsafe("implementation-thread"),
-        implementationTurnId: null,
-        revisionTurnId: null,
-        codeReviewEnabled: true,
-        codeReviews: [],
-        status: "implementing",
-        error: null,
-        retryCount: 0,
-        lastRetryAt: null,
-        updatedAt: NOW,
-      },
-    });
-    harness = await createHarness(
-      makeReadModel({
-        workflow,
-        threads: [
-          makeThread({
-            id: ThreadId.makeUnsafe("implementation-thread"),
-            session: {
-              threadId: ThreadId.makeUnsafe("implementation-thread"),
-              status: "running",
-              providerName: "codex",
-              runtimeMode: "full-access",
-              activeTurnId: TurnId.makeUnsafe("implementation-turn"),
-              lastError: null,
-              updatedAt: NOW,
-            },
-            messages: [
-              {
-                id: MessageId.makeUnsafe("implementation-user-message"),
-                role: "user",
-                text: "Apply the implementation plan",
-                turnId: null,
-                streaming: false,
-                createdAt: NOW,
+  it.each([false, true])(
+    "auto-retries implementation turns on retryable session errors (terminal first=%s)",
+    async (terminalFirst) => {
+      vi.useFakeTimers();
+      const workflow = makeWorkflow({
+        implementation: {
+          branch: "implementation",
+          worktreePath: null,
+          implementationSlot: { provider: "codex", model: "gpt-5-codex" },
+          threadId: ThreadId.makeUnsafe("implementation-thread"),
+          implementationTurnId: null,
+          revisionTurnId: null,
+          codeReviewEnabled: true,
+          codeReviews: [],
+          status: "implementing",
+          error: null,
+          retryCount: 0,
+          lastRetryAt: null,
+          updatedAt: NOW,
+        },
+      });
+      harness = await createHarness(
+        makeReadModel({
+          workflow,
+          threads: [
+            makeThread({
+              id: ThreadId.makeUnsafe("implementation-thread"),
+              session: {
+                threadId: ThreadId.makeUnsafe("implementation-thread"),
+                status: "running",
+                providerName: "codex",
+                runtimeMode: "full-access",
+                activeTurnId: TurnId.makeUnsafe("implementation-turn"),
+                lastError: null,
                 updatedAt: NOW,
               },
-            ],
-          }),
-        ],
-      }),
-    );
-    await harness.start();
-    await vi.advanceTimersByTimeAsync(1);
+              latestTurn: {
+                turnId: TurnId.makeUnsafe("implementation-turn"),
+                state: "error",
+                requestedAt: NOW,
+                startedAt: NOW,
+                completedAt: NOW,
+                processingQuiescedAt: NOW,
+                assistantMessageId: null,
+              },
+              messages: [
+                {
+                  id: MessageId.makeUnsafe("implementation-user-message"),
+                  role: "user",
+                  text: "Apply the implementation plan",
+                  turnId: null,
+                  streaming: false,
+                  createdAt: NOW,
+                  updatedAt: NOW,
+                },
+              ],
+            }),
+          ],
+        }),
+      );
+      await harness.start();
+      await vi.advanceTimersByTimeAsync(1);
 
-    await harness.emit(
-      makeEvent("thread.session-set", {
-        threadId: ThreadId.makeUnsafe("implementation-thread"),
+      const id = ThreadId.makeUnsafe("implementation-thread");
+      const failure = makeEvent("thread.session-set", {
+        threadId: id,
         session: {
-          threadId: ThreadId.makeUnsafe("implementation-thread"),
+          threadId: id,
           status: "error",
           providerName: "codex",
           runtimeMode: "full-access",
@@ -11956,29 +12949,39 @@ describe("WorkflowService", () => {
           lastError: "timeout while generating response",
           updatedAt: NOW,
         },
-      }),
-    );
+      });
+      if (terminalFirst) {
+        harness.setSnapshot(applyWorkflowEventToSnapshot(harness.getSnapshot(), failure));
+        await harness.backgroundChanged(id);
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      await harness.emit(failure);
+      if (!terminalFirst) {
+        await vi.advanceTimersByTimeAsync(1);
+        await harness.backgroundChanged(id);
+      }
 
-    await vi.advanceTimersByTimeAsync(1);
-    expect(lastWorkflowUpsert(harness.dispatched)?.workflow.implementation?.status).toBe(
-      "implementing",
-    );
-    expect(lastWorkflowUpsert(harness.dispatched)?.workflow.implementation?.retryCount).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(lastWorkflowUpsert(harness.dispatched)?.workflow.implementation?.status).toBe(
+        "implementing",
+      );
+      expect(lastWorkflowUpsert(harness.dispatched)?.workflow.implementation?.retryCount).toBe(1);
 
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(
-      turnStartsForThread(harness.dispatched, ThreadId.makeUnsafe("implementation-thread")),
-    ).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(
+        turnStartsForThread(harness.dispatched, ThreadId.makeUnsafe("implementation-thread")),
+      ).toHaveLength(1);
 
-    expect(
-      turnStartsForThread(harness.dispatched, ThreadId.makeUnsafe("implementation-thread"))[0]
-        ?.message.text,
-    ).toBe("Apply the implementation plan");
-    expect(
-      turnStartsForThread(harness.dispatched, ThreadId.makeUnsafe("implementation-thread"))[0]
-        ?.expectedLocalCheckout,
-    ).toEqual({ cwd: "/tmp/project", branch: "implementation" });
-  });
+      expect(
+        turnStartsForThread(harness.dispatched, ThreadId.makeUnsafe("implementation-thread"))[0]
+          ?.message.text,
+      ).toBe("Apply the implementation plan");
+      expect(
+        turnStartsForThread(harness.dispatched, ThreadId.makeUnsafe("implementation-thread"))[0]
+          ?.expectedLocalCheckout,
+      ).toEqual({ cwd: "/tmp/project", branch: "implementation" });
+    },
+  );
 
   it("auto-retries code review turns on retryable session errors", async () => {
     vi.useFakeTimers();
