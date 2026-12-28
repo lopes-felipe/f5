@@ -167,15 +167,20 @@ it("uses the review brief only while the review owns the thread in the same proj
 it.each([true, false])(
   "rechecks the owner after details load while history is pending (removed: %s)",
   async (removed) => {
-    history.mockImplementationOnce(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      useStore.setState({
-        investigationWorkflows: removed ? [] : [{ ...workflow, title: "Changed" }],
-      });
-      return reply;
-    });
-    inspectRun.mockResolvedValueOnce({ workflowDetails: { runKind: "investigation", workflow } });
+    let finishHistory!: (value: typeof reply) => void;
+    history.mockReturnValueOnce(
+      new Promise<typeof reply>((resolve) => {
+        finishHistory = resolve;
+      }),
+    );
+    const inspection = Promise.resolve({ workflowDetails: { runKind: "investigation", workflow } });
+    inspectRun.mockReturnValueOnce(inspection);
     const captured = captureConversation(source, message, { type: "investigation", workflow });
+    await inspection;
+    useStore.setState({
+      investigationWorkflows: removed ? [] : [{ ...workflow, title: "Changed" }],
+    });
+    finishHistory(reply);
     await expect(captured).rejects.toThrow(/source workflow/);
   },
 );
