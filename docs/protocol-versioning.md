@@ -29,6 +29,8 @@ Each harness release bumps the version once: Release 1 is 16, and Release 2 is 1
 (session capability snapshots, reported model capabilities, catalog sources and the
 provider inventory RPC).
 
+Version 62 adds the connection-local `nativeOperation.asideDelta` push. It carries cumulative provisional text scoped by operation, session generation and sequence. An empty value clears the preview. F5 excludes these pushes from replay and event logging.
+
 Version 61 adds optional Codex spend and normal model slug fields to account limits. Decimal amounts are strings. A null cap means unlimited. Older snapshots can omit these fields.
 Spend controls can list other buckets that reported the same cap, so a recorded stop can recover after the reporting bucket changes.
 
