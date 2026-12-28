@@ -51,19 +51,24 @@ export function captureContinuation(
   if (!result.text) throw new Error("This response has no completed text to transfer.");
   const text = source.originalRequest ?? "";
   const displayed = deriveDisplayedUserMessageState(text);
+  const attachments =
+    requestHasAttachments ||
+    displayed.attachedFilePaths.length > 0 ||
+    isImageOnlyBootstrapPrompt(text);
+  const resources = text.includes("<mcp_resources>", displayed.visibleText.length);
+  // Chat hides malformed trailing examples too. Preserve them as inert text
+  // when no generated payload was recognized.
   const request = normalizeReferenceMaterial(
-    displayed.contextCount ? recallablePrompt(text) : displayed.visibleText,
+    displayed.contextCount
+      ? recallablePrompt(text)
+      : attachments || resources
+        ? displayed.visibleText
+        : text,
   );
   const requestOmitted: string[] = [];
-  if (
-    requestHasAttachments ||
-    displayed.attachedFilePaths.length ||
-    isImageOnlyBootstrapPrompt(text)
-  )
-    requestOmitted.push("attachments");
+  if (attachments) requestOmitted.push("attachments");
   if (displayed.contextCount) requestOmitted.push("terminal captures");
-  if (text.includes("<mcp_resources>", displayed.visibleText.length))
-    requestOmitted.push("resources");
+  if (resources) requestOmitted.push("resources");
   if (request.quotes) requestOmitted.push("quotes");
   return {
     ...source,

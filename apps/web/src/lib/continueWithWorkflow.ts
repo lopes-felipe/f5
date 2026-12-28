@@ -241,8 +241,18 @@ export async function captureInvestigation(
       : null);
   const state = useStore.getState();
   const current = state.investigationWorkflows.find((w) => w.id === workflow.id);
-  const latest = selectThreadById(state, threadId)?.latestTurn;
+  const currentThread = selectThreadById(state, threadId);
+  const latest = currentThread?.latestTurn;
+  const currentPin = currentThread?.messages.find((m) => m.id === pinnedAssistantMessageId);
   if (
+    !currentThread ||
+    (loaded && !currentPin) ||
+    (currentPin &&
+      (currentPin.turnId !== pinnedTurnId ||
+        currentPin.text !== message?.text ||
+        currentPin.role !== "assistant" ||
+        currentPin.streaming ||
+        currentPin.unsuccessfulTurn)) ||
     !current ||
     !completedInvestigation(current) ||
     current.projectId !== scope.projectId ||

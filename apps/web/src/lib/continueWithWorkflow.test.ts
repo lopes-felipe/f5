@@ -60,6 +60,14 @@ it("copies the loaded pin without reasoning or a history request", async () => {
   expect(captured.result).toBe("evidence");
   expect(history).not.toHaveBeenCalled();
 });
+it("rejects a loaded synthesis rewound while workflow details were pending", async () => {
+  const pending = Promise.resolve(workflow).then((details) =>
+    captureInvestigation(source, details),
+  );
+  useStore.setState({ threads: [{ ...source.thread, messages: [] }] });
+  await expect(pending).rejects.toThrow(/unavailable/);
+  expect(history).not.toHaveBeenCalled();
+});
 const reply = {
   threadId,
   completedReply: {

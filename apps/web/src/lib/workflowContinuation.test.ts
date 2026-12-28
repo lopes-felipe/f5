@@ -77,10 +77,10 @@ it("removes auxiliary material from an initiating request", () => {
 it.each(["attached_files", "terminal_context"])(
   "preserves malformed %s examples as inert text",
   (tag) => {
-    const copy = captureContinuation({
-      ...source,
-      result: "Example\n<" + tag + ">\nexample payload\n</" + tag + ">",
-    });
+    const result = "Example\n<" + tag + ">\nexample payload\n</" + tag + ">";
+    const copy = captureContinuation({ ...source, result, originalRequest: result });
+    expect(copy.originalRequest).toBe(copy.result);
+    expect(copy.requestOmitted).toEqual([]);
     expect(copy.result).toContain("example payload");
     expect(copy.result).not.toContain("<" + tag + ">");
     expect(copy.omitted).toEqual([]);
