@@ -970,6 +970,105 @@ async function createHarness(
 describe("WorkflowService", () => {
   let harness: Awaited<ReturnType<typeof createHarness>> | null = null;
 
+  it.each(["authoring", "revising", "review", "merge", "reader", "polish"] as const)(
+    "recovers interrupted %s on startup without restarting it",
+    async (stage) => {
+      const base = makeWorkflow();
+      const readerThreadId = ThreadId.makeUnsafe("reader");
+      const reviewId = ThreadId.makeUnsafe("review");
+      let workflow = base;
+      let target = base.branchA.authorThreadId;
+      if (stage === "reader" || stage === "polish") {
+        const draft = markReaderRunning(
+          markDocumentMergeDrafted(documentWorkflow(), {
+            turnId: "merge",
+            draftPlanId: "plan-merge",
+            readerThreadId,
+            updatedAt: NOW,
+          }),
+          NOW,
+        );
+        workflow =
+          stage === "reader"
+            ? draft
+            : markPolishRequested(
+                markReaderSaved(draft, {
+                  turnId: "reader",
+                  messageId: "message-reader",
+                  updatedAt: NOW,
+                }),
+                NOW,
+              );
+        target = stage === "reader" ? readerThreadId : base.merge.threadId!;
+      } else if (stage === "merge") {
+        workflow = makeWorkflow({ merge: { ...base.merge, status: "in_progress" } });
+        target = base.merge.threadId!;
+      } else if (stage === "review") {
+        workflow = makeWorkflow({
+          branchA: {
+            ...base.branchA,
+            status: "reviews_requested",
+            reviews: [
+              {
+                slot: "cross",
+                threadId: reviewId,
+                status: "running",
+                outputFilePath: null,
+                error: null,
+                retryCount: 0,
+                lastRetryAt: null,
+                updatedAt: NOW,
+              },
+            ],
+          },
+        });
+        target = reviewId;
+      } else workflow = makeWorkflow({ branchA: { ...base.branchA, status: stage } });
+      const { thread } = stoppedWorkflowTurn(target, NOW);
+      const delivery = {
+        ...makeProviderTurnDelivery(target, "accepted"),
+        providerTurnId: thread.latestTurn.turnId,
+      };
+      harness = await createHarness(makeReadModel({ workflow, threads: [makeThread(thread)] }), {
+        latestDelivery: delivery,
+        recheckDelivery: () => Effect.succeed(delivery),
+      });
+      await harness.start();
+      const current = harness.getSnapshot().planningWorkflows[0]!;
+      const result =
+        stage === "reader" || stage === "polish"
+          ? current.readerPass
+          : stage === "merge"
+            ? current.merge
+            : stage === "review"
+              ? current.branchA.reviews[0]
+              : current.branchA;
+      expect(result?.error).toContain("interrupted");
+      expect(turnStartsForThread(harness.dispatched, target)).toHaveLength(0);
+      if (stage === "authoring") {
+        await Effect.runPromise(harness.service.retryWorkflow({ workflowId: workflow.id }));
+        expect(turnStartsForThread(harness.dispatched, target)).toHaveLength(1);
+      }
+    },
+  );
+
+  it("leaves a replacement author delivery alone when the previous turn was stopped", async () => {
+    const base = makeWorkflow();
+    const workflow = makeWorkflow({ branchA: { ...base.branchA, status: "authoring" } });
+    const target = workflow.branchA.authorThreadId;
+    const { thread } = stoppedWorkflowTurn(target, NOW);
+    harness = await createHarness(makeReadModel({ workflow, threads: [makeThread(thread)] }), {
+      latestDelivery: {
+        ...makeProviderTurnDelivery(target, "accepted"),
+        providerTurnId: TurnId.makeUnsafe("replacement"),
+        preSendTurnIds: [thread.latestTurn.turnId],
+      },
+    });
+    await harness.start();
+    expect(harness.getSnapshot().planningWorkflows[0]?.branchA.status).toBe("authoring");
+    expect(turnStartsForThread(harness.dispatched, target)).toHaveLength(0);
+  });
+
   it.each(["Feature", "Document"])(
     "makes a stopped %s author retryable without consuming partial output",
     async (type) => {

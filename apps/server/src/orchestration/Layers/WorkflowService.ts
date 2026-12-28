@@ -164,6 +164,7 @@ import { makeOperationGate } from "../../provider/operationGate.ts";
 import {
   makeWorkflowStageDispatchResolver,
   isInterruptedStageSettlement,
+  stageDispatchAllowsTurn,
   STAGE_INTERRUPTED,
   STARTUP_DISPATCH_RECHECK_TIMEOUT,
 } from "../workflowStageDispatch.ts";
@@ -5362,6 +5363,33 @@ export const makeWorkflowService = Effect.gen(function* () {
     );
   });
 
+  // Stop can be projected before the workflow service persists its stage error.
+  // A reused thread may still show a previous attempt while its next delivery is pending.
+  const interruptedAttempt = (
+    thread: OrchestrationThread | null | undefined,
+    startedAt: string,
+    commandId?: CommandId | null,
+  ) =>
+    Effect.gen(function* () {
+      const turn = thread?.latestTurn;
+      if (
+        !thread ||
+        turn?.state !== "interrupted" ||
+        turn.requestedAt < startedAt ||
+        hasRunningSessionTurn(thread)
+      )
+        return false;
+      if (commandId) {
+        const dispatch = yield* resolveStageDispatch(commandId);
+        return stageDispatchAllowsTurn(dispatch, turn.turnId);
+      }
+      if (providerTurnDeliveryRepository._tag === "None") return true;
+      const delivery = yield* providerTurnDeliveryRepository.value.getLatestByThread(thread.id);
+      return (
+        !delivery || (delivery.state === "accepted" && delivery.providerTurnId === turn.turnId)
+      );
+    });
+
   const reconcileStuckWorkflow = (workflow: PlanningWorkflow, snapshot: OrchestrationReadModel) =>
     Effect.gen(function* () {
       if (isDeletedWorkflow(workflow) || isArchivedWorkflow(workflow)) {
@@ -5576,14 +5604,19 @@ export const makeWorkflowService = Effect.gen(function* () {
             (stage === "reader" ? readerPass.readerThreadId : reconciledWorkflow.merge.threadId),
         );
         // Only audit a stage that was already running when reconciliation began.
+        const startedAt =
+          stage === "reader" ? readerPass.readerStartedAt : readerPass.polishRequestedAt;
+        const interrupted = yield* interruptedAttempt(thread, startedAt ?? readerPass.updatedAt);
         if (
           workflow.readerPass?.status === readerPass.status &&
-          isSessionUnavailableForReconciliation(thread)
+          (interrupted || isSessionUnavailableForReconciliation(thread))
         ) {
           reconciledWorkflow = markReaderPassError(
             reconciledWorkflow,
             stage,
-            `${stage === "reader" ? "Reader review" : "Polish"} session is unavailable; retry the failed stage.`,
+            interrupted
+              ? STAGE_INTERRUPTED
+              : `${stage === "reader" ? "Reader review" : "Polish"} session is unavailable; retry the failed stage.`,
             updatedAt,
           );
           yield* upsertWorkflow(reconciledWorkflow);
@@ -5601,24 +5634,28 @@ export const makeWorkflowService = Effect.gen(function* () {
           dispatchedRevisions?.has(branch.authorThreadId) ||
           (baselineBranch.status !== branch.status &&
             (branch.status === "authoring" || branch.status === "revising"));
+        const auditAuthor =
+          (branch.status === "authoring" || branch.status === "revising") && !startedBranchThisPass;
+        const authorInterrupted =
+          auditAuthor && (yield* interruptedAttempt(authorThread, branch.updatedAt));
         if (
-          (branch.status === "authoring" || branch.status === "revising") &&
-          !startedBranchThisPass &&
-          isSessionUnavailableForReconciliation(authorThread)
+          auditAuthor &&
+          (authorInterrupted || isSessionUnavailableForReconciliation(authorThread))
         ) {
           reconciledWorkflow = markBranchError(reconciledWorkflow, branchId, {
-            error:
-              branch.error ??
-              (authorThread?.session?.lastError
-                ? formatSessionError(
-                    authorThread.session,
-                    branch.status === "revising"
-                      ? "Revision session was not running during reconciliation."
-                      : "Authoring session was not running during reconciliation.",
-                  )
-                : branch.status === "revising"
-                  ? "Revision session was not running during reconciliation."
-                  : "Authoring session was not running during reconciliation."),
+            error: authorInterrupted
+              ? STAGE_INTERRUPTED
+              : (branch.error ??
+                (authorThread?.session?.lastError
+                  ? formatSessionError(
+                      authorThread.session,
+                      branch.status === "revising"
+                        ? "Revision session was not running during reconciliation."
+                        : "Authoring session was not running during reconciliation.",
+                    )
+                  : branch.status === "revising"
+                    ? "Revision session was not running during reconciliation."
+                    : "Authoring session was not running during reconciliation.")),
             stage: branch.status === "revising" ? "revision" : "authoring",
             updatedAt,
           });
@@ -5641,16 +5678,19 @@ export const makeWorkflowService = Effect.gen(function* () {
           const reviewThread = latestSnapshot.threads.find(
             (thread) => thread.id === review.threadId,
           );
-          if (!startedReviewThisPass && isSessionUnavailableForReconciliation(reviewThread)) {
-            const error =
-              review.error ??
-              (reviewThread?.session?.lastError
-                ? formatSessionError(
-                    reviewThread.session,
-                    "Review session was not running during reconciliation.",
-                  )
-                : (legacyReviewErrors.get(branchId) ??
-                  "Review session was not running during reconciliation."));
+          if (startedReviewThisPass) continue;
+          const interrupted = yield* interruptedAttempt(reviewThread, review.updatedAt);
+          if (interrupted || isSessionUnavailableForReconciliation(reviewThread)) {
+            const error = interrupted
+              ? STAGE_INTERRUPTED
+              : (review.error ??
+                (reviewThread?.session?.lastError
+                  ? formatSessionError(
+                      reviewThread.session,
+                      "Review session was not running during reconciliation.",
+                    )
+                  : (legacyReviewErrors.get(branchId) ??
+                    "Review session was not running during reconciliation.")));
             reconciledWorkflow = markPlanningReviewError(
               reconciledWorkflow,
               branchId,
@@ -5677,10 +5717,16 @@ export const makeWorkflowService = Effect.gen(function* () {
         const mergeThread = reconciledWorkflow.merge.threadId
           ? latestSnapshot.threads.find((thread) => thread.id === reconciledWorkflow.merge.threadId)
           : null;
-        if (isSessionUnavailableForReconciliation(mergeThread)) {
+        const interrupted = yield* interruptedAttempt(
+          mergeThread,
+          reconciledWorkflow.merge.updatedAt,
+        );
+        if (interrupted || isSessionUnavailableForReconciliation(mergeThread)) {
           reconciledWorkflow = markMergeError(
             reconciledWorkflow,
-            "Merge session was not running during reconciliation.",
+            interrupted
+              ? STAGE_INTERRUPTED
+              : "Merge session was not running during reconciliation.",
             updatedAt,
           );
           yield* upsertWorkflow(reconciledWorkflow);
@@ -5714,16 +5760,24 @@ export const makeWorkflowService = Effect.gen(function* () {
           )).blocked
         )
           return;
+        const interrupted = yield* interruptedAttempt(
+          implementationThread,
+          reconciledWorkflow.implementation.updatedAt,
+          commandId,
+        );
         if (
           delivery?.state !== "pending" &&
           delivery?.state !== "sending" &&
-          isSessionUnavailableForReconciliation(implementationThread, {
-            allowCompletedTurn: true,
-          })
+          (interrupted ||
+            isSessionUnavailableForReconciliation(implementationThread, {
+              allowCompletedTurn: true,
+            }))
         ) {
           reconciledWorkflow = markImplementationError(
             reconciledWorkflow,
-            "Implementation session was not running during reconciliation.",
+            interrupted
+              ? STAGE_INTERRUPTED
+              : "Implementation session was not running during reconciliation.",
             updatedAt,
             "implementation",
           );
@@ -5738,7 +5792,9 @@ export const makeWorkflowService = Effect.gen(function* () {
         const codeReviewThread = latestSnapshot.threads.find(
           (thread) => thread.id === review.threadId,
         );
+        const interrupted = yield* interruptedAttempt(codeReviewThread, review.updatedAt);
         if (
+          interrupted ||
           isSessionUnavailableForReconciliation(codeReviewThread, {
             allowCompletedTurn: true,
           })
@@ -5746,7 +5802,9 @@ export const makeWorkflowService = Effect.gen(function* () {
           reconciledWorkflow = markCodeReviewError(
             reconciledWorkflow,
             review.threadId,
-            "Code review session was not running during reconciliation.",
+            interrupted
+              ? STAGE_INTERRUPTED
+              : "Code review session was not running during reconciliation.",
             updatedAt,
           );
           yield* upsertWorkflow(reconciledWorkflow);
@@ -7515,6 +7573,16 @@ export const makeWorkflowService = Effect.gen(function* () {
       }
       for (const { threadId, delivery } of deliveries) {
         if (!delivery || delivery.state === "abandoned") continue;
+        // Acceptance confirms delivery, not success. Only a matching settled Stop
+        // permits a fresh dispatch here. Leave active and unrelated receipts alone.
+        const thread = snapshot.threads.find((entry) => entry.id === threadId);
+        if (
+          delivery.state === "accepted" &&
+          thread?.latestTurn?.state === "interrupted" &&
+          delivery.providerTurnId === thread.latestTurn.turnId &&
+          !hasRunningSessionTurn(thread)
+        )
+          continue;
         // A branch that failed while condensing already has its revision saved. An accepted
         // delivery with no turn still running is a settled attempt whose result was unusable,
         // so Retry resets the condense attempts instead of waiting on it.
