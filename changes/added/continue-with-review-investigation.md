@@ -1,0 +1,1 @@
+- Start an Investigation or Code Review from a completed reply or investigation synthesis with **Continue with…**.

@@ -1,4 +1,5 @@
 import { stoppedWorkflowTurn } from "../testUtils/stoppedWorkflowTurn.ts";
+import { continuedWorkflowPrompt, transferredContext } from "@t3tools/shared/workflowContinuation";
 import { applyArchiveTestCommand } from "../workflowArchive.testUtils.ts";
 import {
   CheckpointRef,
@@ -4346,6 +4347,45 @@ describe("CodeReviewWorkflowService pull request posting", () => {
     expect(reviewerTurn?.message.text).toContain(
       `F5 resolved the review target to pull request ${PULL_REQUEST.url}.`,
     );
+  });
+
+  it("never uses copied PR links or numbers as review or posting targets", async () => {
+    const copy = transferredContext({
+      investigation: true,
+      request: "See PR #99",
+      result: "Fixed in https://github.com/other/repo/pull/91",
+      omitted: [],
+    });
+    harness = await createHarness(makeReadModel({}), {
+      originRemoteUrl: "git@github.com:acme/app.git",
+    });
+    const input = {
+      projectId: ProjectId.makeUnsafe("project-1"),
+      title: "Code Review",
+      autoPost: true,
+      ...REVIEW_SLOTS,
+    };
+    await expect(
+      Effect.runPromise(
+        harness.service.createWorkflow({
+          ...input,
+          reviewPrompt: copy,
+        }),
+      ),
+    ).rejects.toThrow("Auto-post needs a GitHub pull request");
+    await Effect.runPromise(
+      harness.service.createWorkflow({
+        ...input,
+        reviewPrompt: continuedWorkflowPrompt(
+          "Review PR #42\n\n[Source thread](f5://thread/source)",
+          copy,
+        ),
+      }),
+    );
+    expect(harness.getSnapshot().codeReviewWorkflows[0]?.pullRequest).toEqual(PULL_REQUEST);
+    const turn = harness.dispatched.find((command) => command.type === "thread.turn.start");
+    expect(turn?.message.text).toContain(copy);
+    expect(turn?.message.text).toContain("Only the new instructions");
   });
 
   it("resolves shorthand PR numbers against the GitHub origin remote", async () => {

@@ -16,7 +16,8 @@ import type { Thread, Project } from "../../types";
 import { useWorkflowCreateDialogStore } from "../../workflowCreateDialogStore";
 import { InvestigationWorkflowView } from "./InvestigationWorkflowView";
 import { useContinueWithWorkflow } from "../../lib/continueWithWorkflow";
-import { captureContinuation } from "../../lib/workflowContinuation";
+import { captureContinuation, continuationDestinations } from "../../lib/workflowContinuation";
+import { WORKFLOW_TYPE_DIALOG_LABEL } from "../../lib/workflowType";
 import { promptLinkScheme } from "../promptLinks/copyPromptLink";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { toastManager } from "../ui/toast";
@@ -107,7 +108,7 @@ it.each(["navigate", "backend", "newer dialog"])(
   },
 );
 
-it.each(["planning", "document", "thread", "occupied draft"] as const)(
+it.each([...continuationDestinations, "thread", "occupied draft"] as const)(
   "offers the pinned synthesis to %s",
   async (destination) => {
     const threadId = ThreadId.make("thread"),
@@ -153,7 +154,7 @@ it.each(["planning", "document", "thread", "occupied draft"] as const)(
         .getByRole("menuitem")
         .elements()
         .map((element) => element.textContent?.trim());
-      expect(items).toEqual(["New thread", "Feature", "Document"]);
+      expect(items).toEqual(["New thread", "Feature", "Investigation", "Code Review", "Document"]);
       if (destination === "occupied draft") {
         const toast = vi.spyOn(toastManager, "add");
         try {
@@ -183,9 +184,7 @@ it.each(["planning", "document", "thread", "occupied draft"] as const)(
         expect(useWorkflowCreateDialogStore.getState().projectId).toBeNull();
         return;
       }
-      await page
-        .getByRole("menuitem", { name: destination === "planning" ? "Feature" : "Document" })
-        .click();
+      await page.getByRole("menuitem", { name: WORKFLOW_TYPE_DIALOG_LABEL[destination] }).click();
       await vi.waitFor(() =>
         expect(useWorkflowCreateDialogStore.getState()).toMatchObject({
           destination,

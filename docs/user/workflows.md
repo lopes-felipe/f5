@@ -23,7 +23,8 @@ The run belongs to the project selected on Home or in the sidebar, and F5 genera
 Choose **Continue with…** → **New thread** to open an unsent draft with just a reference
 to the conversation or **RCA Synthesis** thread. No prompts or replies are copied.
 
-To copy a result into a workflow, choose **Feature** or **Document** under **Workflows**.
+To copy a result into a workflow, choose **Feature**, **Investigation**, **Code Review**
+or **Document** under **Workflows**.
 
 In a completed Investigation, open **Continue with…** on **Root Cause Analysis** or in
 the **RCA Synthesis** thread header.
@@ -40,10 +41,15 @@ Selecting an unfinished response directly never substitutes an earlier answer.
 
 In the workflow dialog, **Preview** shows your instructions, copied context, thread references
 and file paths. It updates as you edit. You can leave **Additional instructions** blank.
-Feature already asks for an implementation plan, and Document asks for the selected document
-type. Use **Cancel** to choose another response. Only **Start workflow** starts the new run.
+Each workflow supplies its own task instructions. Use **Cancel** to choose another response.
+Only **Start workflow** starts the new run.
 
-**Allow access to source thread** is on by default for both workflows. It adds a thread
+Use **Investigation** to follow up on a finding or explore a different hypothesis.
+**Code Review** reviews current workspace changes by default. Choose a comparison branch
+or specify a PR in the new instructions. PR links and numbers in copied material cannot
+select the review target or enable automatic posting.
+
+**Allow access to source thread** is on by default for all four workflows. It adds a thread
 reference so workflow agents with `thread_read` can consult the conversation or the **RCA Synthesis**
 thread, including later messages. Unchecking **Include original request** only changes the copy.
 Turn off **Allow access to source thread** to share just the copy. References you add yourself
@@ -53,8 +59,8 @@ The copy stays fixed if the source changes. Changing projects clears it. The new
 the project's usual checkout. Source files, terminal captures, resource payloads, quotes and
 reasoning are excluded from the copy. Embedded F5 links become plain text and grant no access.
 
-The entire input, including framing and new files, must fit 80,000 characters for Feature or
-24,000 for Document. F5 shows the excess and never shortens the result. Model and merge limits
+The entire input, including framing and new files, must fit 80,000 characters for Feature,
+Investigation and Code Review, or 24,000 for Document. F5 shows the excess and never shortens the result. Model and merge limits
 can be lower. Each stage that uses the input consumes tokens for the copy (roughly 3,000 tokens
 per 12,000 characters, depending on the model and text). Copying and naming require no model call.
 

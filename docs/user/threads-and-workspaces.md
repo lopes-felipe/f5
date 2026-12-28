@@ -14,7 +14,7 @@ opens an unsent draft with just a reference to the source thread. Write your own
 beside the reference or remove it before sending. If the workspace
 already has a draft, stash or send it first.
 
-Under **Workflows**, [choose Feature or Document](workflows.md#continue-with).
+Under **Workflows**, [choose Feature, Investigation, Code Review or Document](workflows.md#continue-with).
 The workflow receives a fixed copy. **Allow access to source thread** is on by default and
 adds a reference that lets agents use `thread_read` to consult the conversation, including
 later messages. Turn it off to share only the copy. Links inside copied text never authorize
@@ -69,8 +69,8 @@ To give the agent another thread as context, drag that thread from the sidebar i
 composer. If you selected several threads, dragging one of them adds them all, up to 10 per
 message. Each one appears as a chip, and the agent reads it with the
 [`thread_read`](agent-tools.md#f5-browser-and-computer-tools) tool when it needs to. The agent
-can read only references you send yourself, or ones you put in the request of a planning or
-document workflow. References that arrive through Bots or scheduled tasks are not readable.
+can read references you send yourself, include in a Feature or Document request, or
+add through **Continue with…**. References that arrive through Bots or scheduled tasks are not readable.
 Clicking a chip opens that thread.
 
 ## Threads without a project

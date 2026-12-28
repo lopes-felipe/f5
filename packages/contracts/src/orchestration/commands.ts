@@ -21,6 +21,7 @@ import {
 } from "../planningWorkflow";
 import {
   CODE_REVIEW_PROMPT_MAX_CHARS,
+  INVESTIGATION_PROBLEM_MAX_CHARS,
   WORKFLOW_MAX_ADDITIONAL_PARTICIPANTS,
 } from "../workflowParticipants";
 import { ProviderInstanceId } from "../providerInstance";
@@ -263,7 +264,7 @@ export const ProjectInvestigationWorkflowCreateCommand = Schema.Struct({
   projectId: ProjectId,
   title: TrimmedNonEmptyString,
   slug: TrimmedNonEmptyString,
-  problemPrompt: TrimmedNonEmptyString.check(Schema.isMaxLength(80_000)),
+  problemPrompt: TrimmedNonEmptyString.check(Schema.isMaxLength(INVESTIGATION_PROBLEM_MAX_CHARS)),
   templateId: Schema.optional(TrimmedNonEmptyString).pipe(
     Schema.withDecodingDefault(() => "builtin.investigation.dual"),
   ),

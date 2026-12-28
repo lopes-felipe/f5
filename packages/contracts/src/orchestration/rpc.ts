@@ -19,7 +19,10 @@ import {
   WorkflowModelSlot,
   AdditionalWorkflowModelSlots,
 } from "../planningWorkflow";
-import { CODE_REVIEW_PROMPT_MAX_CHARS } from "../workflowParticipants";
+import {
+  CODE_REVIEW_PROMPT_MAX_CHARS,
+  INVESTIGATION_PROBLEM_MAX_CHARS,
+} from "../workflowParticipants";
 import { ProviderStartOptions } from "../providerStartOptions";
 import {
   CheckpointRef,
@@ -591,7 +594,7 @@ export type OrchestrationCreateCodeReviewWorkflowResult =
 export const OrchestrationCreateInvestigationWorkflowInput = Schema.Struct({
   projectId: ProjectId,
   title: Schema.optional(TrimmedNonEmptyString),
-  problemPrompt: TrimmedNonEmptyString.check(Schema.isMaxLength(80_000)),
+  problemPrompt: TrimmedNonEmptyString.check(Schema.isMaxLength(INVESTIGATION_PROBLEM_MAX_CHARS)),
   templateId: Schema.optional(TrimmedNonEmptyString),
   templateVersion: Schema.optional(Schema.Int),
   titleGenerationModel: Schema.optional(TrimmedNonEmptyString),

@@ -608,7 +608,12 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
   const validMaxCostUsd =
     parsedMaxCostUsd === null || (Number.isFinite(parsedMaxCostUsd) && parsedMaxCostUsd > 0);
   const title = source
-    ? continuationTitle(source, workflowType === "document" ? documentProfile.label : "Feature")
+    ? continuationTitle(
+        source,
+        workflowType === "document"
+          ? documentProfile.label
+          : WORKFLOW_TYPE_DIALOG_LABEL[workflowType],
+      )
     : null;
   const composed = useMemo(
     () =>
@@ -616,7 +621,7 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
         ? composeContinuation(
             sections,
             includeRequest,
-            workflowType === "document",
+            workflowType,
             requirementPrompt,
             attachedFilePaths,
             referenceSource,
@@ -1220,7 +1225,7 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
         ? composeContinuation(
             sections,
             includeRequest,
-            workflowType === "document",
+            workflowType,
             requirementPrompt,
             attachedFilePathsSnapshot,
             referenceSource,
@@ -1366,7 +1371,7 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
           input: {
             projectId: props.projectId,
             reviewPrompt: promptForSubmission,
-            titleGenerationModel,
+            ...(title ? { title } : { titleGenerationModel }),
             ...(reviewBranch.trim() ? { branch: reviewBranch.trim() } : {}),
             ...(autoPostReviewEffective ? { autoPost: true } : {}),
             reviewerA: branchASlot,
@@ -1393,7 +1398,7 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
           input: {
             projectId: props.projectId,
             problemPrompt: promptForSubmission,
-            titleGenerationModel,
+            ...(title ? { title } : { titleGenerationModel }),
             ...(reviewBranch.trim() ? { branch: reviewBranch.trim() } : {}),
             selfReviewEnabled: investigationSelfReviewEnabled,
             investigatorA: branchASlot,
@@ -1568,12 +1573,13 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
                   <div className="text-2xs text-muted-foreground" aria-live="polite">
                     {submittedBriefLength.toLocaleString()} / {composed.limit.toLocaleString()}{" "}
                     characters · input limit
-                    {actorCount > 2 && (
-                      <p>
-                        Additional authors can leave less room for merging. A shorter input may be
-                        required.
-                      </p>
-                    )}
+                    {actorCount > 2 &&
+                      (workflowType === "planning" || workflowType === "document") && (
+                        <p>
+                          Additional authors can leave less room for merging. A shorter input may be
+                          required.
+                        </p>
+                      )}
                     {composed.issue && (
                       <p role="alert" className="text-destructive-foreground">
                         {composed.issue}
@@ -1658,7 +1664,9 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
                     }
                     placeholder={
                       source
-                        ? "Add instructions for this workflow."
+                        ? workflowType === "codeReview"
+                          ? "Review workspace changes or specify a pull request here."
+                          : "Add instructions for this workflow."
                         : workflowType === "document"
                           ? documentProfile.placeholder
                           : workflowType === "planning"

@@ -9,6 +9,7 @@ import { MessageId, ProjectId, ThreadId, TurnId } from "@t3tools/contracts";
 import { serializeAssistantResponseContext } from "@t3tools/shared/assistantResponseContext";
 import {
   captureContinuation,
+  continuationDestinations,
   sourceThreadReference,
   continuationTitle,
   continuationSections,
@@ -114,7 +115,7 @@ it("only includes requested material, preserving destination attachments", () =>
     const { prompt, issue } = composeContinuation(
       continuationSections(captured),
       include,
-      false,
+      "planning",
       "fix",
       ["/new"],
       false,
@@ -126,22 +127,29 @@ it("only includes requested material, preserving destination attachments", () =>
   }
   expect(() => captureContinuation({ ...source, result: quote })).toThrow();
 });
-it.each([true, false])(
-  "adds no task instructions to transferred context for document=%s",
-  (document) => {
+it.each(continuationDestinations)(
+  "adds no task instructions to transferred context for %s",
+  (destination) => {
     const sections = continuationSections(captureContinuation(source));
     const compose = (instructions: string, access: boolean) =>
-      composeContinuation(sections, true, document, instructions, [], access);
+      composeContinuation(sections, true, destination, instructions, [], access);
     expect(compose("  ", false).prompt).toBe(sections.withRequest);
-    expect(compose("", true).prompt).toBe(sections.sourceReference + "\n\n" + sections.withRequest);
-    expect(compose("  Focus on retries.  ", false).prompt).toBe(
-      "Focus on retries.\n\n" + sections.withRequest,
+    const header =
+      destination === "codeReview" || destination === "investigation"
+        ? "## Workflow instructions\n\n"
+        : "";
+    expect(compose("", true).prompt).toBe(
+      header + sections.sourceReference + "\n\n" + sections.withRequest,
     );
+    expect(compose("  Focus on retries.  ", false).prompt).toBe(
+      header + "Focus on retries.\n\n" + sections.withRequest,
+    );
+    if (header) expect(compose(sections.withRequest, true).issue).toContain("duplicate");
   },
 );
-it.each([true, false])(
-  "authorizes only the selected source and explicit instructions for document=%s",
-  (document) => {
+it.each(continuationDestinations)(
+  "authorizes only the selected source and explicit instructions for %s",
+  (destination) => {
     const sections = continuationSections(
       captureContinuation({
         ...source,
@@ -152,7 +160,7 @@ it.each([true, false])(
     );
     for (const include of [true, false]) {
       const compose = (access: boolean, instructions = "[mine](f5://thread/user)") =>
-        composeContinuation(sections, include, document, instructions, ["/new"], access);
+        composeContinuation(sections, include, destination, instructions, ["/new"], access);
       for (const access of [true, false]) {
         const { prompt, issue } = compose(access);
         expect(issue).toBeNull();
@@ -173,10 +181,10 @@ it.each([true, false])(
 
 it("blocks a copied fence that would hide the source reference", () => {
   const sections = continuationSections(captureContinuation({ ...source, result: "answer\n~~~" }));
-  expect(composeContinuation(sections, false, false, "~~~", [], true).issue).toContain(
+  expect(composeContinuation(sections, false, "planning", "~~~", [], true).issue).toContain(
     "references",
   );
-  expect(composeContinuation(sections, false, false, "~~~", [], false).issue).toBeNull();
+  expect(composeContinuation(sections, false, "planning", "~~~", [], false).issue).toBeNull();
 });
 
 it("never interpolates an invalid source id into the link", () => {
@@ -189,13 +197,14 @@ it("never interpolates an invalid source id into the link", () => {
   expect(sections.sourceReference).toBeNull();
 });
 
-it.each([true, false])(
-  "counts exact composed bytes in UTF-16 units for document=%s",
-  (document) => {
+it.each(continuationDestinations)(
+  "counts the exact composed length in UTF-16 units for %s",
+  (destination) => {
     const sections = continuationSections(captureContinuation(source));
     const compose = (size: number) =>
-      composeContinuation(sections, true, document, "x".repeat(size), [], true);
+      composeContinuation(sections, true, destination, "x".repeat(size), [], true);
     const { prompt, limit } = compose(1);
+    expect(limit).toBe(destination === "document" ? 24_000 : 80_000);
     const available = limit - prompt.length + 1;
     expect(compose(available).issue).toBeNull();
     expect(compose(available + 1).issue).toContain("1 character over");

@@ -1,5 +1,7 @@
 import {
+  CODE_REVIEW_PROMPT_MAX_CHARS,
   DOCUMENT_WORKFLOW_BRIEF_MAX_CHARS,
+  INVESTIGATION_PROBLEM_MAX_CHARS,
   PLANNING_WORKFLOW_REQUIREMENT_MAX_CHARS,
   type ProjectId,
   type TurnId,
@@ -10,6 +12,8 @@ import {
 import { isImageOnlyBootstrapPrompt } from "@t3tools/shared/composerSendText";
 import { formatThreadReference, isThreadReferenceId } from "@t3tools/shared/threadReferences";
 import {
+  continuationInstructions,
+  continuedWorkflowPrompt,
   normalizeReferenceMaterial,
   transferredContext,
   continuationReferenceIssue,
@@ -19,8 +23,19 @@ import { promptLinkScheme } from "../components/promptLinks/copyPromptLink";
 import { deriveDisplayedUserMessageState } from "./terminalContext";
 import { appendAttachedFilesToPrompt } from "./attachedFiles";
 
-export const continuationDestinations = ["planning", "document"] as const;
+export const continuationDestinations = [
+  "planning",
+  "investigation",
+  "codeReview",
+  "document",
+] as const;
 export type WorkflowDestination = (typeof continuationDestinations)[number];
+const inputLimits = {
+  planning: PLANNING_WORKFLOW_REQUIREMENT_MAX_CHARS,
+  investigation: INVESTIGATION_PROBLEM_MAX_CHARS,
+  codeReview: CODE_REVIEW_PROMPT_MAX_CHARS,
+  document: DOCUMENT_WORKFLOW_BRIEF_MAX_CHARS,
+};
 export type ContinuationDestination = "thread" | WorkflowDestination;
 type Source = Readonly<{
   projectId: ProjectId;
@@ -135,33 +150,37 @@ export function continuationSections(source: WorkflowContinuation) {
 export function composeContinuation(
   sections: ReturnType<typeof continuationSections>,
   includeRequest: boolean,
-  document: boolean,
+  destination: WorkflowDestination,
   instructions: string,
   paths: readonly string[],
   allowSourceAccess: boolean,
 ) {
-  const limit = document
-    ? DOCUMENT_WORKFLOW_BRIEF_MAX_CHARS
-    : PLANNING_WORKFLOW_REQUIREMENT_MAX_CHARS;
+  const limit = inputLimits[destination];
   // The workflow's author prompt already specifies the task.
   const prefix = [instructions.trim(), allowSourceAccess && sections.sourceReference]
     .filter(Boolean)
     .join("\n\n");
   const context = includeRequest ? sections.withRequest : sections.resultOnly;
-  const prompt = appendAttachedFilesToPrompt(prefix ? prefix + "\n\n" + context : context, paths);
+  const scoped = destination === "investigation" || destination === "codeReview";
+  const body = scoped
+    ? continuedWorkflowPrompt(prefix, context)
+    : [prefix, context].filter(Boolean).join("\n\n");
+  const prompt = appendAttachedFilesToPrompt(body, paths);
   const excess = prompt.length - limit;
   const saving = includeRequest ? sections.withRequest.length - sections.resultOnly.length : 0;
   const issue =
-    excess > 0
-      ? [
-          excess + (excess === 1 ? " character" : " characters") + " over the input limit.",
-          saving ? "Excluding the original request saves " + saving + " characters." : "",
-          sections.resultOnly.length > limit
-            ? "The response alone exceeds the limit. Choose a shorter response."
-            : "Shorten instructions, remove attachments or turn off source access.",
-        ]
-          .filter(Boolean)
-          .join(" ")
-      : continuationReferenceIssue(appendAttachedFilesToPrompt(prefix, paths).trim(), prompt);
+    scoped && continuationInstructions(body) !== prefix
+      ? "Remove the duplicate transferred context from your instructions."
+      : excess > 0
+        ? [
+            excess + (excess === 1 ? " character" : " characters") + " over the input limit.",
+            saving ? "Excluding the original request saves " + saving + " characters." : "",
+            sections.resultOnly.length > limit
+              ? "The response alone exceeds the limit. Choose a shorter response."
+              : "Shorten instructions, remove attachments or turn off source access.",
+          ]
+            .filter(Boolean)
+            .join(" ")
+        : continuationReferenceIssue(appendAttachedFilesToPrompt(prefix, paths).trim(), prompt);
   return { prompt, limit, issue };
 }

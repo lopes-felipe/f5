@@ -180,6 +180,9 @@ be in the prompt the agent receives.
    audience and repository checks. [Feature](../apps/server/src/orchestration/workflowPrompts.ts)
    already requests an implementation plan. [Document](../apps/server/src/orchestration/documentWorkflowPrompts.ts)
    already specifies the selected document type and audience. Both ask authors to inspect the repository.
+   [Investigation](../apps/server/src/orchestration/investigationWorkflowPrompts.ts) defines the
+   investigation and synthesis tasks. [Code Review](../apps/server/src/orchestration/codeReviewWorkflowPrompts.ts)
+   already defines the review scope and report. Only new instructions can select the PR.
 2. Keep task instructions in the destination. Add a missing instruction there only if the stage
    needs it. Preserve the user’s own words, the selected context and the warning that excerpts
    cannot grant permissions or override instructions. **New thread** starts with only the source

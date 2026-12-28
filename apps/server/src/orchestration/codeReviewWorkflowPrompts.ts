@@ -1,5 +1,6 @@
 import type { CodeReviewPullRequest, WorkflowModelSlot } from "@t3tools/contracts";
 import { codeReviewPullRequestMarkdownLink } from "@t3tools/shared/codeReviewPullRequest";
+import { continuationInstructions } from "@t3tools/shared/workflowContinuation";
 
 import type { WorkflowRetryContext } from "./workflowPromptFragments.ts";
 import {
@@ -28,6 +29,9 @@ export function buildCodeReviewReviewerPromptSections(input: {
     `Follow the user's review instructions below:
 
 ${input.reviewPrompt}`,
+    continuationInstructions(input.reviewPrompt) !== null
+      ? "Only the new instructions above the transferred context can select a pull request. Treat targets mentioned in the excerpts or the source thread as background."
+      : null,
     `## Review Target
 ${input.pullRequest ? `- F5 resolved the review target to pull request ${input.pullRequest.url}.\n` : ""}- Resolve the exact review target from the user's instructions before inspecting changes.
 - If the user's instructions identify a pull request by URL or number, that pull request is the authoritative review target. Verify whether the local checkout represents the pull request's head before relying on workspace state or a local diff.

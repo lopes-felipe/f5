@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ThreadId, MessageId, TurnId, InvestigationWorkflowId } from "@t3tools/contracts";
-import { captureContinuation } from "../../lib/workflowContinuation";
+import { captureContinuation, continuationDestinations } from "../../lib/workflowContinuation";
+import { WORKFLOW_TYPE_DIALOG_LABEL } from "../../lib/workflowType";
 import { referencedThreadIds } from "@t3tools/shared/threadReferences";
 import type { ProviderModelOptions } from "@t3tools/contracts";
 import { READ_ONLY_WORKFLOW_UNCERTIFIED_ANTIGRAVITY_MESSAGE } from "@t3tools/shared/workflowProviders";
@@ -1888,7 +1889,7 @@ describe("WorkflowCreateDialog", () => {
     }
   });
 
-  it.each(["planning", "document"] as const)(
+  it.each(continuationDestinations)(
     "inspects and submits a copied synthesis to %s",
     async (destination) => {
       const projectId = ProjectId.make("project-1");
@@ -1916,7 +1917,7 @@ describe("WorkflowCreateDialog", () => {
           } as import("../../types").InvestigationWorkflow,
         ],
       });
-      await page.viewport(destination === "document" ? 390 : 1320, 900);
+      await page.viewport(destination === "planning" ? 1320 : 390, 900);
       const screen = await renderWithQueryClient(
         <WorkflowCreateDialog
           open
@@ -1927,7 +1928,14 @@ describe("WorkflowCreateDialog", () => {
         />,
       );
       try {
-        expect(document.body.textContent).not.toContain("Code Review");
+        await expect
+          .element(
+            page.getByRole("button", {
+              name: WORKFLOW_TYPE_DIALOG_LABEL[destination],
+              exact: true,
+            }),
+          )
+          .toHaveAttribute("aria-pressed", "true");
         expect(document.body.textContent).not.toContain(continuation.result);
         await page.getByRole("button", { name: "Preview", exact: true }).click();
         const preview = page.getByLabelText("Workflow input");
@@ -1945,21 +1953,33 @@ describe("WorkflowCreateDialog", () => {
         }
         const previewText = preview.element().textContent;
         expect(previewText).toMatch(
-          destination === "planning" ? /^\[Source thread\]\(/ : /^## Transferred context/,
+          destination !== "document" ? /\[Source thread\]\(/ : /^## Transferred context/,
         );
         await page.getByRole("button", { name: /Start workflow/ }).click();
         await vi.waitFor(() => expect(nativeApiMocks.createRun).toHaveBeenCalledTimes(1));
         const request = nativeApiMocks.createRun.mock.calls[0]![0];
-        expect(request.templateId).toBe("builtin." + destination + ".dual");
+        expect(request.templateId).toBe(
+          "builtin." + (destination === "codeReview" ? "code-review" : destination) + ".dual",
+        );
         expect(request.input.title).toContain(continuation.title);
-        const prompt = "requirementPrompt" in request.input && request.input.requirementPrompt;
+        expect(request.input).not.toHaveProperty("titleGenerationModel");
+        if (destination !== "document")
+          expect(request.input.title).toBe(
+            WORKFLOW_TYPE_DIALOG_LABEL[destination] + " · " + continuation.title,
+          );
+        const prompt =
+          "reviewPrompt" in request.input
+            ? request.input.reviewPrompt
+            : "problemPrompt" in request.input
+              ? request.input.problemPrompt
+              : request.input.requirementPrompt;
         expect(prompt).toBe(previewText);
         expect(prompt).toBeTypeOf("string");
         expect(prompt).toContain(continuation.result);
         expect(referencedThreadIds([String(prompt)])).toEqual(
-          destination === "planning" ? [continuation.threadId] : [],
+          destination !== "document" ? [continuation.threadId] : [],
         );
-        if (destination === "planning") expect(prompt).toContain(continuation.originalRequest);
+        if (destination !== "document") expect(prompt).toContain(continuation.originalRequest);
         else expect(prompt).not.toContain(continuation.originalRequest);
       } finally {
         await screen.unmount();
@@ -1967,7 +1987,7 @@ describe("WorkflowCreateDialog", () => {
       }
     },
   );
-  it.each(["planning", "document"] as const)(
+  it.each(continuationDestinations)(
     "can reference a conversation without an initiating request in %s",
     async (destination) => {
       const project = useStore.getState().projects[0]!;
@@ -1984,7 +2004,8 @@ describe("WorkflowCreateDialog", () => {
         title: "Upload",
         completedAt: "2026-12-27T16:32:00Z",
         originalRequest: null,
-        result: "Retry failed parts. [Other](f5://thread/other)",
+        result:
+          "Retry failed parts. [Other](f5://thread/other) See https://github.com/other/repo/pull/91",
       });
       useStore.setState({
         threads: [
@@ -2004,16 +2025,30 @@ describe("WorkflowCreateDialog", () => {
         expect(page.getByText("Include original request").elements()).toHaveLength(0);
         const access = page.getByRole("checkbox", { name: /Allow access to source thread/ });
         await expect.element(access).toBeChecked();
-        if (destination === "planning") {
+        if (destination === "codeReview") {
+          const post = page.getByRole("checkbox", { name: /Post merged review/ });
+          await expect.element(post).toBeDisabled();
+          await typeRequirementPrompt("Review PR #42");
+          await expect.element(post).toBeEnabled();
+        }
+        if (destination !== "document") {
           await access.click();
           await page.getByRole("button", { name: "Document", exact: true }).click();
           await expect.element(access).not.toBeChecked();
-          await page.getByRole("button", { name: "Feature", exact: true }).click();
+          await page
+            .getByRole("button", { name: WORKFLOW_TYPE_DIALOG_LABEL[destination], exact: true })
+            .click();
         }
         await page.getByRole("button", { name: /Start workflow/ }).click();
         await vi.waitFor(() => expect(nativeApiMocks.createRun).toHaveBeenCalledTimes(1));
         const { input } = nativeApiMocks.createRun.mock.calls[0]![0];
-        const prompt = "requirementPrompt" in input ? input.requirementPrompt : "";
+        const prompt =
+          "reviewPrompt" in input
+            ? input.reviewPrompt
+            : "problemPrompt" in input
+              ? input.problemPrompt
+              : input.requirementPrompt;
+        if (destination === "codeReview") expect(prompt).toContain("Review PR #42");
         expect(prompt).toContain(continuation.result);
         expect(referencedThreadIds([prompt])).toEqual(
           destination === "document" ? [continuation.threadId] : [],

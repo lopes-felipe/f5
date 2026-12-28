@@ -13253,10 +13253,14 @@ describe("ChatView timeline (full app)", () => {
     ["Thread", "New thread"],
     ["Message", "New thread"],
     ["Thread", "Feature"],
+    ["Thread", "Investigation"],
+    ["Thread", "Code Review"],
     ["Thread", "Document"],
     ["Message", "Feature"],
+    ["Message", "Investigation"],
+    ["Message", "Code Review"],
     ["Message", "Document"],
-  ])("continues a completed %s response to %s", async (menu, destination) => {
+  ] as const)("continues a completed %s response to %s", async (menu, destination) => {
     const snapshot = createSnapshotWithRichAssistantTarget();
     const turnId = TurnId.make("turn-rich-assistant-target");
     const message = snapshot.threads[0]!.messages.find(
@@ -13329,7 +13333,12 @@ describe("ChatView timeline (full app)", () => {
       } else
         await vi.waitFor(() =>
           expect(useWorkflowCreateDialogStore.getState()).toMatchObject({
-            destination: destination === "Feature" ? "planning" : "document",
+            destination: {
+              Feature: "planning",
+              Investigation: "investigation",
+              "Code Review": "codeReview",
+              Document: "document",
+            }[destination],
             continuation: {
               selection: menu === "Thread" ? "latest" : "message",
               result: message.text,
