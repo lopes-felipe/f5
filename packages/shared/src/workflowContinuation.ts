@@ -44,28 +44,42 @@ export function continuedWorkflowPrompt(instructions: string, context: string) {
 export function continuationInstructions(prompt: string): string | null {
   if (prompt.startsWith(contextHeader)) return "";
   if (!prompt.startsWith(instructionsHeader)) return null;
-  const index = prompt.indexOf("\n\n" + contextHeader);
+  const index = contextBoundary(prompt);
   return index < 0 ? null : prompt.slice(instructionsHeader.length, index);
 }
 
-/** Recover just the user's instructions when continuing a run that was itself continued. */
-export function workflowRequestText(prompt: string): string {
-  if (!prompt.endsWith("</workflow_upstream_artifact>")) return prompt;
-  if (prompt.startsWith(contextHeader)) return "";
+function contextBoundary(prompt: string): number {
   const boundary = "\n\n" + contextHeader;
   let index = prompt.indexOf(boundary);
-  if (index < 0) return prompt;
+  if (index < 0) return index;
   // A user may have pasted an example of the transfer format into their instructions.
   if (prompt.indexOf(boundary, index + boundary.length) >= 0) {
     for (const [start, end] of fencedBlockRanges(prompt)) {
       if (start > index + 2) break;
       if (index + 2 < end) {
+        // A fence opened in instructions can close inside copied material.
+        // Never advance the authorization boundary into an open artifact.
+        const example = prompt.slice(index, end);
+        if (
+          example.lastIndexOf("<workflow_upstream_artifact>") >
+          example.lastIndexOf("</workflow_upstream_artifact>")
+        )
+          break;
         const next = prompt.indexOf(boundary, end - 1);
         if (next < 0) break;
         index = next;
       }
     }
   }
+  return index;
+}
+
+/** Recover just the user's instructions when continuing a run that was itself continued. */
+export function workflowRequestText(prompt: string): string {
+  if (!prompt.endsWith("</workflow_upstream_artifact>")) return prompt;
+  if (prompt.startsWith(contextHeader)) return "";
+  const index = contextBoundary(prompt);
+  if (index < 0) return prompt;
   // Review and investigation have a scoped instructions header. Feature and document don't.
   const prefix = prompt.slice(
     prompt.startsWith(instructionsHeader) ? instructionsHeader.length : 0,

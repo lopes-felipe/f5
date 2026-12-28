@@ -1,1 +1,2 @@
 - Include the original workflow request when continuing from a stage reply, independently of access to the source thread.
+- Use fenced examples of transferred context in instructions for all four workflow types.

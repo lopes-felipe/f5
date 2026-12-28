@@ -179,6 +179,18 @@ it.each(continuationDestinations)(
     expect(compose("  Focus on retries.  ", false).prompt).toBe(
       header + "Focus on retries.\n\n" + sections.withRequest,
     );
+    const example = [
+      "Example:",
+      "~~~md",
+      "",
+      sections.withRequest,
+      "[example](f5://thread/example)",
+      "~~~",
+      "Keep this API.",
+    ].join("\n");
+    const composed = compose(example, true);
+    expect(composed.issue).toBeNull();
+    expect(referencedThreadIds([composed.prompt])).toEqual([threadId]);
     if (header) expect(compose(sections.withRequest, true).issue).toContain("duplicate");
   },
 );

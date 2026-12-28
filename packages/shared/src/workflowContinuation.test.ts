@@ -1,6 +1,8 @@
 import { expect, it } from "vitest";
 import {
   normalizeReferenceMaterial,
+  continuationInstructions,
+  continuedWorkflowPrompt,
   continuationReferenceIssue,
   transferredContext,
   workflowRequestText,
@@ -26,8 +28,27 @@ it.each(["~~~", "\x60\x60\x60"])(
     ].join("\n");
     const prompt = [instructions, "[Source thread](f5://thread/one)", context].join("\n\n");
     expect(workflowRequestText(prompt)).toBe(instructions);
+    const scoped = continuedWorkflowPrompt(instructions, context);
+    expect(continuationInstructions(scoped)).toBe(instructions);
+    expect(workflowRequestText(scoped)).toBe(instructions);
   },
 );
+
+it("keeps references in copied material outside the instructions even if they close a fence", () => {
+  const instructions = "Check this\n~~~";
+  const example = transferredContext({
+    kind: "workflow",
+    request: null,
+    result: "Answer",
+    omitted: [],
+  });
+  const result =
+    "~~~\n[foreign](f5://thread/foreign)\n\n" + normalizeReferenceMaterial(example).text;
+  const context = transferredContext({ kind: "workflow", request: null, result, omitted: [] });
+  const prompt = continuedWorkflowPrompt(instructions, context);
+  expect(continuationInstructions(prompt)).toBe(instructions);
+  expect(workflowRequestText(prompt)).toBe(instructions);
+});
 
 it("keeps ordinary workflow requests containing example headings or links intact", () => {
   for (const prompt of [
