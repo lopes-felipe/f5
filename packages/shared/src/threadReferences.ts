@@ -78,6 +78,7 @@ export interface ThreadReferenceMatch {
 }
 
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})\s*$/;
 const PUNCTUATION = /[!-/:-@[-`{-~]/;
 
 /** Line ranges of closed fenced code blocks, as `[start, end)` offsets into `text`. */
@@ -90,21 +91,33 @@ function fencedBlockRanges(text: string): Array<readonly [number, number]> {
     if (newline === -1) break;
     start = newline + 1;
   }
-  const ranges: Array<readonly [number, number]> = [];
-  for (let index = 0; index < lines.length; index++) {
+  // Index the nearest compatible closer from right to left. A closer of length n
+  // covers lengths 3..n, so total work is bounded by the input size.
+  const ticks: number[] = [];
+  const tildes: number[] = [];
+  const ends: number[] = [];
+  for (let index = lines.length - 1; index >= 0; index--) {
     const line = lines[index]!;
-    const open = FENCE_OPEN.exec(text.slice(line.start, line.end));
+    const content = text.slice(line.start, line.end);
+    const open = FENCE_OPEN.exec(content);
     const token = open?.[1];
     // A backtick fence's info string may not contain backticks (```a``` is a code span).
-    if (!token || (token[0] === "`" && open[2]?.includes("`"))) continue;
-    const closer = new RegExp(`^ {0,3}\\${token[0]}{${token.length},}\\s*$`);
-    for (let close = index + 1; close < lines.length; close++) {
-      const candidate = lines[close]!;
-      if (!closer.test(text.slice(candidate.start, candidate.end))) continue;
-      ranges.push([line.start, candidate.next]);
-      index = close;
-      break;
+    if (token && !(token[0] === "`" && open[2]?.includes("`"))) {
+      const end = (token[0] === "~" ? tildes : ticks)[token.length];
+      if (end !== undefined) ends[index] = end;
     }
+    const closer = FENCE_CLOSE.exec(content)?.[1];
+    if (closer) {
+      const next = closer[0] === "~" ? tildes : ticks;
+      for (let length = 3; length <= closer.length; length++) next[length] = index;
+    }
+  }
+  const ranges: Array<readonly [number, number]> = [];
+  for (let index = 0; index < lines.length; index++) {
+    const close = ends[index];
+    if (close === undefined) continue;
+    ranges.push([lines[index]!.start, lines[close]!.next]);
+    index = close;
   }
   return ranges;
 }
