@@ -26,6 +26,23 @@ describe("claudeThinkingConfig", () => {
     });
   });
 
+  it.each(["omitted", "summarized"] as const)(
+    "keeps the %s display when converting a fixed budget to adaptive thinking",
+    (display) => {
+      const { thinking } = claudeThinkingConfig({
+        model: "claude-opus-5-6",
+        typed: { type: "enabled", budgetTokens: 8_000, display },
+      });
+      expect(thinking).toEqual({ type: "adaptive", display });
+      expect(claudeThinkingCliArgs(thinking)).toEqual([
+        "--thinking",
+        "adaptive",
+        "--thinking-display",
+        display,
+      ]);
+    },
+  );
+
   it("maps the deprecated maxThinkingTokens", () => {
     expect(claudeThinkingConfig({ legacyMaxThinkingTokens: 0, supportsAdaptive: true })).toEqual({
       thinking: { type: "disabled" },

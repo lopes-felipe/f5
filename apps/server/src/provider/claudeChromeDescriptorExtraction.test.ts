@@ -87,6 +87,29 @@ describe("Claude in Chrome descriptor extraction", () => {
     );
   });
 
+  it.each([
+    ["invalid empty", []],
+    ["invalid duplicate", ["navigate", "navigate"]],
+    ["invalid non-string", [42]],
+    ["valid", ["navigate"]],
+  ] as const)("validates a bound receipt with %s tool names", async (kind, inventory) => {
+    const floor = claudeChromeRecordFor("darwin", "arm64", "0.3.351")!;
+    const source = bufferSource(Buffer.from("fixture"));
+    const toolNames = inventory as unknown as readonly string[];
+    const receipt = {
+      sdkVersion: "0.3.354",
+      cliVersion: "2.1.354",
+      toolNames,
+      ...(await chromeProbeBinding(source, { ...floor, toolNames })),
+    };
+    const descriptor = verifiedBytecodeDescriptor(source, floor, receipt.sdkVersion, receipt);
+    if (kind === "valid") {
+      await expect(descriptor).resolves.toMatchObject({ observedToolNames: inventory });
+    } else {
+      await expect(descriptor).rejects.toThrow("does not match");
+    }
+  });
+
   it("extracts every field from the chunk region, ignoring stale bytecode copies", async () => {
     expect(await extractClaudeChromeDescriptor(bufferSource(binary()))).toEqual({
       cliVersion: "2.1.295",

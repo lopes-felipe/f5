@@ -415,10 +415,11 @@ describe("checkClaudeProviderStatus", () => {
     expect(modelSlugs(snapshot)).not.toContain("claude-opus-5");
   });
 
-  it("does not claim an upgrade is required when the CLI version is unparseable", async () => {
+  it("explains the verified-version requirement when the CLI version is unparseable", async () => {
     const snapshot = await runStatusForVersion("not-a-version");
 
-    expect(snapshot.message).toBeUndefined();
+    expect(snapshot.message).toContain("could not verify the Claude Code version");
+    expect(snapshot.message).toContain("requires v2.1.354 or newer");
     expectGatedModelsVisible(modelSlugs(snapshot));
   });
 
@@ -505,6 +506,7 @@ describe("makePendingClaudeProvider", () => {
       slug: "claude-opus-5-6",
       name: "Claude Opus 5.6",
       minVersion: "2.1.354",
+      requiresKnownVersion: true,
     });
   });
 
@@ -778,6 +780,33 @@ describe("parseClaudeInitializationModels", () => {
 });
 
 describe("current Claude catalog", () => {
+  it.each([
+    ["not-a-version", false],
+    ["2.1.353", false],
+    ["2.1.354-alpha.1", false],
+    ["2.1.354", true],
+  ] as const)("filters SDK-reported 5.6 models for runtime %s", async (version, supported) => {
+    const models = parseClaudeInitializationModels([
+      {
+        value: "claude-opus-5-6",
+        displayName: "Opus 5.6",
+        description: "",
+        supportsFastMode: true,
+      },
+      { value: "claude-sonnet-5-6", displayName: "Sonnet 5.6", description: "" },
+    ]);
+    const snapshot = await Effect.runPromise(
+      checkClaudeProviderStatus(claudeSettings, () =>
+        capabilitiesProbe().pipe(Effect.map((probe) => ({ ...probe, models }))),
+      ).pipe(Effect.provide(Layer.merge(isolatedNodeServices, mockClaudeVersionLayer(version)))),
+    );
+    for (const { slug } of models) {
+      const entry = snapshot.models.find((candidate) => candidate.slug === slug);
+      expect(entry?.isUnlisted === true).toBe(!supported);
+      expect(entry?.capabilities?.source === "reported").toBe(supported);
+    }
+  });
+
   it.each(["2.1.298", "2.1.299"])("keeps version-gated slugs resolvable on %s", async (version) => {
     const snapshot = await runStatusForVersion(version);
     for (const slug of ["claude-sonnet-5-5", "claude-haiku-5-5"]) {

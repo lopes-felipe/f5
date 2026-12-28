@@ -542,31 +542,35 @@ it.layer(ClaudeTextGenerationTestLayer)("ClaudeTextGenerationLive", (it) => {
     );
   }
 
-  for (const output of [
-    { structured_output: { title: '{"title":"Fix resume"}' } },
-    {
-      type: "result",
-      earlier_results: [{ structured_output: { title: "Earlier turn" } }],
-      structured_output: { title: "Fix resume" },
-    },
+  for (const [name, output] of [
+    ["JSON-wrapped titles", { structured_output: { title: '{"title":"Fix resume"}' } }],
     [
-      { type: "system" },
-      { type: "result", structured_output: { title: "Old title" } },
-      { type: "result", structured_output: { title: "Fix resume" } },
+      "the final output when earlier results are present",
+      {
+        type: "result",
+        earlier_results: [{ structured_output: { title: "Earlier turn" } }],
+        structured_output: { title: "Fix resume" },
+      },
     ],
-  ]) {
-    it.effect(
-      `decodes ${Array.isArray(output) ? "verbose result arrays" : "the last structured result"}`,
-      () =>
-        withFakeClaudeEnv({ output: JSON.stringify(output) }, (generation) =>
-          Effect.gen(function* () {
-            const result = yield* generation.generateThreadTitle({
-              cwd: process.cwd(),
-              message: "Fix resume",
-            });
-            expect(result.title).toBe("Fix resume");
-          }),
-        ),
+    [
+      "verbose result arrays",
+      [
+        { type: "system" },
+        { type: "result", structured_output: { title: "Old title" } },
+        { type: "result", structured_output: { title: "Fix resume" } },
+      ],
+    ],
+  ] as const) {
+    it.effect(`decodes ${name}`, () =>
+      withFakeClaudeEnv({ output: JSON.stringify(output) }, (generation) =>
+        Effect.gen(function* () {
+          const result = yield* generation.generateThreadTitle({
+            cwd: process.cwd(),
+            message: "Fix resume",
+          });
+          expect(result.title).toBe("Fix resume");
+        }),
+      ),
     );
   }
 

@@ -100,9 +100,8 @@ it.skipIf(process.env.F5_CODEX_LIVE_TEST !== "1")(
         AbortSignal.timeout(60_000),
         (text) => previews.push(text),
       )) as { text: string | null };
-      expect(previews.at(-1)).toBe("");
-      expect(previews.length).toBeGreaterThan(1);
-      for (const [index, preview] of previews.slice(0, -1).entries()) {
+      // A short answer can settle before the first coalescing interval.
+      for (const [index, preview] of previews.entries()) {
         expect(preview.length).toBeGreaterThan(0);
         expect(preview.startsWith(previews[index - 1] ?? "")).toBe(true);
         expect(result.text?.startsWith(preview)).toBe(true);

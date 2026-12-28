@@ -83,9 +83,26 @@ const CLAUDE_5_6_MIN_VERSION = "2.1.354";
 const CLAUDE_VERSION = /\bv?(\d+\.\d+\.\d+(?:-[\w.-]+)?)\b/;
 const CLAUDE_VERSION_ONLY = /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/;
 
-export const VERSION_GATED_CLAUDE_MODELS = [
-  { slug: "claude-opus-5-6", name: "Claude Opus 5.6", minVersion: CLAUDE_5_6_MIN_VERSION },
-  { slug: "claude-sonnet-5-6", name: "Claude Sonnet 5.6", minVersion: CLAUDE_5_6_MIN_VERSION },
+interface ClaudeModelVersionGate {
+  readonly slug: ClaudeBuiltInModelSlug;
+  readonly name: string;
+  readonly minVersion: string;
+  readonly requiresKnownVersion?: boolean;
+}
+
+export const VERSION_GATED_CLAUDE_MODELS: readonly ClaudeModelVersionGate[] = [
+  {
+    slug: "claude-opus-5-6",
+    name: "Claude Opus 5.6",
+    minVersion: CLAUDE_5_6_MIN_VERSION,
+    requiresKnownVersion: true,
+  },
+  {
+    slug: "claude-sonnet-5-6",
+    name: "Claude Sonnet 5.6",
+    minVersion: CLAUDE_5_6_MIN_VERSION,
+    requiresKnownVersion: true,
+  },
   { slug: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", minVersion: "2.1.299" },
   { slug: "claude-haiku-5-5", name: "Claude Haiku 5.5", minVersion: "2.1.299" },
   { slug: "claude-fable-5-2", name: "Claude Fable 5.2", minVersion: "2.1.290" },
@@ -96,20 +113,15 @@ export const VERSION_GATED_CLAUDE_MODELS = [
   { slug: "claude-sonnet-5", name: "Claude Sonnet 5", minVersion: "2.1.170" },
   { slug: "claude-opus-4-8", name: "Claude Opus 4.8", minVersion: "2.1.154" },
   { slug: "claude-opus-4-7", name: "Claude Opus 4.7", minVersion: "2.1.111" },
-] as const satisfies ReadonlyArray<{
-  readonly slug: ClaudeBuiltInModelSlug;
-  readonly name: string;
-  readonly minVersion: string;
-}>;
+] as const;
 
 function isClaudeModelSupportedAtVersion(
-  minVersion: string,
+  gate: ClaudeModelVersionGate,
   version: string | null | undefined,
 ): boolean {
-  // Keep historical unknown-version behavior for existing models.
   return version && CLAUDE_VERSION_ONLY.test(version)
-    ? compareCliVersions(version, minVersion) >= 0
-    : minVersion !== CLAUDE_5_6_MIN_VERSION;
+    ? compareCliVersions(version, gate.minVersion) >= 0
+    : !gate.requiresKnownVersion;
 }
 
 export function getBuiltInClaudeModelsForVersion(
@@ -117,7 +129,7 @@ export function getBuiltInClaudeModelsForVersion(
 ): ReadonlyArray<ServerProviderModel> {
   const unsupported = new Set<string>(
     VERSION_GATED_CLAUDE_MODELS.filter(
-      (gate) => !isClaudeModelSupportedAtVersion(gate.minVersion, version),
+      (gate) => !isClaudeModelSupportedAtVersion(gate, version),
     ).map((gate) => gate.slug),
   );
   return unsupported.size === 0
@@ -126,11 +138,13 @@ export function getBuiltInClaudeModelsForVersion(
 }
 
 function formatClaudeUpgradeMessage(version: string | null): string | undefined {
-  if (!version) return undefined;
   const gate = VERSION_GATED_CLAUDE_MODELS.find(
-    (candidate) => !isClaudeModelSupportedAtVersion(candidate.minVersion, version),
+    (candidate) => !isClaudeModelSupportedAtVersion(candidate, version),
   );
   if (!gate) return undefined;
+  if (!version) {
+    return `F5 could not verify the Claude Code version. ${gate.name} requires v${gate.minVersion} or newer.`;
+  }
   return `Claude Code v${version} is too old for ${gate.name}. Upgrade to v${gate.minVersion} or newer to access it.`;
 }
 
@@ -143,8 +157,8 @@ export function claudeSessionModelGateMessage(
   version: string | null | undefined,
 ): string | undefined {
   const slug = normalizeModelSlug(model, "claudeAgent");
-  if (!slug || !isClaudeModelGatedOut(slug, version)) return undefined;
-  const gate = VERSION_GATED_CLAUDE_MODELS.find((candidate) => candidate.slug === slug)!;
+  const gate = VERSION_GATED_CLAUDE_MODELS.find((candidate) => candidate.slug === slug);
+  if (!gate || isClaudeModelSupportedAtVersion(gate, version)) return undefined;
   if (!version || !CLAUDE_VERSION_ONLY.test(version)) {
     return `F5 could not verify the Claude Code version. ${gate.name} requires v${gate.minVersion} or newer.`;
   }
@@ -157,7 +171,7 @@ function isClaudeModelGatedOut(
 ): boolean {
   if (!slug) return false;
   const gate = VERSION_GATED_CLAUDE_MODELS.find((candidate) => candidate.slug === slug);
-  return gate ? !isClaudeModelSupportedAtVersion(gate.minVersion, version) : false;
+  return gate ? !isClaudeModelSupportedAtVersion(gate, version) : false;
 }
 
 function getProviderClaudeModelsForVersion(
@@ -893,17 +907,15 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     : undefined;
   const slashCommands = capabilities?.slashCommands ?? [];
   const dedupedSlashCommands = dedupeSlashCommands(slashCommands);
-  const eligibleReportedModels = isClaudeModelSupportedAtVersion(
-    CLAUDE_5_6_MIN_VERSION,
-    parsedVersion,
-  )
-    ? capabilities?.models
-    : capabilities?.models?.filter(
-        (model) =>
-          !VERSION_GATED_CLAUDE_MODELS.some(
-            (gate) => gate.minVersion === CLAUDE_5_6_MIN_VERSION && gate.slug === model.slug,
-          ),
-      );
+  const eligibleReportedModels = capabilities?.models?.filter(
+    (model) =>
+      !VERSION_GATED_CLAUDE_MODELS.some(
+        (gate) =>
+          gate.slug === model.slug &&
+          gate.requiresKnownVersion &&
+          !isClaudeModelSupportedAtVersion(gate, parsedVersion),
+      ),
+  );
   const reportedModels = mergeReportedProviderModels(
     modelsForParsedVersion,
     eligibleReportedModels,

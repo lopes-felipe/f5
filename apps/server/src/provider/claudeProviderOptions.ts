@@ -76,7 +76,12 @@ export function claudeThinkingConfig(input: {
     ) {
       return {
         source,
-        thinking: { type: "adaptive" },
+        thinking: {
+          type: "adaptive",
+          ...(input.typed?.type !== "disabled" && input.typed?.display
+            ? { display: input.typed.display }
+            : {}),
+        },
         fallback: `${input.model} requires adaptive thinking. F5 used adaptive thinking for this request.`,
       };
     }

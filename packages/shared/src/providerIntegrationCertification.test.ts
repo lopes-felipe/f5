@@ -205,11 +205,36 @@ describe("provider integration certification records", () => {
     );
   });
 
-  it("keeps every gate closed until a live run certifies a record", () => {
-    for (const integration of ["codex-chrome", "codex-computer"] as const)
-      expect(isIntegrationCertified(integration, "darwin", "arm64")).toBe(
-        PROVIDER_INTEGRATION_RECORDS[integration].some(recordCertifies),
-      );
+  it.each(["claude-chrome", "codex-chrome", "codex-computer"] as const)(
+    "explains every closed %s gate across supported and unsupported targets",
+    (integration) => {
+      for (const [platform, arch] of [
+        ["darwin", "arm64"],
+        ["darwin", "x64"],
+        ["win32", "x64"],
+        ["linux", "arm64"],
+      ] as const) {
+        expect(integrationUnavailableDetail(integration, platform, arch) === undefined).toBe(
+          isIntegrationCertified(integration, platform, arch),
+        );
+      }
+    },
+  );
+
+  it("explains why the active Claude floor shadows older certified records", () => {
+    const { evidenceId: _evidence, ...pending } = {
+      ...certified,
+      versions: { sdkMin: CLAUDE_SDK_BASELINE_VERSION },
+    };
+    expect(
+      integrationUnavailableDetail("claude-chrome", "darwin", "arm64", [certified, pending]),
+    ).toContain("awaiting a live safety certification");
+    expect(
+      integrationUnavailableDetail("claude-chrome", "darwin", "arm64", [
+        certified,
+        { ...pending, withdrawn: "Tool inventory changed" },
+      ]),
+    ).toContain("was withdrawn");
   });
 
   it("keeps the changed Claude 2.1.354 tool inventory gated until it has its own evidence", () => {

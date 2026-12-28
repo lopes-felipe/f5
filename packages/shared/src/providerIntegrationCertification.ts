@@ -346,19 +346,30 @@ export function integrationUnavailableDetail(
 ): string | undefined {
   const label = INTEGRATION_LABEL[integration];
   const matching = records.filter((record) => record.integration === integration);
-  if (
-    matching.some(
-      (record) => record.platform === platform && record.arch === arch && recordCertifies(record),
-    )
-  )
+  const onTarget = matching.filter(
+    (record) => record.platform === platform && record.arch === arch,
+  );
+  if (integration === "claude-chrome") {
+    const active = recordForVersion(onTarget, CLAUDE_SDK_BASELINE_VERSION);
+    if (active) {
+      if (recordCertifies(active)) return undefined;
+      if (active.withdrawn)
+        return `${label} was withdrawn for this F5 build's provider version. Update F5.`;
+      return `${label} is awaiting a live safety certification for this F5 build.`;
+    }
+  } else if (onTarget.some(recordCertifies)) {
     return undefined;
+  }
   if (platform !== "darwin") return `${label} isn't supported on this operating system yet.`;
   const certifiedElsewhere = matching.some(
     (record) => record.platform === platform && recordCertifies(record),
   );
-  if (certifiedElsewhere || !matching.some((record) => record.arch === arch))
+  if (
+    !matching.some((record) => record.arch === arch) ||
+    (certifiedElsewhere && (integration !== "claude-chrome" || onTarget.length === 0))
+  )
     return `${label} is not certified on this Mac's architecture yet.`;
-  if (matching.some((record) => record.arch === arch && record.withdrawn))
+  if (integration !== "claude-chrome" && onTarget.some((record) => record.withdrawn))
     return `${label} was withdrawn for this F5 build's provider version. Update F5.`;
   return `${label} is awaiting a live safety certification for this F5 build.`;
 }

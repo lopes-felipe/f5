@@ -1607,8 +1607,19 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
             method: "f5/aside/completed",
             payload: aside,
           });
-        if (publishAside) await publishAside(id, publish, signal);
-        else publish();
+        if (publishAside) {
+          try {
+            await publishAside(id, publish);
+          } catch {
+            await Effect.logWarning("Could not confirm persistence of the Codex aside and usage", {
+              eventId: id,
+            }).pipe(this.runPromise);
+            return {
+              ...aside,
+              persistenceWarning: "Could not confirm that the aside and its usage were saved.",
+            };
+          }
+        } else publish();
         return aside;
       } catch (cause) {
         if (context.sampleCancelled)
@@ -1619,7 +1630,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       } finally {
         context.sampleStream?.close();
         delete context.sampleStream;
-        onText?.("");
         delete context.sampleRequestId;
         delete context.sampleCompletion;
         delete context.sampleCancellation;
@@ -1981,6 +1991,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       await this.cancelSample(context);
       return;
     }
+    if (context.sampleCompletion) return;
     if (context.nativeGoalActive) {
       try {
         await this.sendRequest(context, "thread/goal/set", {

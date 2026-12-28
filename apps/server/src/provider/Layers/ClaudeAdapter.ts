@@ -192,6 +192,7 @@ import {
   type UserInputQuestion,
 } from "@t3tools/contracts";
 import {
+  claudeModelRequiresAdaptiveThinking,
   getModelOptions,
   getProviderOptionStringSelectionValue,
   normalizeModelSlug,
@@ -4209,14 +4210,19 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               const observedVersion = normalizeOptionalString(
                 (message as { claude_code_version?: unknown }).claude_code_version,
               );
-              if (observedVersion && observedVersion !== context.observedCliVersion) {
-                context.observedCliVersion = observedVersion;
-                // The probed `--version` can differ from the process that runs turns.
-                const gate = claudeSessionModelGateMessage(
-                  normalizeOptionalString(message.model),
-                  observedVersion,
-                );
-                if (gate) yield* emitRuntimeWarning(context, gate, { category: "provider" });
+              context.observedCliVersion = observedVersion;
+              // The probed `--version` can differ from the process that runs turns.
+              const gate = claudeSessionModelGateMessage(
+                normalizeOptionalString(message.model) ?? previousModel,
+                observedVersion,
+              );
+              if (gate) {
+                const warnings = (context.informationalWarnings ??= new Set());
+                const key = `model-version:${gate}`;
+                if (!warnings.has(key)) {
+                  warnings.add(key);
+                  yield* emitRuntimeWarning(context, gate, { category: "provider" });
+                }
               }
               yield* emitMcpStatuses(context, message.mcp_servers ?? []);
               context.configuredBase = message as Record<string, unknown>;
@@ -8107,6 +8113,19 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                 context.query.setModel(runtimeModelSelection.apiModel),
               );
               yield* ensureLive;
+              const launchThinking = context.queryOptions.thinking;
+              if (
+                runtimeModelSelection.baseModel !== previousModel &&
+                claudeModelRequiresAdaptiveThinking(runtimeModelSelection.baseModel) &&
+                launchThinking &&
+                launchThinking.type !== "adaptive"
+              ) {
+                yield* emitRuntimeWarning(
+                  context,
+                  `${runtimeModelSelection.baseModel} requires adaptive thinking. Restart the Claude session to apply it.`,
+                  { category: "provider", actionable: true },
+                );
+              }
             }
             yield* controlRequest("turn/applyFlagSettings", () =>
               context.query.applyFlagSettings({
