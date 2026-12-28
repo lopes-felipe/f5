@@ -206,15 +206,15 @@ export function resolveAccountUsageLimit(
       for (const bucket of section.snapshot.data.rateLimits) {
         const spend = codexSpendWindow(bucket);
         if (spend) {
-          const { id, legacyId, label, resetsAt } = spend;
-          replaced.add(id);
-          if (legacyId) replaced.add(legacyId);
+          const { id, matchingIds, label, resetsAt } = spend;
+          for (const matchingId of matchingIds) replaced.add(matchingId);
           if (spend.reached) windows.push({ id, label, resetsAt });
-          else if (limit.windows.some((window) => window.id === id || window.id === legacyId))
+          else if (limit.windows.some((window) => matchingIds.includes(window.id)))
             spendClearedAt = section.snapshot.fetchedAt;
         }
         for (const name of ["primary", "secondary", "individual"] as const) {
-          if (name === "individual" && spend?.legacyId) continue;
+          if (name === "individual" && spend?.matchingIds.includes(`${bucket.id}:individual`))
+            continue;
           const window = bucket[name];
           if (window && window.usedPercent >= 100)
             windows.push({

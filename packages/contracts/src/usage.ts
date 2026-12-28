@@ -306,6 +306,8 @@ export const CodexAccountRateLimit = Schema.Struct({
       limit: Schema.NullOr(CodexDecimalAmount),
       resetsAt: Schema.NullOr(NonNegativeInt),
       reached: Schema.Boolean,
+      /** Other buckets that reported this same control in the account read. */
+      bucketAliases: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
     }),
   ),
   id: TrimmedNonEmptyString,

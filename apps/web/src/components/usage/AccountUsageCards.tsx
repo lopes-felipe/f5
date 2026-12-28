@@ -1,4 +1,4 @@
-import { codexSpendLines, formatUsageResumeTime } from "../../lib/usageLimits";
+import { codexSpendLines, codexSpendResetText } from "../../lib/usageLimits";
 import type {
   AccountUsageErrorCode,
   AccountUsageSection,
@@ -282,10 +282,7 @@ function CodexLimits(props: {
                   {unit === "usd" ? "Monthly spend (USD)" : "Monthly credit"} · {used}
                   {cap === null ? " (uncapped)" : ` / ${cap}`}
                   {reached ? " · Limit reached" : ""}
-                  {limit.spend.resetsAt
-                    ? " · resets " +
-                      formatUsageResumeTime(new Date(limit.spend.resetsAt * 1000).toISOString())
-                    : ""}
+                  {codexSpendResetText(limit.spend.resetsAt)}
                 </p>
               );
             })()}

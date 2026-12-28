@@ -30,6 +30,7 @@ Each harness release bumps the version once: Release 1 is 16, and Release 2 is 1
 provider inventory RPC).
 
 Version 61 adds optional Codex spend and normal model slug fields to account limits. Decimal amounts are strings. A null cap means unlimited. Older snapshots can omit these fields.
+Spend controls can list other buckets that reported the same cap, so a recorded stop can recover after the reporting bucket changes.
 
 Version 60 adds the Codex `persistent` reasoning effort. Both protocol floors move to 60 because earlier builds reject that literal in settings, queued turns and workflow requests. Update remote servers and clients together. Existing saved settings remain readable.
 

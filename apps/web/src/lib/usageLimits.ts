@@ -1,5 +1,5 @@
 import { PROVIDER_DISPLAY_NAMES, type UsageAccount, type UsageAccounts } from "@t3tools/contracts";
-import { quotaWindowsFromSection } from "@t3tools/shared/usageLimit";
+import { epochSecondsToIso, quotaWindowsFromSection } from "@t3tools/shared/usageLimit";
 
 /** Local clock time; adds the date only when it is not today. */
 export function formatUsageResumeTime(value: string, now = new Date()): string {
@@ -49,17 +49,26 @@ export function formatUsageLimitActivityLabel(display: UsageLimitActivityDisplay
   return `${display.providerLabel} ${window}limit reached${reset}`;
 }
 
-export function codexSpendLines(account: UsageAccount) {
-  return account.sections.flatMap((section) =>
+export function codexSpendResetText(resetsAt: number | null): string {
+  const reset = epochSecondsToIso(resetsAt);
+  return reset ? ` · resets ${formatUsageResumeTime(reset)}` : "";
+}
+
+export function codexSpendLines(account: UsageAccount): string[] {
+  const controls = account.sections.flatMap((section) =>
     section.kind === "codex-limits"
-      ? (section.snapshot?.data.rateLimits ?? []).flatMap(({ spend }) => {
-          if (!spend) return [];
-          return [
-            `${spend.unit === "usd" ? "Monthly spend (USD)" : "Monthly credit"} · ${spend.used}${spend.limit === null ? " (uncapped)" : " / " + spend.limit}${spend.reached ? " · Limit reached" : ""}${spend.resetsAt ? " · resets " + formatUsageResumeTime(new Date(spend.resetsAt * 1000).toISOString()) : ""}`,
-          ];
-        })
+      ? (section.snapshot?.data.rateLimits ?? []).flatMap(({ id, name, spend }) =>
+          spend ? [{ name: name ?? id, spend }] : [],
+        )
       : [],
   );
+  return controls.map(({ name, spend }) => {
+    const label = spend.unit === "usd" ? "Monthly spend (USD)" : "Monthly credit";
+    const prefix = controls.length > 1 ? `${name} · ${label}` : label;
+    const cap = spend.limit === null ? " (uncapped)" : ` / ${spend.limit}`;
+    const reached = spend.reached ? " · Limit reached" : "";
+    return `${prefix} · ${spend.used}${cap}${reached}${codexSpendResetText(spend.resetsAt)}`;
+  });
 }
 
 const STALE_SNAPSHOT_MS = 15 * 60_000;

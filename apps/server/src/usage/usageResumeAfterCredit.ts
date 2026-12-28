@@ -38,8 +38,7 @@ export function usageResumeTargetAfterCredit(
         const spend = codexSpendWindow(bucket);
         if (spend) {
           const observation = { reached: spend.reached, reset: spend.resetsAt };
-          windows.set(spend.id, observation);
-          if (spend.legacyId) windows.set(spend.legacyId, observation);
+          for (const id of spend.matchingIds) windows.set(id, observation);
         }
       }
     }

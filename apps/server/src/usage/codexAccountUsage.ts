@@ -118,7 +118,16 @@ export function normalizeRateLimits(value: unknown): ReadonlyArray<CodexAccountR
     });
     const owners = codexSpendOwners(limits);
     return limits.map((limit, index) => {
-      if (!limit.spend || owners.has(index)) return limit;
+      if (!limit.spend) return limit;
+      const members = owners.get(index);
+      if (members) {
+        const bucketAliases = members
+          .map((member) => limits[member]!.id)
+          .filter((id) => id !== limit.id);
+        return bucketAliases.length
+          ? { ...limit, spend: { ...limit.spend, bucketAliases } }
+          : limit;
+      }
       const { spend: _duplicate, ...rest } = limit;
       return rest;
     });

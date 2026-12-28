@@ -53,7 +53,7 @@ export function scheduledUsageRetryAt(
         for (const { spend } of section.snapshot?.data.rateLimits ?? []) {
           if (!spend?.reached) continue;
           const reset = (spend.resetsAt ?? 0) * 1000;
-          if (reset <= now || reset > now + MAX_HORIZON_MS) return null;
+          if (!Number.isFinite(reset) || reset <= now || reset > now + MAX_HORIZON_MS) continue;
           target = Math.max(target, reset + BUFFER_MS);
         }
       for (const window of quotaWindowsFromSection(section)) {

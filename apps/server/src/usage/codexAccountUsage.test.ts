@@ -32,6 +32,7 @@ describe("Codex account usage", () => {
       expect(limits[0]?.spend).toBeUndefined();
       expect(limits[1]?.spend).toEqual({
         unit: "usd",
+        bucketAliases: ["spark"],
         limit: cap,
         used: "12.340",
         resetsAt: 123,

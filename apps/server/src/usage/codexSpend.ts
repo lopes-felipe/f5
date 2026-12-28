@@ -25,21 +25,30 @@ export function codexSpend(value: unknown, reached: unknown): CodexAccountRateLi
 export function codexSpendOwners(
   buckets: readonly { id: string; spend?: CodexAccountRateLimit["spend"] }[],
 ) {
-  const owners = new Map<string, number>();
+  const groups = new Map<string, { owner: number; members: number[] }>();
   buckets.forEach(({ id, spend }, index) => {
     if (!spend) return;
     const key = JSON.stringify([spend.unit, spend.limit, spend.resetsAt]);
-    if (!owners.has(key) || id === "codex") owners.set(key, index);
+    const group = groups.get(key);
+    if (!group) {
+      groups.set(key, { owner: index, members: [index] });
+    } else {
+      group.members.push(index);
+      if (id === "codex") group.owner = index;
+    }
   });
-  return new Set(owners.values());
+  return new Map([...groups.values()].map(({ owner, members }) => [owner, members]));
 }
 
 export function codexSpendWindow({ id, spend }: CodexAccountRateLimit) {
   if (!spend) return undefined;
+  const bucketIds = [id, ...(spend.bucketAliases ?? [])];
+  const matchingIds = bucketIds.map((bucketId) => `${bucketId}:spend`);
+  // Older stops identified the main bucket's monthly credit as a percentage.
+  if (spend.unit === "credit" && bucketIds.includes("codex")) matchingIds.push("codex:individual");
   return {
     id: `${id}:spend`,
-    // Older stops identified the main bucket's monthly credit as a percentage.
-    legacyId: id === "codex" && spend.unit === "credit" ? "codex:individual" : undefined,
+    matchingIds,
     label: spend.unit === "credit" ? "monthly credit" : "monthly spend",
     reached: spend.reached,
     resetsAt: resetDate(spend.resetsAt, "s"),
