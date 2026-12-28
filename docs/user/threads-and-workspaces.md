@@ -6,12 +6,19 @@ afterwards.
 
 ![Chat thread with commands, file changes and the diff panel open on a new Postgres adapter](../../assets/screenshots/thread.png)
 
-## Use a response in a workflow
+## Continue from a response
 
-Choose **Continue with…** in **Message actions** or **Thread actions** to
-[copy a completed response into a Feature or Document](workflows.md#continue-with).
-The workflow receives a fixed copy. It gains no permission to read the source or linked threads.
-To authorize a thread separately, insert its reference in your own destination instructions.
+Choose **Continue with…** (the speech bubble with an arrow) next to **Display density** in
+the thread header, or open **Message actions** on a specific reply. **New thread**
+opens an unsent draft with just a reference to the source thread. Write your own message
+beside the reference or remove it before sending. If the workspace
+already has a draft, stash or send it first.
+
+Under **Workflows**, [choose Feature or Document](workflows.md#continue-with).
+The workflow receives a fixed copy. **Allow access to source thread** is on by default and
+adds a reference that lets agents use `thread_read` to consult the conversation, including
+later messages. Turn it off to share only the copy. Links inside copied text never authorize
+other threads. References you add to the destination instructions work independently.
 
 ## How to
 

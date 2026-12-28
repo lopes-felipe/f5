@@ -20,24 +20,38 @@ The run belongs to the project selected on Home or in the sidebar, and F5 genera
 
 ## Continue with…
 
-In a completed Investigation, open **Continue with…** on **Root Cause Analysis** or under
-**Thread actions** in the **RCA Synthesis** thread. Choose **Feature** or **Document**.
-Both entry points copy the pinned synthesis, even if the thread has newer replies, and include
-the original problem by default. Use **Inspect full response** to read the copy, turn off
-**Include original request** to omit the problem, or **Remove** the context.
-Add instructions and configure models as usual. Only **Start workflow** starts the new run.
+Choose **Continue with…** → **New thread** to open an unsent draft with just a reference
+to the conversation or **RCA Synthesis** thread. No prompts or replies are copied.
 
-In an ordinary conversation, choose **Continue with…** under **Message actions** for a specific
-completed response, or under **Thread actions** for the latest successful reply. Message actions
-copy the response alone by default. Thread actions include the initiating request when F5 can
-verify it. Inspect the response and use **Close and choose another response** to go back.
+To copy a result into a workflow, choose **Feature** or **Document** under **Workflows**.
+
+In a completed Investigation, open **Continue with…** on **Root Cause Analysis** or in
+the **RCA Synthesis** thread header.
+Both entry points copy the pinned synthesis, even if the thread has newer replies, and include
+the original problem by default.
+
+In an ordinary conversation, use **Continue with…** (the speech bubble with an arrow) next to
+**Display density** in the header for the latest successful reply. F5 includes the initiating
+request when it can verify it. For a specific completed response, choose **Continue with…**
+under **Message actions**. This copies the response alone by default.
 Older interrupted turns recorded as successful by earlier versions may still appear eligible.
 If the latest answer is still being saved or its history needs recovery, F5 skips that turn.
 Selecting an unfinished response directly never substitutes an earlier answer.
 
+In the workflow dialog, **Preview** shows your instructions, copied context, thread references
+and file paths. It updates as you edit. You can leave **Additional instructions** blank.
+Feature already asks for an implementation plan, and Document asks for the selected document
+type. Use **Cancel** to choose another response. Only **Start workflow** starts the new run.
+
+**Allow access to source thread** is on by default for both workflows. It adds a thread
+reference so workflow agents with `thread_read` can consult the conversation or the **RCA Synthesis**
+thread, including later messages. Unchecking **Include original request** only changes the copy.
+Turn off **Allow access to source thread** to share just the copy. References you add yourself
+in the new instructions still work. Providers without `thread_read` receive the same copy.
+
 The copy stays fixed if the source changes. Changing projects clears it. The new workflow uses
 the project's usual checkout. Source files, terminal captures, resource payloads, quotes and
-reasoning stay behind. Embedded F5 links become plain text and grant no access.
+reasoning are excluded from the copy. Embedded F5 links become plain text and grant no access.
 
 The entire input, including framing and new files, must fit 80,000 characters for Feature or
 24,000 for Document. F5 shows the excess and never shortens the result. Model and merge limits
