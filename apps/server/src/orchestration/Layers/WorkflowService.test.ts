@@ -970,87 +970,125 @@ async function createHarness(
 describe("WorkflowService", () => {
   let harness: Awaited<ReturnType<typeof createHarness>> | null = null;
 
-  it.each(["authoring", "revising", "review", "merge", "reader", "polish"] as const)(
-    "recovers interrupted %s on startup without restarting it",
-    async (stage) => {
-      const base = makeWorkflow();
-      const readerThreadId = ThreadId.makeUnsafe("reader");
-      const reviewId = ThreadId.makeUnsafe("review");
-      let workflow = base;
-      let target = base.branchA.authorThreadId;
-      if (stage === "reader" || stage === "polish") {
-        const draft = markReaderRunning(
-          markDocumentMergeDrafted(documentWorkflow(), {
-            turnId: "merge",
-            draftPlanId: "plan-merge",
-            readerThreadId,
-            updatedAt: NOW,
-          }),
-          NOW,
-        );
-        workflow =
-          stage === "reader"
-            ? draft
-            : markPolishRequested(
-                markReaderSaved(draft, {
-                  turnId: "reader",
-                  messageId: "message-reader",
-                  updatedAt: NOW,
-                }),
-                NOW,
-              );
-        target = stage === "reader" ? readerThreadId : base.merge.threadId!;
-      } else if (stage === "merge") {
-        workflow = makeWorkflow({ merge: { ...base.merge, status: "in_progress" } });
-        target = base.merge.threadId!;
-      } else if (stage === "review") {
-        workflow = makeWorkflow({
-          branchA: {
-            ...base.branchA,
-            status: "reviews_requested",
-            reviews: [
-              {
-                slot: "cross",
-                threadId: reviewId,
-                status: "running",
-                outputFilePath: null,
-                error: null,
-                retryCount: 0,
-                lastRetryAt: null,
+  const stages = ["authoring", "revising", "review", "merge", "reader", "polish"] as const;
+  function runningStage(stage: (typeof stages)[number]) {
+    const base = makeWorkflow();
+    const readerThreadId = ThreadId.makeUnsafe("reader");
+    const reviewId = ThreadId.makeUnsafe("review");
+    let workflow = base;
+    let target = base.branchA.authorThreadId;
+    if (stage === "reader" || stage === "polish") {
+      const draft = markReaderRunning(
+        markDocumentMergeDrafted(documentWorkflow(), {
+          turnId: "merge",
+          draftPlanId: "plan-merge",
+          readerThreadId,
+          updatedAt: NOW,
+        }),
+        NOW,
+      );
+      workflow =
+        stage === "reader"
+          ? draft
+          : markPolishRequested(
+              markReaderSaved(draft, {
+                turnId: "reader",
+                messageId: "message-reader",
                 updatedAt: NOW,
-              },
-            ],
-          },
-        });
-        target = reviewId;
-      } else workflow = makeWorkflow({ branchA: { ...base.branchA, status: stage } });
-      const { thread } = stoppedWorkflowTurn(target, NOW);
-      const delivery = {
-        ...makeProviderTurnDelivery(target, "accepted"),
-        providerTurnId: thread.latestTurn.turnId,
-      };
-      harness = await createHarness(makeReadModel({ workflow, threads: [makeThread(thread)] }), {
-        latestDelivery: delivery,
-        recheckDelivery: () => Effect.succeed(delivery),
+              }),
+              NOW,
+            );
+      target = stage === "reader" ? readerThreadId : base.merge.threadId!;
+    } else if (stage === "merge") {
+      workflow = makeWorkflow({ merge: { ...base.merge, status: "in_progress" } });
+      target = base.merge.threadId!;
+    } else if (stage === "review") {
+      workflow = makeWorkflow({
+        branchA: {
+          ...base.branchA,
+          status: "reviews_requested",
+          reviews: [
+            {
+              slot: "cross",
+              threadId: reviewId,
+              status: "running",
+              outputFilePath: null,
+              error: null,
+              retryCount: 0,
+              lastRetryAt: null,
+              updatedAt: NOW,
+            },
+          ],
+        },
       });
-      await harness.start();
-      const current = harness.getSnapshot().planningWorkflows[0]!;
-      const result =
-        stage === "reader" || stage === "polish"
-          ? current.readerPass
-          : stage === "merge"
-            ? current.merge
-            : stage === "review"
-              ? current.branchA.reviews[0]
-              : current.branchA;
-      expect(result?.error).toContain("interrupted");
-      expect(turnStartsForThread(harness.dispatched, target)).toHaveLength(0);
-      if (stage === "authoring") {
-        await Effect.runPromise(harness.service.retryWorkflow({ workflowId: workflow.id }));
-        expect(turnStartsForThread(harness.dispatched, target)).toHaveLength(1);
-      }
-    },
-  );
+      target = reviewId;
+    } else workflow = makeWorkflow({ branchA: { ...base.branchA, status: stage } });
+    const stageError = (current: PlanningWorkflow) => {
+      if (stage === "reader" || stage === "polish") return current.readerPass?.error;
+      if (stage === "merge") return current.merge.error;
+      if (stage === "review") return current.branchA.reviews[0]?.error;
+      return current.branchA.error;
+    };
+    return { workflow, target, stageError };
+  }
+
+  it.each(stages)("ignores a delayed Stop after a replacement %s dispatch", async (stage) => {
+    const { workflow, target, stageError } = runningStage(stage);
+    const { thread, payload } = stoppedWorkflowTurn(target, NOW);
+    const getLatestDelivery = vi.fn(() =>
+      Effect.succeed(makeProviderTurnDelivery(target, "pending")),
+    );
+    harness = await createHarness(makeReadModel({}), { getLatestDelivery });
+    await harness.start();
+    harness.setSnapshot(makeReadModel({ workflow, threads: [makeThread(thread)] }));
+    await harness.emit(makeEvent("thread.session-set", payload));
+    await waitFor(() => getLatestDelivery.mock.calls.length > 0);
+    expect(harness.getSnapshot().planningWorkflows[0]).toEqual(workflow);
+
+    // A Stop for the replacement itself must still make the step retryable.
+    const replacement = TurnId.makeUnsafe("replacement");
+    getLatestDelivery.mockReturnValue(
+      Effect.succeed({
+        ...makeProviderTurnDelivery(target, "accepted"),
+        providerTurnId: replacement,
+      }),
+    );
+    harness.setSnapshot(
+      makeReadModel({
+        workflow,
+        threads: [
+          makeThread({ ...thread, latestTurn: { ...thread.latestTurn, turnId: replacement } }),
+        ],
+      }),
+    );
+    await harness.emit(makeEvent("thread.session-set", { ...payload, settledTurnId: replacement }));
+    await waitFor(() => lastWorkflowUpsert(harness!.dispatched) !== null);
+    expect(stageError(harness.getSnapshot().planningWorkflows[0]!)).toContain("interrupted");
+    expect(
+      harness.dispatched.filter((command) => command.type === "project.workflow.upsert"),
+    ).toHaveLength(1);
+  });
+
+  it.each(stages)("recovers interrupted %s on startup without restarting it", async (stage) => {
+    const { workflow, target, stageError } = runningStage(stage);
+    const { thread } = stoppedWorkflowTurn(target, NOW);
+    const delivery = {
+      ...makeProviderTurnDelivery(target, "accepted"),
+      providerTurnId: thread.latestTurn.turnId,
+    };
+    harness = await createHarness(makeReadModel({ workflow, threads: [makeThread(thread)] }), {
+      latestDelivery: delivery,
+      recheckDelivery: () => Effect.succeed(delivery),
+    });
+    await harness.start();
+    const current = harness.getSnapshot().planningWorkflows[0]!;
+    expect(stageError(current)).toContain("interrupted");
+    expect(turnStartsForThread(harness.dispatched, target)).toHaveLength(0);
+    if (stage === "authoring") {
+      await Effect.runPromise(harness.service.retryWorkflow({ workflowId: workflow.id }));
+      expect(turnStartsForThread(harness.dispatched, target)).toHaveLength(1);
+    }
+  });
 
   it("leaves a replacement author delivery alone when the previous turn was stopped", async () => {
     const base = makeWorkflow();

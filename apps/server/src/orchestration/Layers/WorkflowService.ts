@@ -5960,6 +5960,15 @@ export const makeWorkflowService = Effect.gen(function* () {
               current.readerPass
             ) {
               const stage = threadId === current.readerPass.readerThreadId ? "reader" : "polish";
+              if (interrupted) {
+                const startedAt =
+                  stage === "reader"
+                    ? current.readerPass.readerStartedAt
+                    : current.readerPass.polishRequestedAt;
+                const thread = snapshot.threads.find((entry) => entry.id === threadId);
+                if (!(yield* interruptedAttempt(thread, startedAt ?? current.readerPass.updatedAt)))
+                  return;
+              }
               if (stage === "polish" && current.readerPass.status !== "polishing") return;
               if (
                 stage === "reader" &&
@@ -6419,6 +6428,9 @@ export const makeWorkflowService = Effect.gen(function* () {
           );
 
           const interrupted = isInterruptedStageSettlement(event.payload, readModel);
+          const stoppedThread = interrupted
+            ? readModel.threads.find((thread) => thread.id === event.payload.threadId)
+            : undefined;
           if (!interrupted && event.payload.session.status !== "error") {
             if (
               implementationMatch?.workflow.implementation &&
@@ -6497,6 +6509,12 @@ export const makeWorkflowService = Effect.gen(function* () {
             const reviewThread = readModel.threads.find(
               (thread) => thread.id === event.payload.threadId,
             );
+            if (
+              interrupted &&
+              (review?.status !== "running" ||
+                !(yield* interruptedAttempt(reviewThread, review.updatedAt)))
+            )
+              return;
             const acceptedFailedTurn =
               reviewThread?.latestTurn?.state === "error" &&
               reviewThread.latestTurn.requestedAt >= (review?.updatedAt ?? event.occurredAt);
@@ -6558,6 +6576,8 @@ export const makeWorkflowService = Effect.gen(function* () {
             if (branch.status !== "authoring" && branch.status !== "revising") {
               return;
             }
+            if (interrupted && !(yield* interruptedAttempt(stoppedThread, branch.updatedAt)))
+              return;
             if (
               !interrupted &&
               branch.status === "authoring" &&
@@ -6725,7 +6745,12 @@ export const makeWorkflowService = Effect.gen(function* () {
             const review = baseWorkflow.implementation?.codeReviews.find(
               (entry) => entry.threadId === event.payload.threadId,
             );
-            if (interrupted && review?.status !== "running") return;
+            if (
+              interrupted &&
+              (review?.status !== "running" ||
+                !(yield* interruptedAttempt(stoppedThread, review.updatedAt)))
+            )
+              return;
             if (
               !interrupted &&
               review?.status === "running" &&
@@ -6815,7 +6840,12 @@ export const makeWorkflowService = Effect.gen(function* () {
           }
 
           if (mergeMatch) {
-            if (interrupted && mergeMatch.workflow.merge.status !== "in_progress") return;
+            if (
+              interrupted &&
+              (mergeMatch.workflow.merge.status !== "in_progress" ||
+                !(yield* interruptedAttempt(stoppedThread, mergeMatch.workflow.merge.updatedAt)))
+            )
+              return;
             yield* upsertWorkflow(
               markMergeError(
                 yield* applyTurnCost(mergeMatch.workflow),
