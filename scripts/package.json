@@ -12,12 +12,14 @@
     "@t3tools/contracts": "workspace:*",
     "@t3tools/shared": "workspace:*",
     "effect": "catalog:",
-    "yaml": "^2.8.2"
+    "yaml": "^2.8.2",
+    "yauzl": "^3.4.0"
   },
   "devDependencies": {
     "@effect/language-service": "catalog:",
     "@effect/vitest": "catalog:",
     "@types/bun": "catalog:",
+    "@types/yauzl": "^3.4.0",
     "typescript": "catalog:",
     "vitest": "catalog:"
   }

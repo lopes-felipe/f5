@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
+import { crc32 } from "node:zlib";
 import { execFileSync } from "node:child_process";
 import { parse, stringify } from "yaml";
 import { createReleaseFixture } from "./lib/release-fixture.ts";
@@ -893,5 +894,83 @@ it("rejects expired and corrupt artifact ZIPs before extraction or execution", a
     );
   } finally {
     vi.unstubAllGlobals();
+  }
+});
+/** Minimal stored (uncompressed) ZIP writer, so the test needs no zip binary. */
+function storedZip(files: readonly (readonly [name: string, contents: string])[]): Buffer {
+  const local: Buffer[] = [];
+  const central: Buffer[] = [];
+  let offset = 0;
+  for (const [name, contents] of files) {
+    const fileName = Buffer.from(name);
+    const data = Buffer.from(contents);
+    const crc = crc32(data);
+    const header = Buffer.alloc(30);
+    header.writeUInt32LE(0x04034b50, 0);
+    header.writeUInt16LE(20, 4);
+    header.writeUInt32LE(crc, 14);
+    header.writeUInt32LE(data.length, 18);
+    header.writeUInt32LE(data.length, 22);
+    header.writeUInt16LE(fileName.length, 26);
+    local.push(header, fileName, data);
+    const entry = Buffer.alloc(46);
+    entry.writeUInt32LE(0x02014b50, 0);
+    entry.writeUInt16LE(20, 4);
+    entry.writeUInt16LE(20, 6);
+    entry.writeUInt32LE(crc, 16);
+    entry.writeUInt32LE(data.length, 20);
+    entry.writeUInt32LE(data.length, 24);
+    entry.writeUInt16LE(fileName.length, 28);
+    entry.writeUInt32LE(offset, 42);
+    central.push(entry, fileName);
+    offset += header.length + fileName.length + data.length;
+  }
+  const directory = Buffer.concat(central);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(files.length, 8);
+  end.writeUInt16LE(files.length, 10);
+  end.writeUInt32LE(directory.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...local, directory, end]);
+}
+it("extracts artifact ZIPs in-process without an unzip binary on PATH", async () => {
+  const original = await vi.importActual<typeof import("./release/release-github.ts")>(
+    "./release/release-github.ts",
+  );
+  const root = mkdtempSync(join(tmpdir(), "f5-release-zip-"));
+  const extract = (name: string, files: readonly (readonly [string, string])[]) => {
+    const archive = join(root, name + ".zip");
+    writeFileSync(archive, storedZip(files));
+    return original.extractFlatZip(archive, join(root, name));
+  };
+  const path = process.env.PATH;
+  // Windows runner images stopped shipping unzip; extraction must not need it.
+  process.env.PATH = "";
+  try {
+    await extract("ok", [
+      ["F5-0.1.16-x64.exe", "installer"],
+      ["latest.yml", "version: 0.1.16"],
+    ]);
+    expect(readdirSync(join(root, "ok")).sort()).toEqual(["F5-0.1.16-x64.exe", "latest.yml"]);
+    expect(readFileSync(join(root, "ok", "latest.yml"), "utf8")).toBe("version: 0.1.16");
+    for (const [name, files] of [
+      ["nested", [["dir/file.txt", "x"]]],
+      ["traversal", [["../escape.txt", "x"]]],
+      [
+        "duplicate",
+        [
+          ["a.txt", "1"],
+          ["a.txt", "2"],
+        ],
+      ],
+      ["hidden", [[".env", "x"]]],
+    ] as const) {
+      await expect(extract(name, files)).rejects.toThrow();
+      expect(readdirSync(root)).not.toContain(name);
+    }
+    expect(readdirSync(root)).not.toContain("escape.txt");
+  } finally {
+    process.env.PATH = path;
   }
 });
