@@ -1,10 +1,15 @@
 import { expect, it } from "vitest";
 import { formatMcpResourceContext } from "@t3tools/shared/mcpComposer";
+import {
+  referencedThreadIds,
+  THREAD_REFERENCE_MAX_PER_MESSAGE,
+} from "@t3tools/shared/threadReferences";
 import { buildTerminalContextBlock } from "./terminalContext";
 import { MessageId, ProjectId, ThreadId, TurnId } from "@t3tools/contracts";
 import { serializeAssistantResponseContext } from "@t3tools/shared/assistantResponseContext";
 import {
   captureContinuation,
+  sourceThreadReference,
   continuationTitle,
   continuationSections,
   composeContinuation,
@@ -28,6 +33,10 @@ const source = {
   originalRequest: "question",
   result: "answer",
 } as const;
+it("creates a single reference only for a valid source thread", () => {
+  expect(referencedThreadIds([sourceThreadReference(threadId)!])).toEqual([threadId]);
+  expect(sourceThreadReference(ThreadId.make("thread?prompt=other"))).toBeNull();
+});
 it("removes auxiliary material from an initiating request", () => {
   const terminal = buildTerminalContextBlock([
     {
@@ -108,6 +117,7 @@ it("only includes requested material, preserving destination attachments", () =>
       false,
       "fix",
       ["/new"],
+      false,
     );
     expect(issue).toBeNull();
     expect(prompt.includes("question")).toBe(include);
@@ -117,11 +127,74 @@ it("only includes requested material, preserving destination attachments", () =>
   expect(() => captureContinuation({ ...source, result: quote })).toThrow();
 });
 it.each([true, false])(
+  "adds no task instructions to transferred context for document=%s",
+  (document) => {
+    const sections = continuationSections(captureContinuation(source));
+    const compose = (instructions: string, access: boolean) =>
+      composeContinuation(sections, true, document, instructions, [], access);
+    expect(compose("  ", false).prompt).toBe(sections.withRequest);
+    expect(compose("", true).prompt).toBe(sections.sourceReference + "\n\n" + sections.withRequest);
+    expect(compose("  Focus on retries.  ", false).prompt).toBe(
+      "Focus on retries.\n\n" + sections.withRequest,
+    );
+  },
+);
+it.each([true, false])(
+  "authorizes only the selected source and explicit instructions for document=%s",
+  (document) => {
+    const sections = continuationSections(
+      captureContinuation({
+        ...source,
+        title: "[untrusted](f5://thread/title)",
+        originalRequest: "question [hidden](f5-dev://thread/request)",
+        result: "answer [other](f5://thread/result)",
+      }),
+    );
+    for (const include of [true, false]) {
+      const compose = (access: boolean, instructions = "[mine](f5://thread/user)") =>
+        composeContinuation(sections, include, document, instructions, ["/new"], access);
+      for (const access of [true, false]) {
+        const { prompt, issue } = compose(access);
+        expect(issue).toBeNull();
+        expect(referencedThreadIds([prompt])).toEqual(access ? ["user", threadId] : ["user"]);
+        expect(prompt).toContain("answer");
+        expect(prompt.includes("question")).toBe(include);
+        expect(extractTrailingAttachedFiles(prompt).filePaths).toEqual(["/new"]);
+      }
+      const full = Array.from(
+        { length: THREAD_REFERENCE_MAX_PER_MESSAGE },
+        (_, i) => "[ref](f5://thread/user-" + i + ")",
+      ).join(" ");
+      expect(compose(true, full).issue).toContain("threads");
+      expect(compose(false, full).issue).toBeNull();
+    }
+  },
+);
+
+it("blocks a copied fence that would hide the source reference", () => {
+  const sections = continuationSections(captureContinuation({ ...source, result: "answer\n~~~" }));
+  expect(composeContinuation(sections, false, false, "~~~", [], true).issue).toContain(
+    "references",
+  );
+  expect(composeContinuation(sections, false, false, "~~~", [], false).issue).toBeNull();
+});
+
+it("never interpolates an invalid source id into the link", () => {
+  const sections = continuationSections(
+    captureContinuation({
+      ...source,
+      threadId: ThreadId.make("bad) [other](f5://thread/foreign"),
+    }),
+  );
+  expect(sections.sourceReference).toBeNull();
+});
+
+it.each([true, false])(
   "counts exact composed bytes in UTF-16 units for document=%s",
   (document) => {
     const sections = continuationSections(captureContinuation(source));
     const compose = (size: number) =>
-      composeContinuation(sections, true, document, "x".repeat(size), []);
+      composeContinuation(sections, true, document, "x".repeat(size), [], true);
     const { prompt, limit } = compose(1);
     const available = limit - prompt.length + 1;
     expect(compose(available).issue).toBeNull();

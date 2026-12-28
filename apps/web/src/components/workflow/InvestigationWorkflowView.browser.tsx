@@ -17,6 +17,17 @@ import { useWorkflowCreateDialogStore } from "../../workflowCreateDialogStore";
 import { InvestigationWorkflowView } from "./InvestigationWorkflowView";
 import { useContinueWithWorkflow } from "../../lib/continueWithWorkflow";
 import { captureContinuation } from "../../lib/workflowContinuation";
+import { promptLinkScheme } from "../promptLinks/copyPromptLink";
+import { useComposerDraftStore } from "../../composerDraftStore";
+import { toastManager } from "../ui/toast";
+
+const draftId = ThreadId.make("new-draft");
+vi.mock("../../hooks/useCreateProjectBackedDraftThread", () => ({
+  useCreateProjectBackedDraftThread: () => async (projectId: ProjectId) => {
+    useComposerDraftStore.getState().setProjectDraftThreadId(projectId, draftId);
+    return { projectId, threadId: draftId };
+  },
+}));
 
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
@@ -96,7 +107,7 @@ it.each(["navigate", "backend", "newer dialog"])(
   },
 );
 
-it.each(["planning", "document"] as const)(
+it.each(["planning", "document", "thread", "occupied draft"] as const)(
   "offers the pinned synthesis to %s",
   async (destination) => {
     const threadId = ThreadId.make("thread"),
@@ -138,6 +149,40 @@ it.each(["planning", "document"] as const)(
       await page.getByRole("button", { name: "Continue with…" }).click();
       await expect.element(page.getByRole("menuitem", { name: "Feature" })).toBeVisible();
 
+      const items = page
+        .getByRole("menuitem")
+        .elements()
+        .map((element) => element.textContent?.trim());
+      expect(items).toEqual(["New thread", "Feature", "Document"]);
+      if (destination === "occupied draft") {
+        const toast = vi.spyOn(toastManager, "add");
+        try {
+          useComposerDraftStore.getState().setPrompt(draftId, "Unsent instructions");
+          await page.getByRole("menuitem", { name: "New thread" }).click();
+          await vi.waitFor(() =>
+            expect(toast).toHaveBeenCalledWith(
+              expect.objectContaining({
+                description: expect.stringContaining("already has a draft"),
+              }),
+            ),
+          );
+          expect(useComposerDraftStore.getState().draftsByThreadId[draftId]?.prompt).toBe(
+            "Unsent instructions",
+          );
+        } finally {
+          toast.mockRestore();
+        }
+        return;
+      }
+      if (destination === "thread") {
+        await page.getByRole("menuitem", { name: "New thread" }).click();
+        await vi.waitFor(() => {
+          const draft = useComposerDraftStore.getState().draftsByThreadId[draftId];
+          expect(draft?.prompt).toBe(`[Source thread](${promptLinkScheme}://thread/${threadId}) `);
+        });
+        expect(useWorkflowCreateDialogStore.getState().projectId).toBeNull();
+        return;
+      }
       await page
         .getByRole("menuitem", { name: destination === "planning" ? "Feature" : "Document" })
         .click();
@@ -148,6 +193,7 @@ it.each(["planning", "document"] as const)(
         }),
       );
     } finally {
+      useComposerDraftStore.getState().clearProjectDraftThreadById(projectId, draftId);
       useWorkflowCreateDialogStore.getState().close();
       await screen.unmount();
     }

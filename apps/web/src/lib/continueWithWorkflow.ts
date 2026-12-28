@@ -8,6 +8,9 @@ import {
 import { deriveInvestigationWorkflowStatus } from "@t3tools/shared/workflowStatus";
 import { isScratchProject } from "@t3tools/shared/scratchProject";
 import { useLayoutEffect, useRef } from "react";
+import { useNavigate } from "@tanstack/react-router";
+import { hasSendableComposerDraftContent, useComposerDraftStore } from "../composerDraftStore";
+import { useCreateProjectBackedDraftThread } from "../hooks/useCreateProjectBackedDraftThread";
 import { environmentAllows } from "../environmentCapabilities";
 import { ensureNativeApi } from "../nativeApi";
 import { useProfileState } from "../profileState";
@@ -18,6 +21,7 @@ import { useWorkflowCreateDialogStore } from "../workflowCreateDialogStore";
 import { toastManager } from "../components/ui/toast";
 import {
   captureContinuation,
+  sourceThreadReference,
   type ContinuationDestination,
   type WorkflowContinuation,
 } from "./workflowContinuation";
@@ -58,6 +62,8 @@ function readSource(id: ThreadId) {
 type CaptureSource = ReturnType<typeof readSource>;
 let generation = 0;
 export function useContinueWithWorkflow(threadId: ThreadId | null) {
+  const createDraft = useCreateProjectBackedDraftThread();
+  const navigate = useNavigate();
   const current = useRef(0);
   useLayoutEffect(
     () => () => {
@@ -84,21 +90,45 @@ export function useContinueWithWorkflow(threadId: ThreadId | null) {
         toastManager.add({
           id: "workflow-context-" + request,
           type: "info",
-          title: "Loading workflow context…",
+          title: "Loading context…",
         });
     }, 300);
     try {
-      const snapshot = await read(readSource(threadId));
+      const source = readSource(threadId);
+      const validateSource = () => {
+        const scope = readSource(threadId);
+        if (
+          scope.profileId !== source.profileId ||
+          scope.projectId !== source.projectId ||
+          scope.workspaceRoot !== source.workspaceRoot ||
+          scope.environmentId !== source.environmentId
+        )
+          throw new Error("The source workspace changed. Choose the response again.");
+      };
+      if (destination !== "thread") {
+        const snapshot = await read(source);
+        if (stale()) return;
+        validateSource();
+        dialog.openContinuation(destination, snapshot);
+        return;
+      }
+      const reference = sourceThreadReference(threadId);
+      if (!reference) throw new Error("This source thread cannot be referenced.");
+      // New thread reuses the workspace draft. Fill it before navigation, never over user input.
+      const draft = await createDraft(source.projectId, { canNavigate: () => false });
       if (stale()) return;
-      const scope = readSource(threadId);
+      validateSource();
+      const store = useComposerDraftStore.getState();
+      if (!draft || store.getDraftThread(draft.threadId)?.projectId !== source.projectId)
+        throw new Error("Could not open a new thread in this project.");
+      const existing = store.draftsByThreadId[draft.threadId];
       if (
-        scope.profileId !== snapshot.profileId ||
-        scope.projectId !== snapshot.projectId ||
-        scope.workspaceRoot !== snapshot.workspaceRoot ||
-        scope.environmentId !== snapshot.environmentId
+        (existing && hasSendableComposerDraftContent(existing)) ||
+        store.imageImportsByThreadId[draft.threadId]?.pendingCount
       )
-        throw new Error("The source workspace changed. Choose the response again.");
-      dialog.openContinuation(destination, snapshot);
+        throw new Error("This workspace already has a draft. Stash or send it before continuing.");
+      store.setPrompt(draft.threadId, reference + " ");
+      await navigate({ to: "/$threadId", params: { threadId: draft.threadId } });
     } catch (error) {
       if (!stale())
         toastManager.add({

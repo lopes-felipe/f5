@@ -55,9 +55,12 @@ export const documentFixture = () =>
 describe("document prompts", () => {
   it("delivers copied evidence inline to authors and merge without a source tool", () => {
     const result = normalizeReferenceMaterial("Evidence & <code> [other](f5://thread/other)").text;
-    const requirementPrompt =
-      "Use these findings.\n\n" +
-      transferredContext({ investigation: true, request: "Question", result, omitted: [] });
+    const requirementPrompt = transferredContext({
+      investigation: true,
+      request: "Question",
+      result,
+      omitted: [],
+    });
     const workflow = { ...documentFixture(), requirementPrompt };
     const author = buildDocumentAuthorPrompt({
       workflow,
@@ -74,6 +77,7 @@ describe("document prompts", () => {
       })),
       mergeSlot: workflow.branchA.authorSlot,
     });
+    expect(author).toContain("Please write an RFC");
     for (const prompt of [author, merge]) {
       expect(prompt).toContain(requirementPrompt);
       expect(prompt).not.toContain("f5://thread/");

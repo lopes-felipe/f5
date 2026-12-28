@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ThreadId, MessageId, TurnId, InvestigationWorkflowId } from "@t3tools/contracts";
 import { captureContinuation } from "../../lib/workflowContinuation";
+import { referencedThreadIds } from "@t3tools/shared/threadReferences";
 import type { ProviderModelOptions } from "@t3tools/contracts";
 import { READ_ONLY_WORKFLOW_UNCERTIFIED_ANTIGRAVITY_MESSAGE } from "@t3tools/shared/workflowProviders";
 import {
@@ -1908,6 +1909,7 @@ describe("WorkflowCreateDialog", () => {
           "The project list is cleared during reconnect. The previous subscription can deliver a stale snapshot after the new one starts.",
       });
       useStore.setState({
+        threads: [{ id: continuation.threadId, projectId } as import("../../types").Thread],
         investigationWorkflows: [
           {
             id: InvestigationWorkflowId.make("investigation"),
@@ -1927,26 +1929,97 @@ describe("WorkflowCreateDialog", () => {
       try {
         expect(document.body.textContent).not.toContain("Code Review");
         expect(document.body.textContent).not.toContain(continuation.result);
-        await page.getByText("Inspect full response").click();
-        await expect.element(page.getByText(continuation.result)).toBeVisible();
-        await page.getByText("Inspect original request").click();
-        await expect.element(page.getByText(continuation.originalRequest!)).toBeVisible();
+        await page.getByRole("button", { name: "Preview", exact: true }).click();
+        const preview = page.getByLabelText("Workflow input");
+        await expect.element(preview).toHaveTextContent(continuation.result);
+        await expect.element(preview).toHaveTextContent(continuation.originalRequest!);
         expect(nativeApiMocks.createRun).not.toHaveBeenCalled();
         expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
-        if (destination === "document") await page.getByText("Include original request").click();
+        const access = page.getByRole("checkbox", { name: /Allow access to source thread/ });
+        await expect.element(access).toBeChecked();
+        if (destination === "document") {
+          await page.getByText("Include original request").click();
+          await expect.element(access).toBeChecked();
+          await access.click();
+          await expect.element(preview).not.toHaveTextContent(continuation.originalRequest!);
+        }
+        const previewText = preview.element().textContent;
+        expect(previewText).toMatch(
+          destination === "planning" ? /^\[Source thread\]\(/ : /^## Transferred context/,
+        );
         await page.getByRole("button", { name: /Start workflow/ }).click();
         await vi.waitFor(() => expect(nativeApiMocks.createRun).toHaveBeenCalledTimes(1));
         const request = nativeApiMocks.createRun.mock.calls[0]![0];
         expect(request.templateId).toBe("builtin." + destination + ".dual");
         expect(request.input.title).toContain(continuation.title);
         const prompt = "requirementPrompt" in request.input && request.input.requirementPrompt;
+        expect(prompt).toBe(previewText);
         expect(prompt).toBeTypeOf("string");
         expect(prompt).toContain(continuation.result);
+        expect(referencedThreadIds([String(prompt)])).toEqual(
+          destination === "planning" ? [continuation.threadId] : [],
+        );
         if (destination === "planning") expect(prompt).toContain(continuation.originalRequest);
         else expect(prompt).not.toContain(continuation.originalRequest);
       } finally {
         await screen.unmount();
         await page.viewport(1280, 900);
+      }
+    },
+  );
+  it.each(["planning", "document"] as const)(
+    "can reference a conversation without an initiating request in %s",
+    async (destination) => {
+      const project = useStore.getState().projects[0]!;
+      const continuation = captureContinuation({
+        kind: "conversation",
+        selection: "message",
+        threadId: ThreadId.make("conversation"),
+        messageId: MessageId.make("answer"),
+        turnId: TurnId.make("turn"),
+        projectId: project.id,
+        workspaceRoot: project.cwd,
+        environmentId: "local",
+        profileId: null,
+        title: "Upload",
+        completedAt: "2026-12-27T16:32:00Z",
+        originalRequest: null,
+        result: "Retry failed parts. [Other](f5://thread/other)",
+      });
+      useStore.setState({
+        threads: [
+          { id: continuation.threadId, projectId: project.id } as import("../../types").Thread,
+        ],
+      });
+      const screen = await renderWithQueryClient(
+        <WorkflowCreateDialog
+          open
+          projectId={project.id}
+          continuation={continuation}
+          destination={destination}
+          onOpenChange={() => {}}
+        />,
+      );
+      try {
+        expect(page.getByText("Include original request").elements()).toHaveLength(0);
+        const access = page.getByRole("checkbox", { name: /Allow access to source thread/ });
+        await expect.element(access).toBeChecked();
+        if (destination === "planning") {
+          await access.click();
+          await page.getByRole("button", { name: "Document", exact: true }).click();
+          await expect.element(access).not.toBeChecked();
+          await page.getByRole("button", { name: "Feature", exact: true }).click();
+        }
+        await page.getByRole("button", { name: /Start workflow/ }).click();
+        await vi.waitFor(() => expect(nativeApiMocks.createRun).toHaveBeenCalledTimes(1));
+        const { input } = nativeApiMocks.createRun.mock.calls[0]![0];
+        const prompt = "requirementPrompt" in input ? input.requirementPrompt : "";
+        expect(prompt).toContain(continuation.result);
+        expect(referencedThreadIds([prompt])).toEqual(
+          destination === "document" ? [continuation.threadId] : [],
+        );
+      } finally {
+        await screen.unmount();
       }
     },
   );
@@ -1976,21 +2049,16 @@ describe("WorkflowCreateDialog", () => {
         ],
       });
       const close = vi.fn();
-      function Draft() {
-        const [attached, setAttached] = useState(true);
-        return (
-          <WorkflowCreateDialog
-            open
-            projectId={projectId}
-            destination="document"
-            continuation={attached ? snapshot : null}
-            onRemoveContinuation={() => setAttached(false)}
-            onOpenChange={close}
-          />
-        );
-      }
       await page.viewport(1250, 940);
-      const screen = await renderWithQueryClient(<Draft />);
+      const screen = await renderWithQueryClient(
+        <WorkflowCreateDialog
+          open
+          projectId={projectId}
+          destination="document"
+          continuation={snapshot}
+          onOpenChange={close}
+        />,
+      );
       try {
         const include = page.getByText("Include original request");
         await vi.waitFor(() =>
@@ -2004,31 +2072,20 @@ describe("WorkflowCreateDialog", () => {
         await page.getByRole("button", { name: "Feature", exact: true }).click();
         await typeRequirementPrompt("Focus on resumable uploads");
         expect(document.body.textContent).not.toContain(snapshot.result);
-        const inspect = page.getByText("Inspect full response");
-        await inspect.click();
-        await expect.element(page.getByText(snapshot.result)).toBeVisible();
-        await inspect.click();
+        const preview = page.getByRole("button", { name: "Preview", exact: true });
+        await preview.click();
+        const input = page.getByLabelText("Workflow input");
+        await expect.element(input).toHaveTextContent(snapshot.result);
+        await expect.element(input).toHaveTextContent("Focus on resumable uploads");
+        expect(page.getByRole("button", { name: "Remove", exact: true }).elements()).toHaveLength(
+          0,
+        );
+        expect(document.body.textContent).not.toContain("Latest completed response");
+        await preview.click();
         await vi.waitFor(() => expect(document.body.textContent).not.toContain(snapshot.result));
-        if (selection === "message") {
-          await page.getByRole("button", { name: "Remove", exact: true }).click();
-          await expect.element(page.getByText("Investigation", { exact: true })).toBeVisible();
-          expect(document.body.textContent).not.toContain(snapshot.result);
-          await page.getByRole("button", { name: /Start workflow/ }).click();
-          await vi.waitFor(() =>
-            expect(nativeApiMocks.createWorkflow).toHaveBeenCalledWith(
-              expect.objectContaining({ requirementPrompt: "Focus on resumable uploads" }),
-            ),
-          );
-        } else {
-          await page.getByText("Close and choose another response").click();
-          expect(close).toHaveBeenCalledWith(false);
-          expect(navigateMock).toHaveBeenCalledWith(
-            expect.objectContaining({
-              search: { timelineEntryId: snapshot.messageId, timelineEntryKind: "message" },
-            }),
-          );
-          expect(nativeApiMocks.createRun).not.toHaveBeenCalled();
-        }
+        await page.getByRole("button", { name: "Cancel" }).click();
+        expect(close).toHaveBeenCalledWith(false);
+        expect(nativeApiMocks.createRun).not.toHaveBeenCalled();
       } finally {
         await screen.unmount();
         await page.viewport(1280, 900);
@@ -2191,7 +2248,16 @@ describe("WorkflowCreateDialog", () => {
       await expect.element(page.getByText(/before retrying/)).toBeVisible();
       expect(nativeApiMocks.createRun).toHaveBeenCalledTimes(1);
       expect(close).not.toHaveBeenCalled();
-      expect(document.body.textContent).toContain(continuation.result);
+      await expect
+        .element(page.getByRole("checkbox", { name: /Allow access to source thread/ }))
+        .toBeDisabled();
+      expect(
+        referencedThreadIds([nativeApiMocks.createWorkflow.mock.calls[0]![0].requirementPrompt]),
+      ).toEqual([]);
+      await page.getByRole("button", { name: "Preview", exact: true }).click();
+      await expect
+        .element(page.getByLabelText("Workflow input"))
+        .toHaveTextContent(continuation.result);
       useProfileState.setState({ mismatch: true });
       await vi.waitFor(() => expect(close).toHaveBeenCalledWith(false));
     } finally {

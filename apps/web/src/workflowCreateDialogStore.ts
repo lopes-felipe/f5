@@ -1,15 +1,12 @@
 import { type ProjectId } from "@t3tools/contracts";
 import { create } from "zustand";
-import type { WorkflowContinuation, ContinuationDestination } from "./lib/workflowContinuation";
+import type { WorkflowContinuation, WorkflowDestination } from "./lib/workflowContinuation";
 
 interface WorkflowCreateDialogStore {
   revision: number;
   continuation: WorkflowContinuation | null;
-  destination: ContinuationDestination | null;
-  openContinuation: (
-    destination: ContinuationDestination,
-    continuation: WorkflowContinuation,
-  ) => void;
+  destination: WorkflowDestination | null;
+  openContinuation: (destination: WorkflowDestination, continuation: WorkflowContinuation) => void;
   removeContinuation: () => void;
   projectId: ProjectId | null;
   /**

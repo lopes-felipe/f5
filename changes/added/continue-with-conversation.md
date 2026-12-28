@@ -1,1 +1,2 @@
-- Start a Feature or Document workflow from a selected conversation response or the latest completed reply.
+- Start a new thread with a reference to the source conversation or preview a completed reply in a Feature or Document workflow.
+- Continue with… lets workflow agents read the source conversation or RCA Synthesis thread by default. Turn off **Allow access to source thread** to share only the copied context.

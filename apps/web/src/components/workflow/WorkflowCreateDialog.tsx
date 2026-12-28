@@ -94,8 +94,9 @@ import {
   continuationTitle,
   continuationSections,
   composeContinuation,
+  defaultIncludeRequest,
   type WorkflowContinuation,
-  type ContinuationDestination,
+  type WorkflowDestination,
 } from "../../lib/workflowContinuation";
 import {
   getWorkflowSlotDefaults,
@@ -291,7 +292,7 @@ function continuationScope(state: AppState, source: WorkflowContinuation, projec
 
 interface WorkflowCreateDialogProps {
   continuation?: WorkflowContinuation | null;
-  destination?: ContinuationDestination | null;
+  destination?: WorkflowDestination | null;
   onRemoveContinuation?: () => void;
   open: boolean;
   projectId: ProjectId;
@@ -336,9 +337,14 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
     };
   }, [source, generation, configuredGeneration, reloadConfig, profileInvalid]);
   const [includeRequest, setIncludeRequest] = useState(
-    source?.kind === "investigation" || source?.selection === "latest",
+    source ? defaultIncludeRequest(source) : false,
   );
   const sections = useMemo(() => (source ? continuationSections(source) : null), [source]);
+  const [allowSourceAccess, setAllowSourceAccess] = useState(true);
+  const sourceAvailable = useStore((state) =>
+    Boolean(source && sections?.sourceReference && selectThreadById(state, source.threadId)),
+  );
+  const referenceSource = allowSourceAccess && sourceAvailable;
   const visibleTypes: readonly WorkflowTypeValue[] = source
     ? continuationDestinations
     : WORKFLOW_TYPE_ORDER;
@@ -613,9 +619,10 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
             workflowType === "document",
             requirementPrompt,
             attachedFilePaths,
+            referenceSource,
           )
         : null,
-    [sections, includeRequest, workflowType, requirementPrompt, attachedFilePaths],
+    [sections, includeRequest, workflowType, requirementPrompt, attachedFilePaths, referenceSource],
   );
   const submittedBriefLength =
     composed?.prompt.length ??
@@ -1182,6 +1189,7 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
           (profile.active?.id ?? null) !== source.profileId ||
           generation !== state.backendGeneration ||
           configuredGeneration !== generation ||
+          (referenceSource && !selectThreadById(state, source.threadId)) ||
           continuationScope(state, source, props.projectId) !== "ready"
         )
           throw new Error("The workspace changed. Check the project and try again.");
@@ -1215,6 +1223,7 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
             workflowType === "document",
             requirementPrompt,
             attachedFilePathsSnapshot,
+            referenceSource,
           )
         : null;
       if (finalContext?.issue) throw new Error(finalContext.issue);
@@ -1534,9 +1543,11 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
                     source={source}
                     include={includeRequest}
                     onInclude={setIncludeRequest}
+                    sourceAvailable={sourceAvailable}
+                    allowSourceAccess={referenceSource}
+                    onAllowSourceAccess={setAllowSourceAccess}
                     disabled={submitting}
-                    onRemove={() => props.onRemoveContinuation?.()}
-                    onClose={() => props.onOpenChange(false)}
+                    prompt={composed.prompt}
                   />
                   {scope === "unavailable" && (
                     <p role="status">Waiting for the project to reconnect.</p>

@@ -13138,16 +13138,15 @@ describe("ChatView timeline (full app)", () => {
         },
       });
       try {
-        await page.getByRole("button", { name: "Thread actions", exact: true }).click();
-        await expect.element(page.getByRole("menu")).toBeVisible();
-        expect(page.getByText("Continue with…").elements()).toHaveLength(0);
+        await expect.element(page.getByRole("button", { name: "Display density" })).toBeVisible();
+        expect(page.getByRole("button", { name: "Continue with…" }).elements()).toHaveLength(0);
       } finally {
         await mounted.cleanup();
       }
     },
   );
 
-  it("continues from the pinned RCA in Thread actions even after later replies", async () => {
+  it("continues from the pinned RCA in the header even after later replies", async () => {
     const snapshot = createSnapshotWithRichAssistantTarget();
     const id = MessageId.make("msg-assistant-rich-target");
     const turnId = TurnId.make("turn-rich-assistant-target");
@@ -13190,8 +13189,7 @@ describe("ChatView timeline (full app)", () => {
     try {
       await expect.element(page.getByTestId("composer-editor")).toBeVisible();
       useStore.setState({ investigationWorkflows: [summary] });
-      await page.getByRole("button", { name: "Thread actions", exact: true }).click();
-      await page.getByRole("menuitem", { name: "Continue with…" }).hover();
+      await page.getByRole("button", { name: "Continue with…" }).click();
       await page.getByRole("menuitem", { name: "Feature" }).click();
       await vi.waitFor(() =>
         expect(useWorkflowCreateDialogStore.getState().continuation).toMatchObject({
@@ -13252,6 +13250,8 @@ describe("ChatView timeline (full app)", () => {
   });
 
   it.each([
+    ["Thread", "New thread"],
+    ["Message", "New thread"],
     ["Thread", "Feature"],
     ["Thread", "Document"],
     ["Message", "Feature"],
@@ -13300,48 +13300,47 @@ describe("ChatView timeline (full app)", () => {
       },
     });
     try {
-      const checkReturn = menu === "Thread" && destination === "Feature";
-      const selector = '[data-message-id="msg-assistant-rich-target"]';
-      if (checkReturn) {
-        await waitForTimelineScrollToSettle();
-        const scroller = document.querySelector<HTMLElement>(
-          '[data-slot="messages-scroll-container"]',
-        )!;
-        scroller.scrollTop = 0;
-        await vi.waitFor(() => {
-          const row = document.querySelector<HTMLElement>(selector);
-          expect(row && isElementVisibleWithinContainer(row, scroller)).toBeFalsy();
-        });
+      if (destination === "New thread")
+        useComposerDraftStore.getState().setPrompt(THREAD_ID, "Keep this draft");
+      if (menu === "Thread") {
+        await page.getByRole("button", { name: "Continue with…" }).click();
+      } else {
+        await openRichAnswerActions();
+        await page.getByRole("menuitem", { name: "Continue with…" }).hover();
       }
-      if (menu === "Thread")
-        await page.getByRole("button", { name: "Thread actions", exact: true }).click();
-      else await openRichAnswerActions();
-      await page.getByRole("menuitem", { name: "Continue with…" }).hover();
       await expect
         .element(page.getByRole("menuitem", { name: destination, exact: true }))
         .toBeVisible();
       expect(requests).toHaveLength(0);
       await page.getByRole("menuitem", { name: destination, exact: true }).click();
-      await vi.waitFor(() =>
-        expect(useWorkflowCreateDialogStore.getState()).toMatchObject({
-          destination: destination === "Feature" ? "planning" : "document",
-          continuation: {
-            selection: menu === "Thread" ? "latest" : "message",
-            result: message.text,
-            originalRequest: "First question",
-          },
-        }),
-      );
-      expect(requests).toEqual([menu === "Thread" ? null : message.id]);
-      expect(getDispatchCommandRequests("thread.turn.start")).toHaveLength(0);
-      if (checkReturn) {
-        await page.getByText("Close and choose another response").click();
-        await waitForTimelineRowVisible(
-          selector,
-          "Return to the selected answer from another scroll position",
+      if (destination === "New thread") {
+        await vi.waitFor(() => {
+          const store = useComposerDraftStore.getState();
+          const id = store.getDraftThreadByProjectId(PROJECT_ID)?.threadId;
+          expect(id).toBeTruthy();
+          const draft = store.draftsByThreadId[id!]!.prompt;
+          expect(draft).toBe(`[Source thread](${promptLinkScheme}://thread/${THREAD_ID}) `);
+          expect(store.draftsByThreadId[THREAD_ID]?.prompt).toBe("Keep this draft");
+        });
+        await vi.waitFor(() =>
+          expect(document.querySelector("[data-composer-thread-reference]")).toBeTruthy(),
         );
         expect(useWorkflowCreateDialogStore.getState().projectId).toBeNull();
-      }
+      } else
+        await vi.waitFor(() =>
+          expect(useWorkflowCreateDialogStore.getState()).toMatchObject({
+            destination: destination === "Feature" ? "planning" : "document",
+            continuation: {
+              selection: menu === "Thread" ? "latest" : "message",
+              result: message.text,
+              originalRequest: "First question",
+            },
+          }),
+        );
+      expect(requests).toEqual(
+        destination === "New thread" ? [] : [menu === "Thread" ? null : message.id],
+      );
+      expect(getDispatchCommandRequests("thread.turn.start")).toHaveLength(0);
     } finally {
       useWorkflowCreateDialogStore.getState().close();
       await mounted.cleanup();

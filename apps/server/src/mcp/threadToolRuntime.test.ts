@@ -1,4 +1,5 @@
 import { assert, it } from "@effect/vitest";
+import { formatThreadReference } from "@t3tools/shared/threadReferences";
 import {
   normalizeReferenceMaterial,
   transferredContext,
@@ -158,22 +159,21 @@ layer("thread_read", (it) => {
     }),
   );
 
-  it.effect("authorizes workflow stages for references in the human request", () =>
+  it.effect("authorizes the source only when the workflow includes its explicit reference", () =>
     Effect.gen(function* () {
       const model = baseModel();
-      const t = yield* setup({
+      const copy = transferredContext({
+        request: normalizeReferenceMaterial("[Source](f5://thread/source)").text,
+        investigation: false,
+        omitted: [],
+        result: normalizeReferenceMaterial("[foreign](f5-dev://thread/foreign)").text,
+      });
+      const workflowModel = (requirementPrompt: string): OrchestrationReadModel => ({
         ...model,
         planningWorkflows: [
           {
             deletedAt: null,
-            requirementPrompt:
-              "Plan from [Source](f5://thread/source)\n\n" +
-              transferredContext({
-                request: null,
-                investigation: false,
-                omitted: [],
-                result: normalizeReferenceMaterial("[foreign](f5-dev://thread/foreign)").text,
-              }),
+            requirementPrompt,
             branchA: { authorThreadId: "stage", reviews: [] },
             branchB: { authorThreadId: null, reviews: [] },
             merge: { threadId: null },
@@ -181,11 +181,18 @@ layer("thread_read", (it) => {
             implementation: null,
           } as unknown as PlanningWorkflow,
         ],
-      } as OrchestrationReadModel);
-      assert.deepInclude(yield* t.read({ threadId: "foreign" }, ThreadId.makeUnsafe("stage")), {
+      });
+      const stage = ThreadId.makeUnsafe("stage");
+      const t = yield* setup(workflowModel("Plan\n\n" + copy));
+      assert.deepInclude(yield* t.read({ threadId: "source" }, stage), {
         reason: "not_referenced",
       });
-      const result = yield* t.read({ threadId: "source" }, ThreadId.makeUnsafe("stage"));
+      const reference = formatThreadReference({ threadId: SOURCE, title: "Source thread" });
+      t.setModel(workflowModel("Plan\n\n" + reference + "\n\n" + copy));
+      assert.deepInclude(yield* t.read({ threadId: "foreign" }, stage), {
+        reason: "not_referenced",
+      });
+      const result = yield* t.read({ threadId: "source" }, stage);
       assert.deepInclude(result, {
         ok: true,
         threadId: ThreadId.makeUnsafe("source"),

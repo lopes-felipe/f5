@@ -1,1 +1,1 @@
-- Start a Feature or Document workflow from a completed investigation or its RCA Synthesis thread and inspect the pinned synthesis on demand.
+- Reference a completed investigation’s synthesis thread in a new chat or copy the pinned synthesis into a Feature or Document workflow.

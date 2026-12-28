@@ -8,17 +8,20 @@ import {
   type InvestigationWorkflowId,
 } from "@t3tools/contracts";
 import { isImageOnlyBootstrapPrompt } from "@t3tools/shared/composerSendText";
+import { formatThreadReference, isThreadReferenceId } from "@t3tools/shared/threadReferences";
 import {
   normalizeReferenceMaterial,
   transferredContext,
   continuationReferenceIssue,
 } from "@t3tools/shared/workflowContinuation";
 import { recallablePrompt } from "../components/chat/composer/promptHistory";
+import { promptLinkScheme } from "../components/promptLinks/copyPromptLink";
 import { deriveDisplayedUserMessageState } from "./terminalContext";
 import { appendAttachedFilesToPrompt } from "./attachedFiles";
 
 export const continuationDestinations = ["planning", "document"] as const;
-export type ContinuationDestination = (typeof continuationDestinations)[number];
+export type WorkflowDestination = (typeof continuationDestinations)[number];
+export type ContinuationDestination = "thread" | WorkflowDestination;
 type Source = Readonly<{
   projectId: ProjectId;
   environmentId: string;
@@ -98,6 +101,21 @@ export function continuationTitle(source: WorkflowContinuation, label: string) {
     .trimEnd();
 }
 
+export function defaultIncludeRequest(source: WorkflowContinuation) {
+  return source.kind === "investigation" || source.selection === "latest";
+}
+
+export function sourceThreadReference(threadId: ThreadId) {
+  // Only the captured identity can grant access. Keep the source title out of the prompt.
+  return isThreadReferenceId(threadId)
+    ? formatThreadReference({
+        threadId,
+        title: "Source thread",
+        scheme: promptLinkScheme,
+      })
+    : null;
+}
+
 export function continuationSections(source: WorkflowContinuation) {
   const format = (request: string | null) =>
     transferredContext({
@@ -108,6 +126,7 @@ export function continuationSections(source: WorkflowContinuation) {
     });
   const resultOnly = format(null);
   return {
+    sourceReference: sourceThreadReference(source.threadId),
     resultOnly,
     withRequest: source.originalRequest ? format(source.originalRequest) : resultOnly,
   };
@@ -119,18 +138,17 @@ export function composeContinuation(
   document: boolean,
   instructions: string,
   paths: readonly string[],
+  allowSourceAccess: boolean,
 ) {
   const limit = document
     ? DOCUMENT_WORKFLOW_BRIEF_MAX_CHARS
     : PLANNING_WORKFLOW_REQUIREMENT_MAX_CHARS;
-  const defaultInstruction = document
-    ? "Prepare the selected document using the supplied reference material."
-    : "Prepare a feature implementation plan using the supplied reference material.";
-  const prefix = instructions.trim() || defaultInstruction;
-  const prompt = appendAttachedFilesToPrompt(
-    prefix + "\n\n" + (includeRequest ? sections.withRequest : sections.resultOnly),
-    paths,
-  ).trim();
+  // The workflow's author prompt already specifies the task.
+  const prefix = [instructions.trim(), allowSourceAccess && sections.sourceReference]
+    .filter(Boolean)
+    .join("\n\n");
+  const context = includeRequest ? sections.withRequest : sections.resultOnly;
+  const prompt = appendAttachedFilesToPrompt(prefix ? prefix + "\n\n" + context : context, paths);
   const excess = prompt.length - limit;
   const saving = includeRequest ? sections.withRequest.length - sections.resultOnly.length : 0;
   const issue =
@@ -138,9 +156,9 @@ export function composeContinuation(
       ? [
           excess + (excess === 1 ? " character" : " characters") + " over the input limit.",
           saving ? "Excluding the original request saves " + saving + " characters." : "",
-          sections.resultOnly.length + 3 > limit
-            ? "The complete result cannot fit this workflow. Change type or remove context."
-            : "Shorten instructions or remove attachments.",
+          sections.resultOnly.length > limit
+            ? "The response alone exceeds the limit. Choose a shorter response."
+            : "Shorten instructions, remove attachments or turn off source access.",
         ]
           .filter(Boolean)
           .join(" ")

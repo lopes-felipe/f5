@@ -225,9 +225,12 @@ describe("workflowPrompts", () => {
 
   it("delivers copied evidence inline to authors and merge without a source tool", () => {
     const result = normalizeReferenceMaterial("Evidence & <code> [other](f5://thread/other)").text;
-    const requirementPrompt =
-      "Use these findings.\n\n" +
-      transferredContext({ investigation: true, request: "Question", result, omitted: [] });
+    const requirementPrompt = transferredContext({
+      investigation: true,
+      request: "Question",
+      result,
+      omitted: [],
+    });
     const workflow = { ...makeWorkflow(), requirementPrompt };
     const author = buildAuthorPrompt({
       workflow,
@@ -244,6 +247,7 @@ describe("workflowPrompts", () => {
       })),
       mergeSlot: workflow.branchA.authorSlot,
     });
+    expect(author).toContain("Please create a detailed implementation plan");
     for (const prompt of [author, merge]) {
       expect(prompt).toContain(requirementPrompt);
       expect(prompt).not.toContain("f5://thread/");
