@@ -117,9 +117,22 @@ describe("NativeRuntimePanel", () => {
       receive({ ...delta, sequence: 1, text: "Older" });
       receive({ ...delta, sessionGeneration: 0, sequence: 3, text: "Stale" });
       await expect.element(page.getByText("Provisional")).toBeVisible();
+      mocks.list.mockResolvedValue([
+        {
+          threadId,
+          operationId: "aside",
+          generation: 1,
+          command: { kind: "aside", question: "Why?" },
+          state: "completed",
+          result: { text: "Saved answer" },
+          createdAt: at,
+          updatedAt: at,
+        },
+      ]);
       receive({ ...delta, sequence: 3, text: "" });
       receive({ ...delta, sequence: 4, text: "Too late" });
       await expect.element(page.getByText("Provisional")).not.toBeInTheDocument();
+      await expect.element(page.getByText("Saved answer")).toBeVisible();
       expect(page.getByText("Too late").all()).toHaveLength(0);
     } finally {
       await screen.unmount();

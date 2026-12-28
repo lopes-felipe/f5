@@ -5947,17 +5947,19 @@ describe("Release 5 native operations", () => {
     const saved = vi.fn(async (_id: unknown, publish: () => void) => {
       publish();
       notify(9, "too late");
+      await manager.interruptTurn(asideInput.threadId);
+      throw new Error("confirmation failed");
     });
     await expect(
       manager.executeNativeOperation(asideInput, undefined, undefined, onText, saved),
-    ).resolves.toMatchObject({ text: null });
+    ).resolves.toMatchObject({ text: null, persistenceWarning: expect.any(String) });
     expect(sendRequest).toHaveBeenCalledWith(
       context,
       "thread/sample",
       expect.objectContaining({ stream: true, effort: "low" }),
     );
     expect(saved).toHaveBeenCalledOnce();
-    expect(onText.mock.calls).toEqual([["provisional"], [""]]);
+    expect(onText.mock.calls).toEqual([["provisional"]]);
   });
   it.each(["completed", "failed", "interrupted"])(
     "samples a %s turn without a turn/start",

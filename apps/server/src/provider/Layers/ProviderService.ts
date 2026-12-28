@@ -2291,6 +2291,13 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
           import("@t3tools/contracts").NativeOperationRecord,
           import("../Errors.ts").ProviderServiceError
         >();
+        let streamed = false;
+        const preview = onText
+          ? (text: string) => {
+              streamed = true;
+              onText(text);
+            }
+          : undefined;
         const execution = nativeCoordinator
           .execute(input, {
             ...(background
@@ -2310,6 +2317,8 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                 }
               : {}),
             validate: Effect.gen(function* () {
+              if (input.command.kind === "aside" && !asidePersistence.isActive())
+                return yield* nativeError("Aside persistence is unavailable.");
               yield* assertSessionAction({
                 threadId: input.threadId,
                 action,
@@ -2352,20 +2361,15 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
               ),
             ),
             dispatch: Effect.suspend(() =>
-              routed.adapter.executeNativeOperation!(
-                input,
-                undefined,
-                onText,
-                asidePersistence.publish,
-              ),
+              routed.adapter.executeNativeOperation!(input, undefined, preview, asidePersistence),
             ),
             dispatchWithReceipt: (receipt) =>
               Effect.suspend(() =>
                 routed.adapter.executeNativeOperation!(
                   input,
                   (value) => Effect.runPromise(receipt(value)),
-                  onText,
-                  asidePersistence.publish,
+                  preview,
+                  asidePersistence,
                 ),
               ),
           })
@@ -2376,6 +2380,11 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
               "ProviderService.nativeOperation",
             ),
             Effect.mapError(nativeError),
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (streamed) onText?.("");
+              }),
+            ),
           );
         if (!background) return yield* execution;
         yield* execution.pipe(

@@ -85,6 +85,7 @@ export function NativeRuntimePanel(props: NativeRuntimePanelProps) {
 function NativeRuntimePanelContent(props: NativeRuntimePanelProps) {
   const [open, setOpen] = useState(false);
   const { threadId, capabilities, activities } = props;
+  const [expandedAsides, setExpandedAsides] = useState<Record<string, boolean>>({});
   const [provisional, setProvisional] = useState<NativeAsideDelta | null>(null);
   const [records, setRecords] = useState<readonly NativeOperationRecord[]>([]);
   const [tasks, setTasks] = useState<readonly ThreadBackgroundWorkEntry[]>([]);
@@ -135,6 +136,7 @@ function NativeRuntimePanelContent(props: NativeRuntimePanelProps) {
     let latest: NativeAsideDelta | undefined;
     const retired = new Set<string>();
     setProvisional(null);
+    setExpandedAsides({});
     const unsubscribe = readNativeApi()?.nativeOperations?.onAsideDelta?.((delta) => {
       if (delta.threadId !== threadId || delta.sessionGeneration !== capabilities?.generation)
         return;
@@ -491,12 +493,23 @@ function NativeRuntimePanelContent(props: NativeRuntimePanelProps) {
                     {record.command.kind === "aside" && (
                       <details
                         open={
-                          record.operationId === provisional?.operationId && !!provisional.text
-                            ? true
-                            : undefined
+                          expandedAsides[record.operationId] ??
+                          (record.operationId === provisional?.operationId &&
+                            record.generation === provisional.sessionGeneration &&
+                            ["requested", "dispatched", "running"].includes(record.state))
                         }
+                        onToggle={(event) => {
+                          const expanded = event.currentTarget.open;
+                          setExpandedAsides((previous) => ({
+                            ...previous,
+                            [record.operationId]: expanded,
+                          }));
+                        }}
                       >
                         <summary>Aside: {record.command.question}</summary>
+                        {typeof object(record.result).persistenceWarning === "string" && (
+                          <p>{String(object(record.result).persistenceWarning)}</p>
+                        )}
                         <p className="whitespace-pre-wrap">
                           {String(
                             object(record.result).text ??

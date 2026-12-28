@@ -4,32 +4,34 @@ import type { EventId } from "@t3tools/contracts";
 // when both the usage fact and activity have committed. Never store the text here.
 export function createAsidePersistence() {
   const pending = new Map<EventId, (saved: boolean) => void>();
-  let active = false;
+  let activations = 0;
   function settle(id: EventId, saved: boolean) {
     pending.get(id)?.(saved);
   }
   return {
     settle,
+    isActive: () => activations > 0,
     activate() {
-      active = true;
+      activations++;
+      let stopped = false;
       return () => {
-        active = false;
+        if (stopped) return;
+        stopped = true;
+        if (--activations > 0) return;
         for (const finish of pending.values()) finish(false);
       };
     },
     async publish(id: EventId, publish: () => void, signal?: AbortSignal) {
       signal?.throwIfAborted();
-      if (!active) throw new Error("Aside persistence is unavailable.");
+      if (!activations) {
+        publish();
+        throw new Error("Aside persistence is unavailable.");
+      }
       if (pending.has(id)) throw new Error("Duplicate aside event.");
       return new Promise<void>((resolve, reject) => {
         const cleanup = () => {
           pending.delete(id);
           clearTimeout(timer);
-          signal?.removeEventListener("abort", abort);
-        };
-        const abort = () => {
-          cleanup();
-          reject(signal?.reason);
         };
         const timer = setTimeout(() => settle(id, false), 30_000);
         timer.unref();
@@ -38,7 +40,7 @@ export function createAsidePersistence() {
           if (saved) resolve();
           else reject(new Error("Could not confirm that the aside and its usage were saved."));
         });
-        signal?.addEventListener("abort", abort, { once: true });
+        // Publication is irrevocable. A late cancellation cannot undo it.
         try {
           publish();
         } catch (cause) {
