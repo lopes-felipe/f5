@@ -1,4 +1,5 @@
 import { resetDate } from "../usage/accountUsageJson.ts";
+import { codexSpendWindow } from "../usage/codexSpend.ts";
 import type { ProviderUsageWindow, RuntimeUsageLimit, UsageAccount } from "@t3tools/contracts";
 import { CLAUDE_MONTHLY_SPEND_WINDOW_KEY } from "@t3tools/shared/usageLimit";
 /** Provider reset timestamps are epoch seconds; never render an invalid date. */
@@ -185,6 +186,8 @@ export function resolveAccountUsageLimit(
   options: { readonly model?: string | undefined } = {},
 ): RuntimeUsageLimit {
   const windows: RuntimeUsageLimit["windows"][number][] = [];
+  const replaced = new Set<string>();
+  let spendClearedAt: string | undefined;
   for (const section of account.sections) {
     if (
       section.outcome !== "available" ||
@@ -201,7 +204,17 @@ export function resolveAccountUsageLimit(
       }
     } else if (section.kind === "codex-limits") {
       for (const bucket of section.snapshot.data.rateLimits) {
+        const spend = codexSpendWindow(bucket);
+        if (spend) {
+          const { id, matchingIds, label, resetsAt } = spend;
+          for (const matchingId of matchingIds) replaced.add(matchingId);
+          if (spend.reached) windows.push({ id, label, resetsAt });
+          else if (limit.windows.some((window) => matchingIds.includes(window.id)))
+            spendClearedAt = section.snapshot.fetchedAt;
+        }
         for (const name of ["primary", "secondary", "individual"] as const) {
+          if (name === "individual" && spend?.matchingIds.includes(`${bucket.id}:individual`))
+            continue;
           const window = bucket[name];
           if (window && window.usedPercent >= 100)
             windows.push({
@@ -221,12 +234,16 @@ export function resolveAccountUsageLimit(
       );
     }
   }
-  if (!windows.length) return limit;
+  if (!windows.length && !spendClearedAt) return limit;
   // Preserve unknown exhausted windows reported by the provider; a missing
   // account bucket cannot prove that a window has reset.
-  const byId = new Map(limit.windows.map((window) => [window.id, window]));
+  const byId = new Map(
+    limit.windows.filter((window) => !replaced.has(window.id)).map((window) => [window.id, window]),
+  );
   for (const window of windows)
     byId.set(window.id, { ...window, label: window.label ?? byId.get(window.id)?.label ?? null });
   const merged = [...byId.values()];
-  return usageLimitFromWindows(merged, limit.evidence, "account");
+  const resolved = usageLimitFromWindows(merged, limit.evidence, "account");
+  // With the last blocker cleared, the observation time is the earliest safe retry.
+  return !merged.length && spendClearedAt ? { ...resolved, resetsAt: spendClearedAt } : resolved;
 }

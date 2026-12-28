@@ -125,7 +125,7 @@ export function quotaPaceLabel(pace: QuotaPace): string {
   return pace.deltaPoints > 0 ? `${points} pts ahead of pace` : `${points} pts under pace`;
 }
 
-function epochSecondsToIso(value: number | null): string | null {
+export function epochSecondsToIso(value: number | null): string | null {
   if (value === null) return null;
   const date = new Date(value * 1000);
   return Number.isFinite(date.getTime()) ? date.toISOString() : null;

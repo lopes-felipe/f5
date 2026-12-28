@@ -1305,7 +1305,7 @@ export const makeCodexAdapter = (options?: CodexAdapterLiveOptions) =>
     >();
     const limitsByThread = new Map<
       string,
-      Map<string, { snapshot: CodexLimitSnapshot; observedAt: string }>
+      Map<string, { snapshot: CodexLimitSnapshot; observedAt: string; spendObservedAt: string }>
     >();
 
     yield* Effect.acquireRelease(
@@ -1616,8 +1616,13 @@ export const makeCodexAdapter = (options?: CodexAdapterLiveOptions) =>
                   : undefined;
               if (event.method === "turn/completed") terminalFailureByThread.delete(key);
               if (event.method === "account/rateLimits/updated") {
-                const snapshot = asObject(asObject(event.payload)?.rateLimits);
-                if (snapshot) {
+                const payload = asObject(event.payload);
+                const snapshot = asObject(payload?.rateLimits);
+                if (
+                  snapshot &&
+                  snapshot.usageUnavailable !== true &&
+                  payload?.usageUnavailable !== true
+                ) {
                   const buckets = limitsByThread.get(key) ?? new Map();
                   const limitKey =
                     typeof snapshot.limitId === "string" ? snapshot.limitId : "codex";
@@ -1626,7 +1631,15 @@ export const makeCodexAdapter = (options?: CodexAdapterLiveOptions) =>
                     snapshot as CodexLimitSnapshot,
                   );
                   if (merged)
-                    buckets.set(limitKey, { snapshot: merged, observedAt: event.createdAt });
+                    buckets.set(limitKey, {
+                      snapshot: merged,
+                      observedAt: event.createdAt,
+                      spendObservedAt:
+                        snapshot.individualLimit !== undefined ||
+                        snapshot.spendControlReached !== undefined
+                          ? event.createdAt
+                          : (buckets.get(limitKey)?.spendObservedAt ?? event.createdAt),
+                    });
                   limitsByThread.set(key, buckets);
                 }
               }
