@@ -2704,7 +2704,13 @@ describe("WorkflowService", () => {
     expect(reviewFeedbackForPinnedTurn(thread, "missing-turn", null)).toBeNull();
   });
   it("creates document authors read-only with a distinct default reader and no worktree", async () => {
-    harness = await createHarness(makeReadModel({}));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    harness = await createHarness(makeReadModel({}), {
+      dispatchDefect: (command) => {
+        if (command.type === "thread.turn.start") vi.setSystemTime(Date.now() + 1000);
+        return null;
+      },
+    });
     const base = makeWorkflow();
     await Effect.runPromise(
       harness.service.createWorkflow({
@@ -2720,6 +2726,9 @@ describe("WorkflowService", () => {
     );
     const turns = harness.dispatched.filter((entry) => entry.type === "thread.turn.start");
     expect(turns).toHaveLength(2);
+    const workflow = lastWorkflowUpsert(harness.dispatched)!.workflow;
+    expect(workflow.branchA.updatedAt).toBe(turns[0]!.createdAt);
+    expect(workflow.branchB.updatedAt).toBe(turns[1]!.createdAt);
     for (const turn of turns) {
       expect(turn.workflowExecutionProfile).toBe("attended-readonly");
       expect(turn.message.text).toContain("One-pager");

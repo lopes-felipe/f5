@@ -7107,28 +7107,28 @@ export const makeWorkflowService = Effect.gen(function* () {
       );
 
       // Authoring turns start in author order.
-      const outcomes: Array<{ ok: true } | { ok: false; error: string }> = [];
+      let workflowWithAuthoring = workflow;
       for (const branch of planningBranches(workflow)) {
-        outcomes.push(
-          yield* startAuthoringTurn({
-            orchestrationEngine,
-            workflow,
-            branch,
-            createdAt: new Date().toISOString(),
-          }).pipe(
-            Effect.match({
-              onFailure: (error) => ({ ok: false as const, error: String(error) }),
-              onSuccess: () => ({ ok: true as const }),
-            }),
-          ),
+        // Startup recovery compares the durable turn request with this attempt's start.
+        const createdAt = new Date().toISOString();
+        const outcome = yield* startAuthoringTurn({
+          orchestrationEngine,
+          workflow,
+          branch,
+          createdAt,
+        }).pipe(
+          Effect.match({
+            onFailure: (error) => ({ ok: false as const, error: String(error) }),
+            onSuccess: () => ({ ok: true as const }),
+          }),
+        );
+        workflowWithAuthoring = updateAuthoringBranch(
+          workflowWithAuthoring,
+          branch.branchId,
+          createdAt,
+          outcome,
         );
       }
-
-      const workflowWithAuthoring = planningBranches(workflow).reduce(
-        (next, branch, index) =>
-          updateAuthoringBranch(next, branch.branchId, new Date().toISOString(), outcomes[index]!),
-        workflow,
-      );
       yield* upsertWorkflow(workflowWithAuthoring);
       if (input.title === undefined) {
         yield* titleGenerationWorker.enqueue({
