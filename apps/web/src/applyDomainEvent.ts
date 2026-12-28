@@ -276,6 +276,14 @@ function upsertMessage(
       (latestTurn.state === "interrupted" || latestTurn.state === "error"))
       ? { unsuccessfulTurn: true }
       : {}),
+    ...(existing?.turnErrorAt
+      ? { turnErrorAt: existing.turnErrorAt }
+      : payload.role === "assistant" &&
+          latestTurn?.state === "error" &&
+          payload.turnId === latestTurn.turnId &&
+          latestTurn.completedAt
+        ? { turnErrorAt: latestTurn.completedAt }
+        : {}),
     ...(nextReasoningText !== undefined ? { reasoningText: nextReasoningText } : {}),
     ...(existing?.reasoningTokens !== undefined
       ? { reasoningTokens: existing.reasoningTokens }
@@ -329,10 +337,15 @@ function addMessageReasoningTokens(
   return nextMessages;
 }
 
-function markTurnMessages(messages: Thread["messages"], turnId: string, unsuccessfulTurn: boolean) {
+function markTurnMessages(
+  messages: Thread["messages"],
+  turnId: string,
+  unsuccessfulTurn: boolean,
+  turnErrorAt?: string,
+) {
   return messages.map((message) =>
     message.role === "assistant" && message.turnId === turnId
-      ? { ...message, unsuccessfulTurn }
+      ? { ...message, unsuccessfulTurn, turnErrorAt }
       : message,
   );
 }
@@ -737,13 +750,14 @@ export function applyDomainEvent(
 ): AppState {
   if (batch) batch.changed = false;
   // A batch can update its owned thread array in place. Capture the prior turn first.
-  const previousTurn =
+  const previousThread =
     (event.type === "thread.turn-diff-completed" && event.payload.status === "ready") ||
     (event.type === "thread.session-set" &&
       event.payload.session.status === "ready" &&
       event.payload.settledTurnId)
-      ? state.threads.find((thread) => thread.id === event.payload.threadId)?.latestTurn
+      ? state.threads.find((thread) => thread.id === event.payload.threadId)
       : null;
+  const previousTurn = previousThread?.latestTurn;
   let next = reduceDomainEvent(state, event, batch);
   if (next === state && batch?.changed) next = { ...state };
   if (event.aggregateKind !== "thread") return next;
@@ -757,12 +771,9 @@ export function applyDomainEvent(
     (event.type === "thread.turn-interrupt-requested" && event.payload.turnId !== undefined) ||
     (event.type === "thread.session-set" &&
       (event.payload.settledTurnOutcome === "interrupted" ||
-        (previousTurn &&
-          canRepairErroredTurnFromSuccessfulSettlement(
-            previousTurn,
-            event.payload.settledTurnId,
-            event.payload.session.updatedAt,
-          )) ||
+        (previousThread &&
+          previousThread.messages !==
+            next.threads.find((thread) => thread.id === threadId)?.messages) ||
         event.payload.session.status === "error" ||
         event.payload.session.status === "stopped"));
   if (next === state && state.threads.find((thread) => thread.id === threadId)?.detailsLoaded)
@@ -1682,16 +1693,40 @@ function reduceDomainEvent(
         // Keep this evidence on historical rows when another turn starts.
         const unsuccessful = latestTurn?.state === "error" || latestTurn?.state === "interrupted";
         const repaired = latestTurn?.state === "completed" && thread.latestTurn?.state === "error";
-        const messages =
-          latestTurn && latestTurn !== thread.latestTurn && (unsuccessful || repaired)
-            ? markTurnMessages(thread.messages, latestTurn.turnId, unsuccessful)
-            : thread.messages;
+        let messages = thread.messages;
+        const { settledTurnId, settledTurnOutcome } = event.payload;
+        if (latestTurn && latestTurn !== thread.latestTurn && (unsuccessful || repaired)) {
+          messages = markTurnMessages(
+            messages,
+            latestTurn.turnId,
+            unsuccessful,
+            latestTurn.state === "error" ? (latestTurn.completedAt ?? undefined) : undefined,
+          );
+        } else if (
+          settledTurnId &&
+          settledTurnId !== latestTurn?.turnId &&
+          !settledTurnOutcome &&
+          event.payload.session.status === "ready"
+        ) {
+          // Same-generation completions can arrive after a newer turn has finished.
+          const error = messages.find((m) => m.turnId === settledTurnId && m.turnErrorAt);
+          if (
+            error?.turnErrorAt &&
+            canRepairErroredTurnFromSuccessfulSettlement(
+              { turnId: settledTurnId, state: "error", completedAt: error.turnErrorAt },
+              settledTurnId,
+              event.payload.session.updatedAt,
+            )
+          )
+            messages = markTurnMessages(messages, settledTurnId, false);
+        }
         const error = visibleThreadSessionError(event.payload.threadId, event.payload.session);
         const pendingUserInputs = projectPendingUserInputs(thread.pendingUserInputs ?? [], event);
         if (
           pendingUserInputs.length === (thread.pendingUserInputs ?? []).length &&
           session === thread.session &&
           latestTurn === thread.latestTurn &&
+          messages === thread.messages &&
           error === thread.error &&
           nextEstimatedContextTokens === thread.estimatedContextTokens &&
           nextEstimatedThinkingTokens === thread.estimatedThinkingTokens &&

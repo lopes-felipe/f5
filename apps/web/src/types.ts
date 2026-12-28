@@ -111,6 +111,8 @@ export interface ChatMessage {
   text: string;
   authorship?: OrchestrationMessage["authorship"];
   unsuccessfulTurn?: boolean;
+  /** Only a known error can be repaired by a later successful settlement. */
+  turnErrorAt?: string | undefined;
   reasoningText?: string;
   reasoningTokens?: number;
   reasoningTokensEstimated?: boolean;

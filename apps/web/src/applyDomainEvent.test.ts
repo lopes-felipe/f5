@@ -936,6 +936,42 @@ describe("applyDomainEvent", () => {
         }),
       );
       expect(unrelated.threads[0]?.latestTurn).toBe(state.threads[0]?.latestTurn);
+
+      // A named success in the same provider session can arrive after turn 2 finishes.
+      const ready = { ...payload.session, status: "ready" as const, lastError: null };
+      const finished = applyDomainEvent(
+        subsequent,
+        makeEvent("thread.session-set", {
+          ...payload,
+          session: ready,
+          settledTurnId: TurnId.makeUnsafe("turn-2"),
+        }),
+      );
+      const stale = applyDomainEvent(
+        finished,
+        makeEvent("thread.session-set", {
+          ...payload,
+          session: { ...ready, updatedAt: "2026-04-01T09:05:00.000Z" },
+        }),
+      );
+      expect(stale.threads[0]?.messages).toBe(finished.threads[0]?.messages);
+      const recovered = applyDomainEvent(
+        finished,
+        makeEvent(
+          "thread.session-set",
+          {
+            ...payload,
+            session: ready,
+          },
+          { sequence: 10 },
+        ),
+      );
+      expect(recovered.threads[0]?.latestTurn).toBe(finished.threads[0]?.latestTurn);
+      expect(recovered.threads[0]?.messages[0]?.unsuccessfulTurn).toBe(
+        status === "error" ? false : subsequent.threads[0]?.messages[0]?.unsuccessfulTurn,
+      );
+      if (status === "error")
+        expect(recovered.detailCoverageByThreadId?.get(threadId)?.outcomeSequence).toBe(10);
     },
   );
 
