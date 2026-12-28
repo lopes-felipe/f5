@@ -77,7 +77,9 @@ export interface ThreadReferenceMatch {
   readonly threadId: string;
 }
 
-const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+// Finish the delimiter run before matching the info string. Otherwise a line
+// containing a carriage return retries the entire suffix for every shorter run.
+const FENCE_OPEN = /^ {0,3}(`{3,}(?!`)|~{3,}(?!~))(.*)$/;
 const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})\s*$/;
 const PUNCTUATION = /[!-/:-@[-`{-~]/;
 
