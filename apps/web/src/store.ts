@@ -502,6 +502,14 @@ function mapMessagesFromReadModel(
       text: message.text,
       ...(message.authorship !== undefined ? { authorship: message.authorship } : {}),
       ...(message.unsuccessfulTurn ? { unsuccessfulTurn: true } : {}),
+      // The tail marks both errors and interruptions as unsuccessful. Only a known
+      // error on this same reply can be repaired by a late successful settlement.
+      ...(message.unsuccessfulTurn &&
+      message.role === "assistant" &&
+      existing?.turnErrorAt &&
+      existing.turnId === message.turnId
+        ? { turnErrorAt: existing.turnErrorAt }
+        : {}),
       ...(message.reasoningText !== undefined ? { reasoningText: message.reasoningText } : {}),
       ...(message.reasoningTokens !== undefined
         ? { reasoningTokens: message.reasoningTokens }

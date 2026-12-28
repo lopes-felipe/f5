@@ -2739,6 +2739,71 @@ describe("stream and detail coverage separation", () => {
       );
     },
   );
+  it.each([true, false])(
+    "retains live error evidence only for the same turn on tail refresh (same: %s)",
+    (same) => {
+      const turnId = TurnId.makeUnsafe("failed");
+      const reply = {
+        id: messageId,
+        role: "assistant" as const,
+        text: "Original",
+        createdAt: at,
+        updatedAt: at,
+        turnId,
+        streaming: false,
+        unsuccessfulTurn: true,
+      };
+      const state = makeState(
+        makeThread({
+          messages: [{ ...reply, turnErrorAt: at }],
+          latestTurn: {
+            turnId: TurnId.makeUnsafe("newer"),
+            state: "completed",
+            requestedAt: at,
+            startedAt: at,
+            completedAt: at,
+            assistantMessageId: null,
+          },
+        }),
+      );
+      const refreshed = syncThreadTailDetails(
+        state,
+        a,
+        makeThreadDetails({
+          detailSequence: 11,
+          messages: [
+            { ...reply, text: "Updated", turnId: same ? turnId : TurnId.makeUnsafe("different") },
+          ],
+        }),
+      );
+      const message = refreshed.threads[0]!.messages[0]!;
+      expect(message.text).toBe("Updated");
+      expect(message.turnErrorAt).toBe(same ? at : undefined);
+      const repaired = applyDomainEvent(
+        refreshed,
+        makeEvent(
+          "thread.session-set",
+          {
+            threadId: a,
+            settledTurnId: message.turnId!,
+            session: {
+              threadId: a,
+              status: "ready",
+              providerName: "codex",
+              runtimeMode: "full-access",
+              activeTurnId: null,
+              lastError: null,
+              updatedAt: at,
+            },
+          },
+          { sequence: 12 },
+        ),
+      );
+      expect(repaired.threads[0]?.messages[0]?.unsuccessfulTurn).toBe(!same);
+      expect(repaired.threads[0]?.latestTurn).toBe(refreshed.threads[0]?.latestTurn);
+    },
+  );
+
   it("rejects a stale error tail after a successful repair and a new turn", () => {
     const turnId = TurnId.makeUnsafe("repaired");
     const reply = { ...details(10).messages[0]!, turnId, streaming: false };

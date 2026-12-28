@@ -1,2 +1,2 @@
 - Restore **Continue with…** on a successful reply when its checkpoint arrives before recovery from a temporary error.
-- Restore **Continue with…** when a provider confirms an earlier reply succeeded after a newer turn finished.
+- Restore **Continue with…** when a provider confirms an earlier reply succeeded after a newer turn finished, even if the conversation refreshed in between.
