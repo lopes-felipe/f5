@@ -1,2 +1,2 @@
 - Keep a retried workflow step running when a delayed Stop arrives for its previous attempt.
-- Offer Retry after stopping a Feature step that resumed an existing model request.
+- Offer Retry after stopping a Feature step that resumed an existing model request, including plan and implementation reviews.

@@ -7747,7 +7747,7 @@ export const makeWorkflowService = Effect.gen(function* () {
                   error: null,
                   retryCount: 0,
                   lastRetryAt: null,
-                  updatedAt,
+                  updatedAt: acceptedStageRequestedAt(threadId, review.updatedAt),
                 }
               : review,
           ),
@@ -7774,7 +7774,10 @@ export const makeWorkflowService = Effect.gen(function* () {
                 error: null,
                 retryCount: 0,
                 lastRetryAt: null,
-                updatedAt,
+                updatedAt:
+                  deliveryMode(threadId) === "accepted"
+                    ? acceptedStageRequestedAt(threadId, review.updatedAt)
+                    : updatedAt,
               }
             : review,
         );

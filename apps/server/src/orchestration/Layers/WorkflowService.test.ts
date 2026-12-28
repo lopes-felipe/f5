@@ -13907,52 +13907,93 @@ describe("WorkflowService", () => {
     expect(turnStartsForThread(harness.dispatched, reviewThreadId)).toHaveLength(0);
   });
 
-  it("keeps Stop retryable after restoring an accepted Feature author", async () => {
-    const base = makeWorkflow();
-    const target = base.branchA.authorThreadId;
-    const { thread, payload } = stoppedWorkflowTurn(target, NOW);
-    const delivery = {
-      ...makeProviderTurnDelivery(target, "accepted"),
-      providerTurnId: thread.latestTurn.turnId,
-    };
-    const workflow = makeWorkflow({
-      branchA: {
-        ...base.branchA,
-        status: "error",
+  it.each(["author", "plan review", "implementation review"] as const)(
+    "keeps Stop retryable after restoring an accepted Feature %s",
+    async (stage) => {
+      const base = makeWorkflow();
+      const target =
+        stage === "author" ? base.branchA.authorThreadId : ThreadId.makeUnsafe("review-a");
+      const { thread, payload } = stoppedWorkflowTurn(target, NOW);
+      const delivery = {
+        ...makeProviderTurnDelivery(target, "accepted"),
+        providerTurnId: thread.latestTurn.turnId,
+      };
+      const failed = {
+        threadId: target,
+        status: "error" as const,
         error: "Unknown delivery",
-        errorStage: "authoring",
-      },
-    });
-    harness = await createHarness(makeReadModel({}), {
-      recheckDelivery: () => Effect.succeed(delivery),
-      getLatestDelivery: () => Effect.succeed(delivery),
-    });
-    await harness.start();
-    harness.setSnapshot(
-      makeReadModel({
-        workflow,
-        threads: [
-          makeThread({
-            id: target,
-            session: {
-              ...thread.session,
-              status: "running",
-              activeTurnId: delivery.providerTurnId,
-            },
-            latestTurn: { ...thread.latestTurn, state: "running", completedAt: null },
-          }),
-        ],
-      }),
-    );
-    await Effect.runPromise(harness.service.retryWorkflow({ workflowId: workflow.id }));
-    const restored = harness.getSnapshot().planningWorkflows[0]!;
-    expect(restored.branchA).toMatchObject({ status: "authoring", updatedAt: NOW });
-    expect(turnStartsForThread(harness.dispatched, target)).toHaveLength(0);
-    harness.setSnapshot(makeReadModel({ workflow: restored, threads: [makeThread(thread)] }));
-    await harness.emit(makeEvent("thread.session-set", payload));
-    await waitFor(() => harness!.getSnapshot().planningWorkflows[0]?.branchA.status === "error");
-    expect(harness.getSnapshot().planningWorkflows[0]?.branchA.error).toContain("interrupted");
-  });
+        retryCount: 0,
+        lastRetryAt: null,
+        updatedAt: NOW,
+      };
+      const workflow =
+        stage === "implementation review"
+          ? makeWorkflow({
+              implementation: makeImplementation({
+                status: "error",
+                implementationTurnId: "implementation-turn",
+                error: failed.error,
+                codeReviews: [
+                  { ...failed, reviewerLabel: "Author A", reviewerSlot: base.branchA.authorSlot },
+                ],
+              }),
+            })
+          : makeWorkflow({
+              branchA:
+                stage === "plan review"
+                  ? {
+                      ...base.branchA,
+                      planTurnId: "plan-a",
+                      status: "reviews_requested",
+                      reviews: [{ ...failed, slot: "cross", outputFilePath: null }],
+                    }
+                  : {
+                      ...base.branchA,
+                      status: "error",
+                      error: failed.error,
+                      errorStage: "authoring",
+                    },
+            });
+      const attempt = (run: PlanningWorkflow) =>
+        stage === "author"
+          ? run.branchA
+          : stage === "plan review"
+            ? run.branchA.reviews[0]!
+            : run.implementation!.codeReviews[0]!;
+      harness = await createHarness(makeReadModel({}), {
+        recheckDelivery: () => Effect.succeed(delivery),
+        getLatestDelivery: () => Effect.succeed(delivery),
+      });
+      await harness.start();
+      harness.setSnapshot(
+        makeReadModel({
+          workflow,
+          threads: [
+            makeThread({
+              id: target,
+              session: {
+                ...thread.session,
+                status: "running",
+                activeTurnId: delivery.providerTurnId,
+              },
+              latestTurn: { ...thread.latestTurn, state: "running", completedAt: null },
+            }),
+          ],
+        }),
+      );
+      await Effect.runPromise(harness.service.retryWorkflow({ workflowId: workflow.id }));
+      const restored = harness.getSnapshot().planningWorkflows[0]!;
+      expect(attempt(restored)).toMatchObject({
+        status: stage === "author" ? "authoring" : "running",
+        updatedAt: NOW,
+      });
+      expect(turnStartsForThread(harness.dispatched, target)).toHaveLength(0);
+      harness.setSnapshot(makeReadModel({ workflow: restored, threads: [makeThread(thread)] }));
+      await harness.emit(makeEvent("thread.session-set", payload));
+      await waitFor(() => attempt(harness!.getSnapshot().planningWorkflows[0]!).status === "error");
+      expect(attempt(harness.getSnapshot().planningWorkflows[0]!).error).toContain("interrupted");
+    },
+  );
 
   it("recovers completed accepted authoring instead of creating a duplicate turn", async () => {
     const authorThreadId = ThreadId.makeUnsafe("author-a");
