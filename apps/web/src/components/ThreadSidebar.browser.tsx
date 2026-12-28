@@ -4190,7 +4190,11 @@ describe("Thread sidebar", () => {
         fixture.snapshot = {
           ...createSnapshot([
             createSnapshotThread({ id: THREAD_ID, title: "Follow up" }),
-            createSnapshotThread({ id: source }),
+            createSnapshotThread({
+              id: source,
+              snoozedAt: NOW_ISO,
+              snoozedUntil: "2099-03-11T15:00:00.000Z",
+            }),
           ]),
           planningWorkflows: [
             createPlanningWorkflow({

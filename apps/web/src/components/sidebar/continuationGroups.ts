@@ -1,7 +1,7 @@
 import type { ThreadId } from "@t3tools/contracts";
 import type { ContinuationLink } from "../../continuationLinks";
 import type { ThreadListItem } from "../../types";
-import type { SidebarWorkflowEntry } from "./sidebarLists";
+import { workflowEntryThreadIds, type SidebarWorkflowEntry } from "./sidebarLists";
 
 type Child<T> = { key: string; thread: T } | { key: string; entry: SidebarWorkflowEntry };
 
@@ -10,7 +10,6 @@ export function groupContinuations<T extends Pick<ThreadListItem, "id" | "pinned
   links: readonly ContinuationLink[],
   threads: readonly T[],
   workflows: readonly SidebarWorkflowEntry[],
-  stageThreads: ReadonlyMap<string, readonly { id: ThreadId }[]>,
 ) {
   const groups = new Map<string, Child<T>[]>();
   const nested = new Set<string>();
@@ -25,7 +24,7 @@ export function groupContinuations<T extends Pick<ThreadListItem, "id" | "pinned
   for (const entry of workflows) {
     const key = "workflow:" + entry.workflow.id;
     rows.set(key, { key, entry });
-    for (const thread of stageThreads.get(entry.workflow.id) ?? []) sourceKeys.set(thread.id, key);
+    for (const id of workflowEntryThreadIds(entry)) sourceKeys.set(id, key);
   }
   const parents = new Map<string, string>();
   for (const { child, threadId } of links) {

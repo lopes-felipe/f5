@@ -723,6 +723,23 @@ function normalizeTerminalContextsForThread(
   return normalizedContexts;
 }
 
+// An unsent continuation becomes an ordinary draft when the source chip goes away.
+function reconcileDraftOrigin(
+  threads: ComposerDraftStoreState["draftThreadsByThreadId"],
+  threadId: ThreadId,
+  prompt: string,
+) {
+  const draft = threads[threadId];
+  if (
+    !draft?.continuedFrom ||
+    draft.promoting ||
+    referencedThreadIds([prompt]).includes(draft.continuedFrom.threadId)
+  )
+    return threads;
+  const { continuedFrom: _, ...ordinary } = draft;
+  return { ...threads, [threadId]: ordinary };
+}
+
 function shouldRemoveDraft(draft: ComposerThreadDraftState): boolean {
   return (
     !draft.replyTo &&
@@ -2023,12 +2040,6 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
         set((state) => {
           const existing = state.draftsByThreadId[threadId] ?? createEmptyThreadDraft();
           const reply = splitResponseReply(prompt);
-          const draft = state.draftThreadsByThreadId[threadId];
-          // Removing the source chip before sending turns this back into an ordinary draft.
-          const detach =
-            draft?.continuedFrom &&
-            !draft.promoting &&
-            !referencedThreadIds([reply.prompt]).includes(draft.continuedFrom.threadId);
           const nextDraft: ComposerThreadDraftState = {
             ...existing,
             prompt: reply.prompt,
@@ -2048,14 +2059,14 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
           } else {
             nextDraftsByThreadId[threadId] = nextDraft;
           }
-          if (detach) {
-            const { continuedFrom: _, ...ordinary } = draft;
-            return {
-              draftsByThreadId: nextDraftsByThreadId,
-              draftThreadsByThreadId: { ...state.draftThreadsByThreadId, [threadId]: ordinary },
-            };
-          }
-          return { draftsByThreadId: nextDraftsByThreadId };
+          return {
+            draftsByThreadId: nextDraftsByThreadId,
+            draftThreadsByThreadId: reconcileDraftOrigin(
+              state.draftThreadsByThreadId,
+              threadId,
+              reply.prompt,
+            ),
+          };
         });
       },
       setFilePaths: (threadId, filePaths) => {
@@ -3278,11 +3289,17 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
           );
         }
 
+        const previousThreads = get().draftThreadsByThreadId;
         set((state) => ({
           draftsByThreadId: {
             ...state.draftsByThreadId,
             [input.threadId]: restoredDraft,
           },
+          draftThreadsByThreadId: reconcileDraftOrigin(
+            previousThreads,
+            input.threadId,
+            restoredDraft.prompt,
+          ),
         }));
         try {
           composerDebouncedStorage.flush();
@@ -3297,7 +3314,7 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
             } else {
               delete draftsByThreadId[input.threadId];
             }
-            return { draftsByThreadId };
+            return { draftsByThreadId, draftThreadsByThreadId: previousThreads };
           });
           try {
             composerDebouncedStorage.flush();

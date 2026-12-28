@@ -292,7 +292,6 @@ export function SidebarProjectItem(props: SidebarProjectItemProps) {
       : savedLinks,
     allThreads,
     allWorkflows,
-    workflowThreadsByWorkflowId,
   );
   const projectWorkflows = nested.size
     ? allWorkflows.filter((entry) => !nested.has("workflow:" + entry.workflow.id))

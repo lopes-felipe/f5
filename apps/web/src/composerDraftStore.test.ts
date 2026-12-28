@@ -1281,6 +1281,28 @@ describe("composerDraftStore project draft thread mapping", () => {
     );
   });
 
+  it.each([true, false])("rechecks the source chip on stash restore (keep: %s)", async (keep) => {
+    const store = useComposerDraftStore.getState();
+    const origin = { scope: "local", threadId: otherThreadId };
+    const reference = "[Source thread](f5://thread/" + otherThreadId + ")";
+    store.setProjectDraftThreadId(projectId, threadId);
+    store.setPrompt(threadId, keep ? reference : "Unrelated request");
+    await store.stashPromptDraft({ threadId, projectId, workspaceRoot: "/repo" });
+    store.setPrompt(threadId, reference);
+    store.setDraftThreadContext(threadId, { continuedFrom: origin });
+    const result = await store.restorePromptStash({
+      stashId: useComposerDraftStore.getState().promptStashes[0]!.id,
+      threadId,
+      projectId,
+      workspaceRoots: ["/repo"],
+      replaceNonEmpty: true,
+    });
+    expect(result.status).toBe("restored");
+    expect(
+      useComposerDraftStore.getState().draftThreadsByThreadId[threadId]?.continuedFrom,
+    ).toEqual(keep ? origin : undefined);
+  });
+
   it.each([true, false])(
     "promotes a continued draft only when its chip remains (keep: %s)",
     (keep) => {
