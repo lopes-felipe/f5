@@ -145,6 +145,9 @@ it("uses the review brief only while the review owns the thread in the same proj
     reviewPrompt: "Check concurrency",
   };
   const owner = { type: "codeReview", workflow: review } as const;
+  useStore.setState({
+    codeReviewWorkflows: [review as unknown as import("@t3tools/contracts").CodeReviewWorkflow],
+  });
   history.mockResolvedValue(reply);
   const details = (run: unknown) => ({ workflowDetails: { runKind: owner.type, workflow: run } });
   inspectRun.mockResolvedValueOnce(details(review));
@@ -161,6 +164,21 @@ it("uses the review brief only while the review owns the thread in the same proj
     await expect(captureConversation(source, undefined, owner)).rejects.toThrow(/source workflow/);
   }
 });
+it.each([true, false])(
+  "rechecks the owner after details load while history is pending (removed: %s)",
+  async (removed) => {
+    history.mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      useStore.setState({
+        investigationWorkflows: removed ? [] : [{ ...workflow, title: "Changed" }],
+      });
+      return reply;
+    });
+    inspectRun.mockResolvedValueOnce({ workflowDetails: { runKind: "investigation", workflow } });
+    const captured = captureConversation(source, message, { type: "investigation", workflow });
+    await expect(captured).rejects.toThrow(/source workflow/);
+  },
+);
 it("rejects changed selections, changed latest turns and old servers", async () => {
   history.mockResolvedValueOnce({});
   await expect(captureConversation(source)).rejects.toThrow(/server/);

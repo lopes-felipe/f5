@@ -2,6 +2,7 @@ import { assistantResponseContextMatches } from "./assistantResponseContext";
 import { APP_LINK_SCHEME_SOURCE } from "./promptLinks";
 import { getThreadReferenceLimitIssue } from "./providerInput";
 import {
+  fencedBlockRanges,
   referencedThreadIds,
   threadReferenceMatches,
   threadReferencesToLabels,
@@ -50,10 +51,26 @@ export function continuationInstructions(prompt: string): string | null {
 /** Recover just the user's instructions when continuing a run that was itself continued. */
 export function workflowRequestText(prompt: string): string {
   if (!prompt.endsWith("</workflow_upstream_artifact>")) return prompt;
-  const index = prompt.indexOf("\n\n" + contextHeader);
-  if (index < 0) return prompt.startsWith(contextHeader) ? "" : prompt;
+  if (prompt.startsWith(contextHeader)) return "";
+  const boundary = "\n\n" + contextHeader;
+  let index = prompt.indexOf(boundary);
+  if (index < 0) return prompt;
+  // A user may have pasted an example of the transfer format into their instructions.
+  if (prompt.indexOf(boundary, index + boundary.length) >= 0) {
+    for (const [start, end] of fencedBlockRanges(prompt)) {
+      if (start > index + 2) break;
+      if (index + 2 < end) {
+        const next = prompt.indexOf(boundary, end - 1);
+        if (next < 0) break;
+        index = next;
+      }
+    }
+  }
   // Review and investigation have a scoped instructions header. Feature and document don't.
-  const prefix = continuationInstructions(prompt) ?? prompt.slice(0, index);
+  const prefix = prompt.slice(
+    prompt.startsWith(instructionsHeader) ? instructionsHeader.length : 0,
+    index,
+  );
   const last = threadReferenceMatches(prefix).at(-1);
   if (
     last?.label === sourceThreadLabel &&

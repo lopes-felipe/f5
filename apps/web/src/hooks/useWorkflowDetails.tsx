@@ -21,14 +21,18 @@ const collections = {
   investigation: "investigationWorkflows",
 } as const;
 
+export function currentWorkflowSummary(kind: WorkflowRunKind, id: string) {
+  return useStore.getState()[collections[kind]].find((workflow) => workflow.id === id);
+}
+
 export async function readWorkflowDetails<K extends WorkflowRunKind>(kind: K, id: string) {
-  const before = useStore.getState()[collections[kind]].find((workflow) => workflow.id === id);
+  const before = currentWorkflowSummary(kind, id);
   const result = await ensureNativeApi().workflowPlatform.inspectRun({
     runKind: kind,
     workflowId: id,
     includeWorkflow: true,
   });
-  if (before !== useStore.getState()[collections[kind]].find((workflow) => workflow.id === id))
+  if (before !== currentWorkflowSummary(kind, id))
     throw new Error(
       "Workflow changed while details were loading. Retry to read its current state.",
     );

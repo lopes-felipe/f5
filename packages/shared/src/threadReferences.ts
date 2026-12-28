@@ -84,7 +84,7 @@ const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})\s*$/;
 const PUNCTUATION = /[!-/:-@[-`{-~]/;
 
 /** Line ranges of closed fenced code blocks, as `[start, end)` offsets into `text`. */
-function fencedBlockRanges(text: string): Array<readonly [number, number]> {
+export function fencedBlockRanges(text: string): Array<readonly [number, number]> {
   const lines: Array<{ readonly start: number; readonly end: number; readonly next: number }> = [];
   for (let start = 0; start <= text.length; ) {
     const newline = text.indexOf("\n", start);

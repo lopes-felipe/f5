@@ -7,6 +7,28 @@ import {
 } from "./workflowContinuation";
 import { threadReferenceMatches } from "./threadReferences";
 
+it.each(["~~~", "\x60\x60\x60"])(
+  "preserves a fenced transfer example in the original instructions (%s)",
+  (fence) => {
+    const context = transferredContext({
+      kind: "workflow",
+      request: null,
+      result: "Answer",
+      omitted: [],
+    });
+    const instructions = [
+      "Explain this format",
+      fence + "md",
+      "",
+      context,
+      fence,
+      "Keep the public API unchanged.",
+    ].join("\n");
+    const prompt = [instructions, "[Source thread](f5://thread/one)", context].join("\n\n");
+    expect(workflowRequestText(prompt)).toBe(instructions);
+  },
+);
+
 it("keeps ordinary workflow requests containing example headings or links intact", () => {
   for (const prompt of [
     "## Workflow instructions\n\nDraft the migration guide.",
