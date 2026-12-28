@@ -13368,6 +13368,7 @@ describe("ChatView timeline (full app)", () => {
             const id = store.getDraftThreadByProjectId(PROJECT_ID)?.threadId;
             expect(id).toBeTruthy();
             const draft = store.draftsByThreadId[id!]!.prompt;
+            expect(store.getDraftThread(id!)?.continuedFrom?.threadId).toBe(THREAD_ID);
             expect(draft).toBe(`[Source thread](${promptLinkScheme}://thread/${THREAD_ID}) `);
             expect(store.draftsByThreadId[THREAD_ID]?.prompt).toBe("Keep this draft");
           });

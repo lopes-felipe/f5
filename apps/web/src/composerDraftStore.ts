@@ -1,4 +1,10 @@
 import { environmentForThreadId } from "./environmentCapabilities";
+import {
+  isContinuationOrigin,
+  useContinuationLinks,
+  type ContinuationOrigin,
+} from "./continuationLinks";
+import { referencedThreadIds } from "@t3tools/shared/threadReferences";
 import { notifyComposerModelPick } from "./composerModelPicks";
 import type { AssistantResponseContext } from "@t3tools/contracts";
 import {
@@ -484,6 +490,7 @@ interface ComposerDraftStoreState {
       sharedFilesystemConfirmed?: boolean;
       plainWorktreeOptIn?: boolean;
       promoting?: boolean | "accepted";
+      continuedFrom?: ContinuationOrigin | null;
       preserveExistingWorkspaceDraft?: boolean;
       branch?: string | null;
       worktreePath?: string | null;
@@ -1198,6 +1205,9 @@ function normalizePersistedComposerDraftState(value: unknown): PersistedComposer
       }
       draftThreadsByThreadId[threadId as ThreadId] = {
         projectId: projectId as ProjectId,
+        ...(isContinuationOrigin(candidateDraftThread.continuedFrom)
+          ? { continuedFrom: candidateDraftThread.continuedFrom }
+          : {}),
         createdAt:
           typeof createdAt === "string" && createdAt.length > 0
             ? createdAt
@@ -1674,6 +1684,9 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
           const existingThread = state.draftThreadsByThreadId[threadId];
           const nextDraftThread: DraftThreadState = {
             projectId,
+            ...(existingThread?.projectId === projectId && existingThread.continuedFrom
+              ? { continuedFrom: existingThread.continuedFrom }
+              : {}),
             createdAt: options?.createdAt ?? existingThread?.createdAt ?? new Date().toISOString(),
             runtimeMode:
               options?.runtimeMode ??
@@ -1795,9 +1808,12 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
             return state;
           }
           const workspace = resolveDraftWorkspace(nextProjectId, existing, options);
+          const origin =
+            options.continuedFrom === undefined ? existing.continuedFrom : options.continuedFrom;
           const nextWorktreePath = workspace.worktreePath;
           const nextDraftThread: DraftThreadState = {
             projectId: nextProjectId,
+            ...(origin && nextProjectId === existing.projectId ? { continuedFrom: origin } : {}),
             ...(existing.promoting !== undefined ? { promoting: existing.promoting } : {}),
             ...(options.promoting !== undefined ? { promoting: options.promoting } : {}),
             createdAt:
@@ -1821,6 +1837,7 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
               : {}),
           };
           const isUnchanged =
+            nextDraftThread.continuedFrom === existing.continuedFrom &&
             nextDraftThread.promoting === existing.promoting &&
             nextDraftThread.projectId === existing.projectId &&
             nextDraftThread.createdAt === existing.createdAt &&
@@ -2006,6 +2023,12 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
         set((state) => {
           const existing = state.draftsByThreadId[threadId] ?? createEmptyThreadDraft();
           const reply = splitResponseReply(prompt);
+          const draft = state.draftThreadsByThreadId[threadId];
+          // Removing the source chip before sending turns this back into an ordinary draft.
+          const detach =
+            draft?.continuedFrom &&
+            !draft.promoting &&
+            !referencedThreadIds([reply.prompt]).includes(draft.continuedFrom.threadId);
           const nextDraft: ComposerThreadDraftState = {
             ...existing,
             prompt: reply.prompt,
@@ -2024,6 +2047,13 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
             delete nextDraftsByThreadId[threadId];
           } else {
             nextDraftsByThreadId[threadId] = nextDraft;
+          }
+          if (detach) {
+            const { continuedFrom: _, ...ordinary } = draft;
+            return {
+              draftsByThreadId: nextDraftsByThreadId,
+              draftThreadsByThreadId: { ...state.draftThreadsByThreadId, [threadId]: ordinary },
+            };
           }
           return { draftsByThreadId: nextDraftsByThreadId };
         });
@@ -3453,12 +3483,17 @@ export function settleDraftThreadPromotion(
   serverThreadExists = false,
 ): void {
   const store = useComposerDraftStore.getState();
-  if (!store.getDraftThread(threadId)?.promoting) return;
+  const draft = store.getDraftThread(threadId);
+  if (!draft?.promoting) return;
+  if (outcome === "accepted" && draft.continuedFrom) {
+    useContinuationLinks.getState().link(draft.continuedFrom, "thread:" + threadId);
+  }
   if (outcome === "accepted" && serverThreadExists) {
     store.clearDraftThread(threadId);
   } else {
     store.setDraftThreadContext(threadId, {
       promoting: outcome === "accepted" ? "accepted" : false,
+      ...(outcome === "accepted" ? { continuedFrom: null } : {}),
     });
   }
 }

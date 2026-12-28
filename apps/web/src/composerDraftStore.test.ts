@@ -14,6 +14,7 @@ vi.mock("./lib/attachmentUploadQueue", () => ({
 }));
 vi.mock("./lib/serverHttpOrigin", () => ({ getServerHttpOrigin: () => "http://localhost" }));
 import { resetProtocolStateForTests, setServerBootstrap } from "./protocolState";
+import { useContinuationLinks } from "./continuationLinks";
 import { attachmentSources } from "./lib/attachmentUploadQueue";
 import { findSnapshotContext } from "./lib/snapshotClipboard";
 import { createComposerMention } from "./composer-editor-mentions";
@@ -1279,6 +1280,30 @@ describe("composerDraftStore project draft thread mapping", () => {
       "retry this prompt",
     );
   });
+
+  it.each([true, false])(
+    "promotes a continued draft only when its chip remains (keep: %s)",
+    (keep) => {
+      const store = useComposerDraftStore.getState();
+      const origin = { scope: "local", threadId: otherThreadId };
+      const reference = "[Source thread](f5://thread/" + otherThreadId + ")";
+      store.setProjectDraftThreadId(projectId, threadId);
+      store.setPrompt(threadId, reference);
+      store.setDraftThreadContext(threadId, { continuedFrom: origin });
+      store.setPrompt(threadId, (keep ? reference : "") + " test");
+      store.setDraftThreadContext(threadId, { promoting: true });
+      settleDraftThreadPromotion(threadId, "restored");
+      expect(useContinuationLinks.getState().links).toEqual([]);
+      const retry = ThreadId.make("rekeyed");
+      store.rekeyDraftThread(threadId, retry);
+      store.setDraftThreadContext(retry, { promoting: true });
+      settleDraftThreadPromotion(retry, "accepted", true);
+      expect(useContinuationLinks.getState().links).toEqual(
+        keep ? [{ ...origin, child: "thread:" + retry }] : [],
+      );
+      useContinuationLinks.setState({ links: [] });
+    },
+  );
 
   it("preserves an unresolved bootstrap across server sync so rollback can rekey it", () => {
     const store = useComposerDraftStore.getState();

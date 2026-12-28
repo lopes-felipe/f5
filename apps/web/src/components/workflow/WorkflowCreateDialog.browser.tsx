@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ThreadId, MessageId, TurnId, InvestigationWorkflowId } from "@t3tools/contracts";
 import { captureContinuation, continuationDestinations } from "../../lib/workflowContinuation";
+import { useContinuationLinks } from "../../continuationLinks";
 import { WORKFLOW_TYPE_DIALOG_LABEL } from "../../lib/workflowType";
 import { referencedThreadIds } from "@t3tools/shared/threadReferences";
 import type { ProviderModelOptions } from "@t3tools/contracts";
@@ -1942,6 +1943,7 @@ describe("WorkflowCreateDialog", () => {
         await expect.element(preview).toHaveTextContent(continuation.result);
         await expect.element(preview).toHaveTextContent(continuation.originalRequest!);
         expect(nativeApiMocks.createRun).not.toHaveBeenCalled();
+        expect(useContinuationLinks.getState().links).toHaveLength(0);
         expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
         const access = page.getByRole("checkbox", { name: /Allow access to source thread/ });
         await expect.element(access).toBeChecked();
@@ -1981,7 +1983,14 @@ describe("WorkflowCreateDialog", () => {
         );
         if (destination !== "document") expect(prompt).toContain(continuation.originalRequest);
         else expect(prompt).not.toContain(continuation.originalRequest);
+        const number = destination === "codeReview" ? 2 : destination === "investigation" ? 3 : 1;
+        await vi.waitFor(() =>
+          expect(useContinuationLinks.getState().links).toMatchObject([
+            { child: "workflow:workflow-" + number, threadId: continuation.threadId },
+          ]),
+        );
       } finally {
+        useContinuationLinks.setState({ links: [] });
         await screen.unmount();
         await page.viewport(1280, 900);
       }

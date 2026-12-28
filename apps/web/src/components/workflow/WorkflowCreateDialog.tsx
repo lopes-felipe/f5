@@ -88,6 +88,7 @@ import { normalizeLocalPath } from "../../localPathBridge";
 import { useStore, type AppState } from "../../store";
 import { selectThreadById } from "../../threadSelectors";
 import { useProfileState } from "../../profileState";
+import { continuationScope as sidebarScope, useContinuationLinks } from "../../continuationLinks";
 import { WorkflowContinuationCard } from "./WorkflowContinuationCard";
 import {
   continuationDestinations,
@@ -1293,6 +1294,15 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
       };
       // Saved only once the run exists, so a cancelled or failed start changes nothing.
       const onCreated = (workflowId: string) => {
+        if (source) {
+          useContinuationLinks.getState().link(
+            {
+              scope: sidebarScope(source.profileId, source.environmentId, source.projectId),
+              threadId: source.threadId,
+            },
+            "workflow:" + workflowId,
+          );
+        }
         const preferences = useWorkflowCreatePreferencesStore.getState();
         preferences.recordSubmitted(workflowType, submittedSetup);
         // Only a review that will actually post keeps auto-post on for this project.

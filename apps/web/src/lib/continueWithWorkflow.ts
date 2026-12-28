@@ -16,6 +16,7 @@ import { isScratchProject } from "@t3tools/shared/scratchProject";
 import { useLayoutEffect, useRef } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { hasSendableComposerDraftContent, useComposerDraftStore } from "../composerDraftStore";
+import { continuationScope } from "../continuationLinks";
 import { useCreateProjectBackedDraftThread } from "../hooks/useCreateProjectBackedDraftThread";
 import { readWorkflowDetails } from "../hooks/useWorkflowDetails";
 import { environmentAllows } from "../environmentCapabilities";
@@ -135,6 +136,12 @@ export function useContinueWithWorkflow(threadId: ThreadId | null) {
       )
         throw new Error("This workspace already has a draft. Stash or send it before continuing.");
       store.setPrompt(draft.threadId, reference + " ");
+      store.setDraftThreadContext(draft.threadId, {
+        continuedFrom: {
+          scope: continuationScope(source.profileId, source.environmentId, source.projectId),
+          threadId,
+        },
+      });
       await navigate({ to: "/$threadId", params: { threadId: draft.threadId } });
     } catch (error) {
       if (!stale())

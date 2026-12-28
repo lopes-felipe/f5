@@ -23,6 +23,21 @@ adds a reference that lets agents use `thread_read` to consult the conversation,
 later messages. Turn it off to share only the copy. Links inside copied text never authorize
 other threads. References you add to the destination instructions work independently.
 
+### Find continuations in the sidebar
+
+In the project tree, expand **Continuations** below the source conversation or workflow.
+When you start from a workflow step, the group follows the workflow's stages. Continuing
+again keeps the same indentation. Each thread or workflow runs independently.
+
+Hover or focus a child row and choose **Unlink from source** to move it back to the
+project level with its own continuations. This changes only the sidebar layout. It
+doesn't edit a message or change read access. In an unsent new thread, removing the
+source reference also detaches the draft.
+
+If you archive or delete the source, its continuations remain available in the project.
+Pinned threads keep their pinned position. The Recent view and the sidebar shelves keep
+their usual order. Grouping is saved locally for this profile, environment and project.
+
 ## How to
 
 1. Click **New thread** (`mod+N`), or [start it from Home](#start-a-thread-from-home).

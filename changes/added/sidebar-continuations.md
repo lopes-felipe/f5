@@ -1,0 +1,1 @@
+- Find new threads and workflows created with **Continue with…** under their source in the project sidebar. Collapse the group or unlink an item without changing its history.

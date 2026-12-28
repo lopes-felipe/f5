@@ -11,10 +11,14 @@ import { restrictToFirstScrollableAncestor, restrictToVerticalAxis } from "@dnd-
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { ChevronRightIcon, EllipsisIcon, PinIcon, SquarePenIcon, WorkflowIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 
-import type { DraftThreadState } from "../../composerDraftStore";
+import { useComposerDraftStore, type DraftThreadState } from "../../composerDraftStore";
+import { continuationScope, useContinuationLinks } from "../../continuationLinks";
+import { useProfileState } from "../../profileState";
+import { groupContinuations } from "./continuationGroups";
+import { SidebarContinuations, UnlinkContinuation } from "./SidebarContinuations";
 import { getVisibleThreadsWithPinnedDraft, isDraftThreadId } from "../../lib/draftThreads";
 import { cn } from "../../lib/utils";
 import type { ThreadSummary } from "../../threadSelectors";
@@ -205,13 +209,13 @@ export function SidebarProjectItem(props: SidebarProjectItemProps) {
     projectActions,
   } = props;
 
-  const projectWorkflows = reconcileFrozenOrder({
+  const allWorkflows = reconcileFrozenOrder({
     items: sidebarLists.projectWorkflows,
     getKey: workflowEntryKey,
     frozenOrder: freezeSnapshot?.workflowKeysByProjectId[project.id],
   });
   const workflowThreadsByWorkflowId = new Map(
-    projectWorkflows.map((entry) => {
+    allWorkflows.map((entry) => {
       const workflowKey = workflowEntryKey(entry);
       const workflowThreads = reconcileFrozenOrder({
         items: sidebarLists.workflowThreadsByKey.get(workflowKey) ?? [],
@@ -221,7 +225,7 @@ export function SidebarProjectItem(props: SidebarProjectItemProps) {
       return [entry.workflow.id, workflowThreads] as const;
     }),
   );
-  const activeThreads = reconcileFrozenOrder({
+  const allThreads = reconcileFrozenOrder({
     items: sidebarLists.activeThreads,
     getKey: (thread) => thread.id,
     frozenOrder: freezeSnapshot?.activeThreadIdsByProjectId[project.id],
@@ -275,12 +279,37 @@ export function SidebarProjectItem(props: SidebarProjectItemProps) {
     frozenOrder: freezeSnapshot?.archivedItemKeysByProjectId[project.id],
   });
   const projectDraftThreadId = sidebarLists.projectDraftThreadId;
+  const profileId = useProfileState((state) => state.active?.id ?? null);
+  const scope = continuationScope(profileId, project.environmentId ?? "local", project.id);
+  const savedLinks = useContinuationLinks(
+    useShallow((state) => state.links.filter((link) => link.scope === scope)),
+  );
+  const draftOrigin =
+    projectDraftThreadId && draftThreadsByThreadId[projectDraftThreadId]?.continuedFrom;
+  const { groups, nested } = groupContinuations(
+    draftOrigin && draftOrigin.scope === scope
+      ? [{ ...draftOrigin, child: "thread:" + projectDraftThreadId }, ...savedLinks]
+      : savedLinks,
+    allThreads,
+    allWorkflows,
+    workflowThreadsByWorkflowId,
+  );
+  const projectWorkflows = nested.size
+    ? allWorkflows.filter((entry) => !nested.has("workflow:" + entry.workflow.id))
+    : allWorkflows;
+  const activeThreads = nested.size
+    ? allThreads.filter((thread) => !nested.has("thread:" + thread.id))
+    : allThreads;
+  // A new continuation reopens its group without changing the workflow stage disclosures.
+  const groupId = (key: string) => "continuations:" + key + ":" + groups.get(key)?.[0]?.key;
+  const isGroupOpen = (key: string) => props.workflowExpandedById[groupId(key)] ?? true;
 
   // Aging: idle threads and finished workflows fold into one "N older" row.
   const agingEnabled = olderThreadDays > 0;
   const agingExemptKeys = new Set<string>(props.agingExemptThreadIds);
   for (const thread of activeThreads) {
     if (
+      groups.has("thread:" + thread.id) ||
       thread.pinnedAt != null ||
       thread.id === projectDraftThreadId ||
       isDraftThreadId(thread.id, draftThreadsByThreadId, persistedThreadIds)
@@ -300,6 +329,7 @@ export function SidebarProjectItem(props: SidebarProjectItemProps) {
         ? indicatorsForThread({ id: currentStep.targetThreadId })
         : null;
     if (
+      groups.has("workflow:" + entry.workflow.id) ||
       isWorkflowRouteActive(pathname, entry.workflow.id, entry.type) ||
       children.some((thread) => props.agingExemptThreadIds.has(thread.id)) ||
       lastThreadIndicators?.prStatus?.state === "open" ||
@@ -344,14 +374,23 @@ export function SidebarProjectItem(props: SidebarProjectItemProps) {
   // The preview limit applies to the threads aging keeps in view: "Show more", then "N older".
   const activeExpanded = isListExpanded("active");
   const recentThreads = agingEnabled ? agedThreads.recent : activeThreads;
-  const visibleActiveThreads = getVisibleThreadsWithPinnedDraft({
+  const previewThreads = getVisibleThreadsWithPinnedDraft({
     threads: recentThreads,
     expanded: activeExpanded || recentThreads.length <= threadPreviewLimit,
     previewLimit: threadPreviewLimit,
-    draftThreadId: projectDraftThreadId,
+    draftThreadId: nested.has("thread:" + projectDraftThreadId) ? null : projectDraftThreadId,
   });
+  // Never bury a linked workflow or a new draft behind its source's "Show more".
+  const visibleActiveThreads =
+    groups.size && previewThreads.length < recentThreads.length
+      ? recentThreads.filter(
+          (thread) => groups.has("thread:" + thread.id) || previewThreads.includes(thread),
+        )
+      : previewThreads;
   const visibleWorkflows = agingEnabled ? agedWorkflows.recent : projectWorkflows;
-  const hasHiddenActiveThreads = recentThreads.length > threadPreviewLimit;
+  const hasHiddenActiveThreads = activeExpanded
+    ? recentThreads.length > threadPreviewLimit
+    : visibleActiveThreads.length < recentThreads.length;
   const hiddenActiveCount = Math.max(0, recentThreads.length - visibleActiveThreads.length);
 
   // The shelf's open list, with the preview limit and "Show all N".
@@ -385,10 +424,19 @@ export function SidebarProjectItem(props: SidebarProjectItemProps) {
     .filter((thread) => thread.pinnedAt != null)
     .map((thread) => pinnedThreadSortableId(thread.id));
   const stabilizeThreadOrder = useShallow((ids: ReadonlyArray<ThreadId>) => ids);
+  const nestedThreadIds = (key: string) =>
+    isGroupOpen(key)
+      ? (groups
+          .get(key)
+          ?.flatMap((row) =>
+            "thread" in row && row.thread.id !== projectDraftThreadId ? [row.thread.id] : [],
+          ) ?? [])
+      : [];
   const orderedProjectThreadIds = stabilizeThreadOrder([
+    ...visibleWorkflows.flatMap((entry) => nestedThreadIds("workflow:" + entry.workflow.id)),
     ...[...visibleActiveThreads, ...visibleOlderThreads]
       .filter((thread) => !isDraftThreadId(thread.id, draftThreadsByThreadId, persistedThreadIds))
-      .map((thread) => thread.id),
+      .flatMap((thread) => [thread.id, ...nestedThreadIds("thread:" + thread.id)]),
     ...visibleScheduledThreads.map((thread) => thread.id),
     ...visibleArchivedScheduledThreads.map((thread) => thread.id),
     ...visibleSnoozedThreads.map((thread) => thread.id),
@@ -411,12 +459,13 @@ export function SidebarProjectItem(props: SidebarProjectItemProps) {
     { bucket: "settled", count: settledThreads.length },
     { bucket: "archived", count: archivedSidebarItems.length },
   ];
-  const renderWorkflow = (entry: SidebarWorkflowEntry) => {
+  const renderWorkflow = (entry: SidebarWorkflowEntry, trailingMeta?: ReactNode) => {
     const meta = workflowMeta(entry);
     return (
       <SidebarWorkflowItem
         key={entry.workflow.id}
         entry={entry}
+        trailingMeta={trailingMeta}
         workflowThreads={workflowThreadsByWorkflowId.get(entry.workflow.id) ?? []}
         snoozedThreadIds={sidebarLists.workflowSnoozedThreadIdsByKey.get(workflowEntryKey(entry))}
         threadLabels={meta?.threadLabels ?? new Map()}
@@ -435,9 +484,10 @@ export function SidebarProjectItem(props: SidebarProjectItemProps) {
       />
     );
   };
-  const renderActiveThread = (thread: (typeof activeThreads)[number]) => (
+  const renderActiveThread = (thread: (typeof activeThreads)[number], trailingMeta?: ReactNode) => (
     <SidebarThreadRow
       key={thread.id}
+      trailingMeta={trailingMeta}
       thread={thread}
       section="active"
       isActive={routeThreadId === thread.id}
@@ -448,10 +498,50 @@ export function SidebarProjectItem(props: SidebarProjectItemProps) {
       {...indicatorsForThread(thread)}
     />
   );
+  const withContinuations = (key: string, title: string, row: ReactNode) => {
+    const children = groups.get(key);
+    if (!children) return row;
+    const id = groupId(key);
+    const owner = key.startsWith("thread:") ? "thread:active:" + key.slice("thread:".length) : key;
+    const expanded = isGroupOpen(key);
+    return (
+      <Fragment key={key}>
+        {row}
+        <SidebarTreeParentContext.Provider value={owner}>
+          <SidebarContinuations
+            id={id}
+            title={title}
+            count={children.length}
+            expanded={expanded}
+            onToggle={() => projectActions.onToggleWorkflowCollapsed(id, true)}
+          >
+            {expanded &&
+              children.map((child) => {
+                const unlink = (
+                  <UnlinkContinuation
+                    title={"thread" in child ? child.thread.title : child.entry.workflow.title}
+                    onUnlink={() => {
+                      if ("thread" in child && child.thread.id === projectDraftThreadId)
+                        useComposerDraftStore
+                          .getState()
+                          .setDraftThreadContext(child.thread.id, { continuedFrom: null });
+                      useContinuationLinks.getState().unlink(scope, child.key);
+                    }}
+                  />
+                );
+                return "thread" in child
+                  ? renderActiveThread(child.thread, unlink)
+                  : renderWorkflow(child.entry, unlink);
+              })}
+          </SidebarContinuations>
+        </SidebarTreeParentContext.Provider>
+      </Fragment>
+    );
+  };
   const activeCount = project.expanded
     ? 0
     : [
-        ...activeThreads,
+        ...allThreads,
         ...currentScheduledThreads,
         ...[...sidebarLists.workflowThreadsByKey.values()].flat(),
       ].filter((thread) => {
@@ -671,11 +761,23 @@ export function SidebarProjectItem(props: SidebarProjectItemProps) {
                 >
                   {/* One tree level: the guide line sits under the project's folder icon. */}
                   <SidebarMenuSub className={SIDEBAR_TREE_LEVEL_CLASS_NAME}>
-                    {visibleWorkflows.map(renderWorkflow)}
+                    {visibleWorkflows.map((entry) =>
+                      withContinuations(
+                        "workflow:" + entry.workflow.id,
+                        entry.workflow.title,
+                        renderWorkflow(entry),
+                      ),
+                    )}
                     {visibleWorkflows.length > 0 && visibleActiveThreads.length > 0 ? (
                       <GroupGapRow />
                     ) : null}
-                    {visibleActiveThreads.map(renderActiveThread)}
+                    {visibleActiveThreads.map((thread) =>
+                      withContinuations(
+                        "thread:" + thread.id,
+                        thread.title,
+                        renderActiveThread(thread),
+                      ),
+                    )}
 
                     <MoreAndOlderRow
                       more={
@@ -700,8 +802,8 @@ export function SidebarProjectItem(props: SidebarProjectItemProps) {
                           : undefined
                       }
                     />
-                    {visibleOlderWorkflows.map(renderWorkflow)}
-                    {visibleOlderThreads.map(renderActiveThread)}
+                    {visibleOlderWorkflows.map((entry) => renderWorkflow(entry))}
+                    {visibleOlderThreads.map((thread) => renderActiveThread(thread))}
 
                     <SidebarShelfRow
                       projectId={project.id}

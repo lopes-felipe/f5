@@ -47,6 +47,10 @@ If the source workflow was itself a continuation, only its additional instructio
 as the original request. F5 skips the earlier copy and source reference. When there are no
 instructions to include, the checkbox is hidden. The original workflow continues independently.
 
+The [Continuations group](threads-and-workspaces.md#find-continuations-in-the-sidebar)
+appears below the original workflow's stages. **Continue with… → Code Review** creates
+an independent review with its own threads. It leaves previous review rounds intact.
+
 Older interrupted turns recorded as successful by earlier versions may still appear eligible.
 If the latest answer is still being saved or its history needs recovery, F5 skips that turn.
 Selecting an unfinished response directly never substitutes an earlier answer.
