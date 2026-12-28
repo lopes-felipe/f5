@@ -198,6 +198,15 @@ const redesignBootstrapFixture = {
 
 let serverBootstrapFixture = baseServerBootstrapFixture;
 
+// Set both before mounting so a late WebSocket welcome cannot reset the limit.
+function setTestInputLimit(maxInputChars: number) {
+  serverBootstrapFixture = {
+    ...serverBootstrapFixture,
+    sendLimits: { ...serverBootstrapFixture.sendLimits, maxInputChars },
+  };
+  setServerBootstrap(serverBootstrapFixture);
+}
+
 const THREAD_ID = "thread-browser-test" as ThreadId;
 const UUID_ROUTE_RE = /^\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const PROJECT_ID = "project-1" as ProjectId;
@@ -8648,6 +8657,7 @@ describe("ChatView timeline (full app)", () => {
   it.each(["length", "dispatch"])(
     "does not retain mention history after %s rejection",
     async (rejection) => {
+      if (rejection === "length") setTestInputLimit(10);
       const prompt = "Read @src/main.ts and investigate";
       const mentions = [createComposerMention("src/main.ts", 5)];
       useComposerDraftStore.getState().setPrompt(THREAD_ID, prompt, mentions);
@@ -8666,11 +8676,6 @@ describe("ChatView timeline (full app)", () => {
       });
       try {
         const sendButton = await waitForSendButton();
-        if (rejection === "length")
-          setServerBootstrap({
-            ...serverBootstrapFixture,
-            sendLimits: { ...serverBootstrapFixture.sendLimits, maxInputChars: 10 },
-          });
         sendButton.click();
         await expect
           .element(
@@ -13448,16 +13453,13 @@ describe("ChatView timeline (full app)", () => {
     });
 
     it("shows the limit error and inserts nothing when the quote would exceed the limit", async () => {
+      setTestInputLimit(10);
       const toast = vi.spyOn(toastManager, "add");
       const mounted = await mountChatView({
         viewport: DEFAULT_VIEWPORT,
         snapshot: createSnapshotWithRichAssistantTarget(),
       });
       try {
-        setServerBootstrap({
-          ...serverBootstrapFixture,
-          sendLimits: { ...serverBootstrapFixture.sendLimits, maxInputChars: 10 },
-        });
         await openQuoteMenu();
         await vi.waitFor(() =>
           expect(toast).toHaveBeenCalledWith(
