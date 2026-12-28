@@ -13147,6 +13147,66 @@ describe("ChatView timeline (full app)", () => {
     },
   );
 
+  it("continues from the pinned RCA in Thread actions even after later replies", async () => {
+    const snapshot = createSnapshotWithRichAssistantTarget();
+    const id = MessageId.make("msg-assistant-rich-target");
+    const turnId = TurnId.make("turn-rich-assistant-target");
+    const summary = {
+      id: "investigation",
+      title: "Missing items",
+      projectId: PROJECT_ID,
+      investigatorA: {},
+      investigatorB: {},
+      synthesis: {
+        status: "completed",
+        threadId: THREAD_ID,
+        pinnedTurnId: turnId,
+        pinnedAssistantMessageId: id,
+        updatedAt: NOW_ISO,
+      },
+    } as unknown as import("../types").InvestigationWorkflow;
+    const workflow = { ...summary, problemPrompt: "Where did the items go?" };
+    const mounted = await mountChatView({
+      viewport: DEFAULT_VIEWPORT,
+      snapshot: {
+        ...snapshot,
+        threads: snapshot.threads.map((thread) => ({
+          ...thread,
+          messages: thread.messages.map((m) =>
+            m.id === id ? { ...m, text: "Pinned root cause", turnId } : m,
+          ),
+        })),
+      },
+      configureFixture: (next) => {
+        next.resolveWsRequest = (body) =>
+          body._tag === WS_METHODS.workflowPlatformInspectRun
+            ? {
+                type: "result",
+                result: { workflowDetails: { runKind: "investigation", workflow } },
+              }
+            : null;
+      },
+    });
+    try {
+      await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+      useStore.setState({ investigationWorkflows: [summary] });
+      await page.getByRole("button", { name: "Thread actions", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Continue with…" }).hover();
+      await page.getByRole("menuitem", { name: "Feature" }).click();
+      await vi.waitFor(() =>
+        expect(useWorkflowCreateDialogStore.getState().continuation).toMatchObject({
+          kind: "investigation",
+          messageId: id,
+          result: "Pinned root cause",
+          originalRequest: workflow.problemPrompt,
+        }),
+      );
+    } finally {
+      useWorkflowCreateDialogStore.getState().close();
+      await mounted.cleanup();
+    }
+  });
+
   async function openRichAnswerActions() {
     const trigger = await vi.waitFor(
       () => {

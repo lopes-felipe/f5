@@ -1926,7 +1926,9 @@ describe("WorkflowCreateDialog", () => {
       );
       try {
         expect(document.body.textContent).not.toContain("Code Review");
+        expect(document.body.textContent).not.toContain(continuation.result);
         await page.getByText("Inspect full response").click();
+        await expect.element(page.getByText(continuation.result)).toBeVisible();
         await page.getByText("Inspect original request").click();
         await expect.element(page.getByText(continuation.originalRequest!)).toBeVisible();
         expect(nativeApiMocks.createRun).not.toHaveBeenCalled();
@@ -2001,7 +2003,12 @@ describe("WorkflowCreateDialog", () => {
         await vi.waitFor(() => expect(createWorkflowButton().disabled).toBe(false));
         await page.getByRole("button", { name: "Feature", exact: true }).click();
         await typeRequirementPrompt("Focus on resumable uploads");
-        expect(document.body.textContent).toContain(snapshot.result);
+        expect(document.body.textContent).not.toContain(snapshot.result);
+        const inspect = page.getByText("Inspect full response");
+        await inspect.click();
+        await expect.element(page.getByText(snapshot.result)).toBeVisible();
+        await inspect.click();
+        await vi.waitFor(() => expect(document.body.textContent).not.toContain(snapshot.result));
         if (selection === "message") {
           await page.getByRole("button", { name: "Remove", exact: true }).click();
           await expect.element(page.getByText("Investigation", { exact: true })).toBeVisible();

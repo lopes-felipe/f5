@@ -40,9 +40,12 @@ import { flushSync } from "react-dom";
 import { AgentComputerLiveCard } from "./AgentComputerLiveCard";
 import { parseNativeReviewTarget } from "@t3tools/shared/nativeReviewTarget";
 import { isScratchProject } from "@t3tools/shared/scratchProject";
+import { readWorkflowDetails } from "../hooks/useWorkflowDetails";
 import {
   canContinue,
   captureConversation,
+  captureInvestigation,
+  completedInvestigation,
   useContinueWithWorkflow,
   type SelectedResponse,
 } from "../lib/continueWithWorkflow";
@@ -1384,9 +1387,15 @@ export default memo(function ChatView({
   const latestTurnSettled = isLatestTurnSettled(activeLatestTurn, activeThread?.session ?? null);
   const activeTurnPromptStartedAt = activeLatestTurn?.requestedAt ?? activeLatestTurn?.startedAt;
   const activeProject = projects.find((p) => p.id === activeThread?.projectId);
+  const synthesis =
+    activeWorkflow?.type === "investigation" &&
+    activeWorkflow.workflow.synthesis.threadId === threadId &&
+    completedInvestigation(activeWorkflow.workflow)
+      ? activeWorkflow.workflow
+      : null;
   const eligibleForContinuation =
     !embedded &&
-    !activeWorkflow &&
+    (!activeWorkflow || !!synthesis) &&
     serverThread?.detailsLoaded &&
     !serverThread.sideChatOf &&
     !serverThread.scheduledOrigin &&
@@ -1394,7 +1403,11 @@ export default memo(function ChatView({
   const continueWith = useContinueWithWorkflow(eligibleForContinuation ? threadId : null);
   const handleContinue = useStableCallback(
     (destination: ContinuationDestination, selected?: SelectedResponse) => {
-      void continueWith(destination, (source) => captureConversation(source, selected));
+      void continueWith(destination, async (source) => {
+        if (!synthesis) return captureConversation(source, selected);
+        const workflow = await readWorkflowDetails("investigation", synthesis.id);
+        return captureInvestigation(source, workflow);
+      });
     },
   );
   const projectBreadcrumbActions = useProjectBreadcrumbActions({
@@ -9052,7 +9065,9 @@ export default memo(function ChatView({
                         chatDiffContext={chatDiffContext}
                         onWorkingRibbonFocusLost={scheduleComposerFocus}
                         onQuoteAssistantMessage={onQuoteAssistantMessage}
-                        onContinueMessage={eligibleForContinuation ? handleContinue : undefined}
+                        onContinueMessage={
+                          eligibleForContinuation && !synthesis ? handleContinue : undefined
+                        }
                         incompleteTurnId={
                           activeLatestTurn?.state === "completed"
                             ? undefined

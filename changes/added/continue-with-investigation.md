@@ -1,1 +1,1 @@
-- Start a Feature or Document workflow from a completed investigation and inspect its synthesis before starting.
+- Start a Feature or Document workflow from a completed investigation or its RCA Synthesis thread and inspect the pinned synthesis on demand.

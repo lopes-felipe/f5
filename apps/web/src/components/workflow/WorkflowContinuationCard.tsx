@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { ChevronDownIcon } from "lucide-react";
 import { continuationOmissions, type WorkflowContinuation } from "../../lib/workflowContinuation";
@@ -7,23 +6,9 @@ import { Button } from "../ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { WorkflowOptionCheckbox } from "./WorkflowOptions";
 
-function Inspector({
-  text,
-  label,
-  expanded = false,
-  preview = false,
-}: {
-  text: string;
-  label: string;
-  expanded?: boolean;
-  preview?: boolean;
-}) {
-  const [open, setOpen] = useState(expanded);
+function Inspector({ text, label }: { text: string; label: string }) {
   return (
-    <Collapsible open={open} onOpenChange={setOpen}>
-      {!open && preview && (
-        <p className="mb-2 line-clamp-2 [overflow-wrap:anywhere]">{text.slice(0, 240)}</p>
-      )}
+    <Collapsible>
       <CollapsibleTrigger className="group flex w-full items-center gap-1 text-start font-medium">
         {label}
         <ChevronDownIcon className="size-3 group-data-panel-open:rotate-180" />
@@ -119,7 +104,7 @@ export function WorkflowContinuationCard({
         · {new Date(source.completedAt).toLocaleString()}
       </p>
 
-      <Inspector text={source.result} preview expanded={latest} label="Inspect full response" />
+      <Inspector text={source.result} label="Inspect full response" />
       {source.originalRequest && (
         <>
           <WorkflowOptionCheckbox

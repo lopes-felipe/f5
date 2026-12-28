@@ -21,6 +21,22 @@ const collections = {
   investigation: "investigationWorkflows",
 } as const;
 
+export async function readWorkflowDetails<K extends WorkflowRunKind>(kind: K, id: string) {
+  const before = useStore.getState()[collections[kind]].find((workflow) => workflow.id === id);
+  const result = await ensureNativeApi().workflowPlatform.inspectRun({
+    runKind: kind,
+    workflowId: id,
+    includeWorkflow: true,
+  });
+  if (before !== useStore.getState()[collections[kind]].find((workflow) => workflow.id === id))
+    throw new Error(
+      "Workflow changed while details were loading. Retry to read its current state.",
+    );
+  if (result.workflowDetails?.runKind !== kind || result.workflowDetails.workflow.id !== id)
+    throw new Error("Workflow details were unavailable.");
+  return result.workflowDetails.workflow as Runs[K];
+}
+
 export function useWorkflowDetails<K extends WorkflowRunKind>(kind: K, id: string) {
   const summary = useStore((store) =>
     store[collections[kind]].find((workflow) => workflow.id === id),
@@ -36,21 +52,7 @@ export function useWorkflowDetails<K extends WorkflowRunKind>(kind: K, id: strin
       : undefined;
   const query = useQuery({
     queryKey: key,
-    queryFn: async () => {
-      const before = useStore.getState()[collections[kind]].find((workflow) => workflow.id === id);
-      const result = await ensureNativeApi().workflowPlatform.inspectRun({
-        runKind: kind,
-        workflowId: id,
-        includeWorkflow: true,
-      });
-      if (before !== useStore.getState()[collections[kind]].find((workflow) => workflow.id === id))
-        throw new Error(
-          "Workflow changed while details were loading. Retry to read its current state.",
-        );
-      if (!result.workflowDetails || result.workflowDetails.runKind !== kind)
-        throw new Error("Workflow details were unavailable.");
-      return result.workflowDetails.workflow as Runs[K];
-    },
+    queryFn: () => readWorkflowDetails(kind, id),
     enabled: summary !== undefined && existing === undefined,
     staleTime: Infinity,
   });

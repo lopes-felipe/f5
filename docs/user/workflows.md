@@ -20,9 +20,11 @@ The run belongs to the project selected on Home or in the sidebar, and F5 genera
 
 ## Continue with…
 
-In a completed Investigation, open **Continue with…** on **Root Cause Analysis** and choose
-**Feature** or **Document**. F5 copies the pinned synthesis and includes the original problem by
-default. Inspect either text, turn off **Include original request**, or **Remove** the context.
+In a completed Investigation, open **Continue with…** on **Root Cause Analysis** or under
+**Thread actions** in the **RCA Synthesis** thread. Choose **Feature** or **Document**.
+Both entry points copy the pinned synthesis, even if the thread has newer replies, and include
+the original problem by default. Use **Inspect full response** to read the copy, turn off
+**Include original request** to omit the problem, or **Remove** the context.
 Add instructions and configure models as usual. Only **Start workflow** starts the new run.
 
 In an ordinary conversation, choose **Continue with…** under **Message actions** for a specific
