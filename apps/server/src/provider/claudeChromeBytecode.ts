@@ -41,14 +41,26 @@ export async function verifiedBytecodeDescriptor(
     cliVersion: string;
     binarySha256: string;
     descriptorSha256: string;
+    toolNames?: ReadonlyArray<string>;
   },
-): Promise<ExtractedClaudeChromeDescriptor> {
-  const binding = await chromeProbeBinding(source, record);
+): Promise<ExtractedClaudeChromeDescriptor & { observedToolNames?: ReadonlyArray<string> }> {
   if (
     !receipt ||
     typeof receipt !== "object" ||
     receipt.sdkVersion !== sdkVersion ||
     !/^\d+\.\d+\.\d+$/.test(receipt.cliVersion) ||
+    (receipt.toolNames !== undefined &&
+      (!Array.isArray(receipt.toolNames) ||
+        receipt.toolNames.length === 0 ||
+        !receipt.toolNames.every((name) => typeof name === "string" && name.length > 0) ||
+        new Set(receipt.toolNames).size !== receipt.toolNames.length))
+  )
+    throw new Error("Claude Chrome registration probe does not match this build and descriptor.");
+  const binding = await chromeProbeBinding(
+    source,
+    receipt.toolNames ? { ...record, toolNames: receipt.toolNames } : record,
+  );
+  if (
     receipt.binarySha256 !== binding.binarySha256 ||
     receipt.descriptorSha256 !== binding.descriptorSha256
   )
@@ -57,5 +69,6 @@ export async function verifiedBytecodeDescriptor(
     ...record.identity,
     cliVersion: receipt.cliVersion,
     browsers: record.browsers.map((browser) => ({ ...browser, name: browser.id })),
+    ...(receipt.toolNames ? { observedToolNames: receipt.toolNames } : {}),
   };
 }

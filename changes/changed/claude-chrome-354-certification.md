@@ -1,0 +1,1 @@
+- Pause Claude in Chrome for the bundled 2.1.354 runtime while its changed browser tool inventory is certified.

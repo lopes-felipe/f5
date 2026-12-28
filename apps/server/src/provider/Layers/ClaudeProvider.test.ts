@@ -18,6 +18,7 @@ import { getReasoningEffortOptions } from "@t3tools/shared/model";
 import {
   checkClaudeProviderStatus,
   claudeSessionModelGateMessage,
+  getBuiltInClaudeModelsForVersion,
   getClaudeModelCapabilities,
   makePendingClaudeProvider,
   resolveClaudeApiModelId,
@@ -238,12 +239,12 @@ describe("checkClaudeProviderStatus", () => {
     );
     expect(slugs[0]).toBe(version === "2.1.280" ? "claude-opus-5-5" : "claude-opus-5");
     expect(slugs.filter((slug) => slug === "claude-opus-5")).toHaveLength(1);
-    expect(snapshot.message).toContain("Claude Sonnet 5.5. Upgrade to v2.1.299");
+    expect(snapshot.message).toContain("Claude Opus 5.6. Upgrade to v2.1.354");
   });
 
   it("keeps Fable 5.1 visible between the Fable and Opus 5.5 gates", async () => {
     const snapshot = await runStatusForVersion("2.1.260");
-    expect(snapshot.message).toContain("Claude Sonnet 5.5");
+    expect(snapshot.message).toContain("Claude Opus 5.6");
     expect(modelSlugs(snapshot)).toContain("claude-fable-5-1");
     expect(modelSlugs(snapshot)).not.toContain("claude-opus-5-5");
   });
@@ -326,7 +327,7 @@ describe("checkClaudeProviderStatus", () => {
 
     expect(snapshot.status).toBe("ready");
     expect(snapshot.message).toBe(
-      "Claude Code v2.1.169 is too old for Claude Sonnet 5.5. Upgrade to v2.1.299 or newer to access it.",
+      "Claude Code v2.1.169 is too old for Claude Opus 5.6. Upgrade to v2.1.354 or newer to access it.",
     );
     expect(modelSlugs(snapshot)).toEqual([
       "claude-opus-4-8",
@@ -343,7 +344,7 @@ describe("checkClaudeProviderStatus", () => {
 
     expect(snapshot.status).toBe("ready");
     expect(snapshot.message).toBe(
-      "Claude Code v2.1.153 is too old for Claude Sonnet 5.5. Upgrade to v2.1.299 or newer to access it.",
+      "Claude Code v2.1.153 is too old for Claude Opus 5.6. Upgrade to v2.1.354 or newer to access it.",
     );
     expect(modelSlugs(snapshot)).toEqual([
       "claude-opus-4-7",
@@ -358,7 +359,7 @@ describe("checkClaudeProviderStatus", () => {
     const snapshot = await runStatusForVersion("2.1.110");
 
     expect(snapshot.message).toBe(
-      "Claude Code v2.1.110 is too old for Claude Sonnet 5.5. Upgrade to v2.1.299 or newer to access it.",
+      "Claude Code v2.1.110 is too old for Claude Opus 5.6. Upgrade to v2.1.354 or newer to access it.",
     );
     expect(modelSlugs(snapshot)).toEqual([
       "claude-opus-4-6",
@@ -372,7 +373,7 @@ describe("checkClaudeProviderStatus", () => {
     const snapshot = await runStatusForVersion("2.1.154");
 
     expect(snapshot.message).toBe(
-      "Claude Code v2.1.154 is too old for Claude Sonnet 5.5. Upgrade to v2.1.299 or newer to access it.",
+      "Claude Code v2.1.154 is too old for Claude Opus 5.6. Upgrade to v2.1.354 or newer to access it.",
     );
     expect(modelSlugs(snapshot).slice(0, 2)).toEqual(["claude-opus-4-8", "claude-opus-4-7"]);
   });
@@ -381,7 +382,7 @@ describe("checkClaudeProviderStatus", () => {
     const snapshot = await runStatusForVersion("2.1.219");
 
     expect(snapshot.message).toBe(
-      "Claude Code v2.1.219 is too old for Claude Sonnet 5.5. Upgrade to v2.1.299 or newer to access it.",
+      "Claude Code v2.1.219 is too old for Claude Opus 5.6. Upgrade to v2.1.354 or newer to access it.",
     );
     expect(modelSlugs(snapshot)[0]).toBe("claude-fable-5");
     expect(modelSlugs(snapshot)).not.toContain("claude-opus-5");
@@ -390,7 +391,7 @@ describe("checkClaudeProviderStatus", () => {
   it("exposes Claude Opus 5 first at Claude Code v2.1.220", async () => {
     const snapshot = await runStatusForVersion("2.1.220");
 
-    expect(snapshot.message).toContain("Claude Sonnet 5.5");
+    expect(snapshot.message).toContain("Claude Opus 5.6");
     expect(modelSlugs(snapshot).slice(0, 4)).toEqual([
       "claude-opus-5",
       "claude-fable-5",
@@ -409,7 +410,7 @@ describe("checkClaudeProviderStatus", () => {
     expect(snapshot.status).toBe("ready");
     expect(snapshot.auth.status).toBe("authenticated");
     expect(snapshot.message).toBe(
-      "Claude Code v2.1.219 is too old for Claude Sonnet 5.5. Upgrade to v2.1.299 or newer to access it.",
+      "Claude Code v2.1.219 is too old for Claude Opus 5.6. Upgrade to v2.1.354 or newer to access it.",
     );
     expect(modelSlugs(snapshot)).not.toContain("claude-opus-5");
   });
@@ -425,7 +426,7 @@ describe("checkClaudeProviderStatus", () => {
     const snapshot = await runStatusForVersion("2.1.170");
 
     expect(snapshot.message).toBe(
-      "Claude Code v2.1.170 is too old for Claude Sonnet 5.5. Upgrade to v2.1.299 or newer to access it.",
+      "Claude Code v2.1.170 is too old for Claude Opus 5.6. Upgrade to v2.1.354 or newer to access it.",
     );
     expect(modelSlugs(snapshot).slice(0, 3)).toEqual([
       "claude-fable-5",
@@ -490,18 +491,20 @@ describe("makePendingClaudeProvider", () => {
     expect(new Set(slugs)).toEqual(
       new Set(MODEL_OPTIONS_BY_PROVIDER.claudeAgent.map((model) => model.slug)),
     );
-    expect(slugs.slice(0, 6)).toEqual([
+    expect(slugs.slice(0, 8)).toEqual([
       "claude-opus-5-5",
+      "claude-opus-5-6",
       "claude-opus-5",
       "claude-fable-5-2",
       "claude-fable-5-1",
       "claude-fable-5",
+      "claude-sonnet-5-6",
       "claude-sonnet-5-5",
     ]);
     expect(VERSION_GATED_CLAUDE_MODELS[0]).toEqual({
-      slug: "claude-sonnet-5-5",
-      name: "Claude Sonnet 5.5",
-      minVersion: "2.1.299",
+      slug: "claude-opus-5-6",
+      name: "Claude Opus 5.6",
+      minVersion: "2.1.354",
     });
   });
 
@@ -522,6 +525,17 @@ describe("makePendingClaudeProvider", () => {
     expectGatedModelsVisible(slugs);
     expect(slugs).toContain("custom/claude-model");
   });
+});
+
+it.each(["claude-opus-5-6", "claude-sonnet-5-6"])("version-gates %s", (slug) => {
+  const model = (version: string | undefined) =>
+    getBuiltInClaudeModelsForVersion(version).find((candidate) => candidate.slug === slug);
+  for (const version of [undefined, "unknown", "2.1.353", "2.1.354-alpha.1"]) {
+    expect(model(version)?.isUnlisted).toBe(true);
+    expect(claudeSessionModelGateMessage(slug, version)).toContain("2.1.354");
+  }
+  expect(model("2.1.354")?.isUnlisted).not.toBe(true);
+  expect(claudeSessionModelGateMessage(slug, "2.1.354")).toBeUndefined();
 });
 
 describe("getClaudeModelCapabilities", () => {
@@ -773,8 +787,8 @@ describe("current Claude catalog", () => {
     }
     expect(snapshot.modelCatalog?.status).toBe("menu");
   });
-  it("lists every gated model without an upgrade advisory on the bundled 2.1.326", async () => {
-    const snapshot = await runStatusForVersion("2.1.326");
+  it("lists every gated model without an upgrade advisory on the bundled 2.1.354", async () => {
+    const snapshot = await runStatusForVersion("2.1.354");
     for (const gate of VERSION_GATED_CLAUDE_MODELS)
       expect(snapshot.models.find((model) => model.slug === gate.slug)?.isUnlisted).not.toBe(true);
     expect(snapshot.message ?? "").not.toContain("too old");

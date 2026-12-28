@@ -29,6 +29,8 @@ Each harness release bumps the version once: Release 1 is 16, and Release 2 is 1
 (session capability snapshots, reported model capabilities, catalog sources and the
 provider inventory RPC).
 
+Claude Agent SDK 0.3.354 and Claude Code 2.1.354 keep protocol 62. Model IDs remain strings, and search interruptions and task prerequisites use existing tool detail text.
+
 Antigravity skill discovery, edit target checks and quota parsing keep protocol 62. They reuse the existing skill, tool and usage shapes.
 
 Antigravity read-only enforcement keeps protocol 62. The compiled release stays at 1.5.13 while the 1.6.0 candidate awaits certification.

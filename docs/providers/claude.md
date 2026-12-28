@@ -106,18 +106,24 @@ arguments**.
 <details>
 <summary>Details and limits</summary>
 
-| Topic                | Detail                                                                                                                           |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| Bundled runtime      | Claude Code v2.1.351 (Agent SDK 0.3.351)                                                                                         |
-| Model requirements   | Fable 5.2 needs v2.1.290+; Fable 5.1 needs v2.1.257+; Opus 5.5 needs v2.1.280+; Sonnet 5.5 and Haiku 5.5 need v2.1.299+          |
-| Default model        | Opus 5.5 with `medium` effort                                                                                                    |
-| Custom executables   | Known older versions hide models they can't run and show an upgrade notice; unknown versions list all models                     |
-| Auto-compact window  | `0` for the CLI default, or 100,000–1,000,000 tokens                                                                             |
-| Transcript retention | `F5_CLAUDE_CLEANUP_PERIOD_DAYS` overrides the 3,650-day default; a value in the instance's `settings.json` wins                  |
-| Task tools           | Native `TaskCreate`/`TaskUpdate`/`TaskList`/`TaskGet` by default; set `CLAUDE_CODE_ENABLE_TASKS=0` on the server for `TodoWrite` |
-| Thinking             | Provider option `thinking`: `{ "type": "adaptive" }`, `{ "type": "enabled", "budgetTokens": 8000 }` or `{ "type": "disabled" }`  |
-| Account usage        | One card per Claude provider on the Usage page; values above 100% are shown as reported                                          |
-| Full access          | Claude Code's own safety checks, ask rules and policy can still ask; F5 shows those asks instead of approving them for you       |
+Opus 5.6 and Sonnet 5.6 use native 1M context and start at `medium` effort. They require adaptive thinking. Fast mode for Opus 5.6 depends on the capability reported by the runtime and can incur a higher rate on Google Cloud.
+
+Availability depends on the account and endpoint. Enterprise admins must enable the models. A Claude apps gateway must list them explicitly, and Bedrock Mantle did not offer them at the 2.1.354 release. Check your provider’s data retention and regional routing policies before selecting 5.6. Bedrock can route an explicit 5.6 model ID to a global profile where a regional profile is unavailable. If `CLAUDE_CODE_EXTRA_BODY` disables thinking or configures `between_tools`, remove that override before using Sonnet 5.6. [Claude Code release notes](https://code.claude.com/docs/en/changelog#2-1-354)
+
+For gateways using `ANTHROPIC_AUTH_TOKEN`, the bundled runtime sends an `x-api-key` only when it is explicitly configured. If a proxy requires that header, set `ANTHROPIC_API_KEY`, `apiKeyHelper` or a custom header. Subscription proxies with custom TLS settings may also need to admit requests under the `/v1/messages/` prefix. [Claude Code release notes](https://code.claude.com/docs/en/changelog#2-1-353)
+
+| Topic                | Detail                                                                                                                                                                    |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Bundled runtime      | Claude Code v2.1.354 (Agent SDK 0.3.354)                                                                                                                                  |
+| Model requirements   | Opus 5.6 and Sonnet 5.6 need v2.1.354+. Fable 5.2 needs v2.1.290+ and Fable 5.1 needs v2.1.257+. Opus 5.5 needs v2.1.280+, while Sonnet 5.5 and Haiku 5.5 need v2.1.299+. |
+| Default model        | Opus 5.5 with `medium` effort                                                                                                                                             |
+| Custom executables   | Older versions hide models that require an upgrade. Opus 5.6 and Sonnet 5.6 require a reported version.                                                                   |
+| Auto-compact window  | `0` for the CLI default, or 100,000–1,000,000 tokens                                                                                                                      |
+| Transcript retention | `F5_CLAUDE_CLEANUP_PERIOD_DAYS` overrides the 3,650-day default; a value in the instance's `settings.json` wins                                                           |
+| Task tools           | Native `TaskCreate`/`TaskUpdate`/`TaskList`/`TaskGet` by default; set `CLAUDE_CODE_ENABLE_TASKS=0` on the server for `TodoWrite`                                          |
+| Thinking             | Provider option `thinking`: `{ "type": "adaptive" }`, `{ "type": "enabled", "budgetTokens": 8000 }` or `{ "type": "disabled" }`                                           |
+| Account usage        | One card per Claude provider on the Usage page; values above 100% are shown as reported                                                                                   |
+| Full access          | Claude Code's own safety checks, ask rules and policy can still ask; F5 shows those asks instead of approving them for you                                                |
 
 </details>
 

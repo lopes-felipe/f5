@@ -49,8 +49,8 @@ describe.skipIf(process.env.F5_CLAUDE_LIVE_TEST !== "1")(
         options: {
           cwd,
           model,
-          // Preserve the older smoke leg's CLI defaults; exercise F5's Opus 5.5 default.
-          ...(model === "claude-opus-5-5"
+          // Preserve the older smoke leg's CLI defaults; exercise F5's Opus and Sonnet defaults.
+          ...(model !== "claude-fable-5-1"
             ? { effort: getDefaultReasoningEffort("claudeAgent", model) }
             : {}),
           persistSession: false,
@@ -152,6 +152,29 @@ describe.skipIf(process.env.F5_CLAUDE_LIVE_TEST !== "1")(
       expect(messages.some((m) => m.type === "stream_event")).toBe(true);
       return messages;
     }
+
+    it.each(["claude-opus-5-6", "claude-sonnet-5-6"])(
+      "streams a model-backed %s turn without substituting another model",
+      async (model) => {
+        await withQuery(async (q, input) => {
+          const messages = await runTurn(
+            q,
+            input,
+            "Reply with the word READY without using tools.",
+          );
+          expect(
+            messages.some(
+              (message) =>
+                message.type === "assistant" &&
+                !message.parent_tool_use_id &&
+                message.message.model === model,
+            ),
+          ).toBe(true);
+          expect((await q.getContextUsage({ detail: "summary" })).maxTokens).toBe(1_000_000);
+        }, model);
+      },
+      90_000,
+    );
 
     it("advertises native Task tools by default and projects a three-step task list", async () => {
       await withQuery(

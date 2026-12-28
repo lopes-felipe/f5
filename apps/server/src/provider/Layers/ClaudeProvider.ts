@@ -40,7 +40,6 @@ import {
   detailFromResult,
   isCommandMissingCause,
   mergeReportedProviderModels,
-  parseGenericCliVersion,
   providerModelsFromSettings,
   type ReportedProviderModel,
   spawnAndCollect,
@@ -80,7 +79,13 @@ const BUILT_IN_MODELS = MODEL_OPTIONS_BY_PROVIDER.claudeAgent.map((model) => ({
   capabilities: createClaudeModelCapabilities(model.slug),
 }));
 
+const CLAUDE_5_6_MIN_VERSION = "2.1.354";
+const CLAUDE_VERSION = /\bv?(\d+\.\d+\.\d+(?:-[\w.-]+)?)\b/;
+const CLAUDE_VERSION_ONLY = /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/;
+
 export const VERSION_GATED_CLAUDE_MODELS = [
+  { slug: "claude-opus-5-6", name: "Claude Opus 5.6", minVersion: CLAUDE_5_6_MIN_VERSION },
+  { slug: "claude-sonnet-5-6", name: "Claude Sonnet 5.6", minVersion: CLAUDE_5_6_MIN_VERSION },
   { slug: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", minVersion: "2.1.299" },
   { slug: "claude-haiku-5-5", name: "Claude Haiku 5.5", minVersion: "2.1.299" },
   { slug: "claude-fable-5-2", name: "Claude Fable 5.2", minVersion: "2.1.290" },
@@ -97,16 +102,19 @@ export const VERSION_GATED_CLAUDE_MODELS = [
   readonly minVersion: string;
 }>;
 
-function isClaudeModelSupportedAtVersion(minVersion: string, version: string): boolean {
-  return compareCliVersions(version, minVersion) >= 0;
+function isClaudeModelSupportedAtVersion(
+  minVersion: string,
+  version: string | null | undefined,
+): boolean {
+  // Keep historical unknown-version behavior for existing models.
+  return version && CLAUDE_VERSION_ONLY.test(version)
+    ? compareCliVersions(version, minVersion) >= 0
+    : minVersion !== CLAUDE_5_6_MIN_VERSION;
 }
 
 export function getBuiltInClaudeModelsForVersion(
   version: string | null | undefined,
 ): ReadonlyArray<ServerProviderModel> {
-  if (!version) {
-    return BUILT_IN_MODELS;
-  }
   const unsupported = new Set<string>(
     VERSION_GATED_CLAUDE_MODELS.filter(
       (gate) => !isClaudeModelSupportedAtVersion(gate.minVersion, version),
@@ -135,8 +143,11 @@ export function claudeSessionModelGateMessage(
   version: string | null | undefined,
 ): string | undefined {
   const slug = normalizeModelSlug(model, "claudeAgent");
-  if (!slug || !version || !isClaudeModelGatedOut(slug, version)) return undefined;
+  if (!slug || !isClaudeModelGatedOut(slug, version)) return undefined;
   const gate = VERSION_GATED_CLAUDE_MODELS.find((candidate) => candidate.slug === slug)!;
+  if (!version || !CLAUDE_VERSION_ONLY.test(version)) {
+    return `F5 could not verify the Claude Code version. ${gate.name} requires v${gate.minVersion} or newer.`;
+  }
   return `This session runs Claude Code v${version}, which is too old for ${gate.name}. Upgrade to v${gate.minVersion} or newer.`;
 }
 
@@ -144,7 +155,7 @@ function isClaudeModelGatedOut(
   slug: string | null | undefined,
   version: string | null | undefined,
 ): boolean {
-  if (!slug || !version) return false;
+  if (!slug) return false;
   const gate = VERSION_GATED_CLAUDE_MODELS.find((candidate) => candidate.slug === slug);
   return gate ? !isClaudeModelSupportedAtVersion(gate.minVersion, version) : false;
 }
@@ -850,7 +861,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
   }
 
   const version = versionProbe.success.value;
-  const parsedVersion = parseGenericCliVersion(`${version.stdout}\n${version.stderr}`);
+  const parsedVersion = `${version.stdout}\n${version.stderr}`.match(CLAUDE_VERSION)?.[1] ?? null;
   const modelsForParsedVersion = getProviderClaudeModelsForVersion(
     parsedVersion,
     claudeSettings.customModels,
@@ -882,7 +893,21 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     : undefined;
   const slashCommands = capabilities?.slashCommands ?? [];
   const dedupedSlashCommands = dedupeSlashCommands(slashCommands);
-  const reportedModels = mergeReportedProviderModels(modelsForParsedVersion, capabilities?.models);
+  const eligibleReportedModels = isClaudeModelSupportedAtVersion(
+    CLAUDE_5_6_MIN_VERSION,
+    parsedVersion,
+  )
+    ? capabilities?.models
+    : capabilities?.models?.filter(
+        (model) =>
+          !VERSION_GATED_CLAUDE_MODELS.some(
+            (gate) => gate.minVersion === CLAUDE_5_6_MIN_VERSION && gate.slug === model.slug,
+          ),
+      );
+  const reportedModels = mergeReportedProviderModels(
+    modelsForParsedVersion,
+    eligibleReportedModels,
+  );
 
   // SDK initialization and model discovery work without credentials. Only the
   // account probe can establish whether this instance is signed in.

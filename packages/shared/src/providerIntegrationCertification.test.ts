@@ -206,10 +206,20 @@ describe("provider integration certification records", () => {
   });
 
   it("keeps every gate closed until a live run certifies a record", () => {
-    for (const integration of ["claude-chrome", "codex-chrome", "codex-computer"] as const)
+    for (const integration of ["codex-chrome", "codex-computer"] as const)
       expect(isIntegrationCertified(integration, "darwin", "arm64")).toBe(
         PROVIDER_INTEGRATION_RECORDS[integration].some(recordCertifies),
       );
+  });
+
+  it("keeps the changed Claude 2.1.354 tool inventory gated until it has its own evidence", () => {
+    expect(claudeChromeRecordFor("darwin", "arm64", "0.3.351")).toBeDefined();
+    const records = PROVIDER_INTEGRATION_RECORDS["claude-chrome"];
+    const refreshed = records.find((entry) => entry.versions.sdkMin === "0.3.354");
+    expect(refreshed).toBeDefined();
+    expect(claudeChromeRecordFor("darwin", "arm64", "0.3.354")).toBe(
+      recordCertifies(refreshed!) ? refreshed : undefined,
+    );
   });
 
   it("matches the platform and architecture exactly", () => {

@@ -544,6 +544,11 @@ it.layer(ClaudeTextGenerationTestLayer)("ClaudeTextGenerationLive", (it) => {
 
   for (const output of [
     { structured_output: { title: '{"title":"Fix resume"}' } },
+    {
+      type: "result",
+      earlier_results: [{ structured_output: { title: "Earlier turn" } }],
+      structured_output: { title: "Fix resume" },
+    },
     [
       { type: "system" },
       { type: "result", structured_output: { title: "Old title" } },
@@ -551,7 +556,7 @@ it.layer(ClaudeTextGenerationTestLayer)("ClaudeTextGenerationLive", (it) => {
     ],
   ]) {
     it.effect(
-      `decodes ${Array.isArray(output) ? "verbose result arrays" : "JSON-wrapped titles"}`,
+      `decodes ${Array.isArray(output) ? "verbose result arrays" : "the last structured result"}`,
       () =>
         withFakeClaudeEnv({ output: JSON.stringify(output) }, (generation) =>
           Effect.gen(function* () {

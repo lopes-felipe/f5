@@ -7,6 +7,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { query } from "@anthropic-ai/claude-agent-sdk";
+import { getDefaultReasoningEffort } from "@t3tools/shared/model";
 import {
   buildClaudeQueryEnv,
   CLAUDE_SETTING_SOURCES,
@@ -15,7 +16,9 @@ import { claudeMandatoryPolicyOptions } from "../src/provider/claudeMandatoryPol
 import { resolveBundledClaudeExecutable } from "../src/provider/claudeSdkExecutable.ts";
 
 const root = await mkdtemp(join(tmpdir(), "f5-claude-instructions-"));
+const model = process.argv[2];
 const markers = new Set<string>();
+const requestModels = new Set<string>();
 const server = createServer((request, response) => {
   let body = "";
   request.setEncoding("utf8");
@@ -26,6 +29,8 @@ const server = createServer((request, response) => {
     if (request.url?.startsWith("/v1/messages")) {
       for (const match of body.matchAll(/F5_INSTRUCTION_(profile|project|default)/g))
         markers.add(match[1]!);
+      const requestModel: unknown = JSON.parse(body).model;
+      if (typeof requestModel === "string") requestModels.add(requestModel);
     }
     response.writeHead(400, { "Content-Type": "application/json" });
     response.end(
@@ -55,6 +60,7 @@ try {
   const runtime = query({
     prompt: "Confirm the instructions.",
     options: {
+      ...(model ? { model, effort: getDefaultReasoningEffort("claudeAgent", model) } : {}),
       cwd: join(root, "project"),
       pathToClaudeCodeExecutable: resolveBundledClaudeExecutable(),
       env: buildClaudeQueryEnv(
@@ -105,6 +111,10 @@ try {
   }
   assert(initialized);
   assert.deepEqual(markers, new Set(["profile", "project"]));
+  if (model) {
+    assert(requestModels.has(model), "Bundled Claude did not send the selected model explicitly.");
+    console.log("Loopback request selected", model);
+  }
   console.log("Loaded profile and project instructions only.");
 } finally {
   clearTimeout(timeout);

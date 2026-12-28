@@ -3085,6 +3085,11 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           nativeSessionId: message.session_id,
           nonExecutionKind: readClaudeToolNonExecutionKind(message, tool.itemId),
         });
+        const resultNote =
+          completion.semanticSuccess && correlated
+            ? claudeToolResultNote(tool.toolName, structured)
+            : undefined;
+        const completedDetail = [tool.detail, resultNote].filter(Boolean).join(" · ");
         const stamp = yield* makeEventStamp(context);
         yield* offerRuntimeEvent({
           type: "item.completed",
@@ -3099,7 +3104,7 @@ export function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             itemType: tool.itemType,
             status: completion.semanticSuccess ? "completed" : "failed",
             title: tool.title,
-            ...(tool.detail ? { detail: tool.detail } : {}),
+            ...(completedDetail ? { detail: completedDetail } : {}),
             data: buildToolLifecycleData({
               toolName: tool.toolName,
               toolInput: tool.input,

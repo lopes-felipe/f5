@@ -108,8 +108,7 @@ export function readClaudeCacheWriteSplit(
 export const CLAUDE_SEARCH_TIMED_OUT_NOTE = "Search stopped at time limit; more matches may exist";
 
 /**
- * A short note from a tool's structured result for its completed row: Grep/Glob that hit
- * the time limit, and the next run of a CronCreate/CronList job (local absolute time).
+ * A short note from a tool's structured result for its completed row.
  */
 export function claudeToolResultNote(
   toolName: string,
@@ -128,8 +127,18 @@ export function claudeToolResultNote(
   }
   if (toolName === "NotebookEdit" && typeof output.old_cell_type === "string")
     return "Previous cell type: " + output.old_cell_type;
-  if ((toolName === "Grep" || toolName === "Glob") && output.timedOut === true)
-    return CLAUDE_SEARCH_TIMED_OUT_NOTE;
+  if (toolName === "Grep" || toolName === "Glob") {
+    if (output.stoppedByMessage === true)
+      return "Search interrupted by a new message; results may be partial";
+    if (output.timedOut === true) return CLAUDE_SEARCH_TIMED_OUT_NOTE;
+  }
+  if (toolName === "TaskUpdate" && Array.isArray(output.openBlockers)) {
+    const count = new Set(
+      output.openBlockers.filter((id) => typeof id === "string" && id.length > 0),
+    ).size;
+    if (count > 0)
+      return count === 1 ? "1 unfinished prerequisite" : `${count} unfinished prerequisites`;
+  }
   const fireTimes =
     toolName === "CronCreate"
       ? [output.nextFireAt]

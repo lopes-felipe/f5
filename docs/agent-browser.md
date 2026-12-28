@@ -816,9 +816,9 @@ legacy `sdkVersion`/`cliVersion` keys are rewritten on the next write).
 `claudeChromeRecordFor` is the one gate for server, desktop and acceptance: it picks the
 record with the highest floor at or below the bundled SDK, withdrawn and unstamped ones
 included, and admits it only if it certifies. A newer record therefore shadows older
-floors for the builds it covers. When the bundled CLI's descriptor (identity, browsers,
-profile isolation) equals that record's, it covers the CLI and nothing is added, so a
-Claude bump keeps Claude in Chrome open with no new live run. A changed descriptor
+floors for the builds it covers. An unchanged descriptor inherits the previous record.
+For bytecode-only builds, the registration probe also compares the reported tools
+with the live record. A changed descriptor or tool inventory
 appends an unstamped record at the new floor, which closes the gate until its own live
 run. `--evidence` always stamps the exercised floor. `--withdraw <id> --reason <note>`
 retires any record, including the current CLI's: that is the emergency off-switch, since
@@ -826,6 +826,8 @@ the withdrawn record keeps shadowing older floors and the generator adds nothing
 CLI it covers. `--evidence` refuses a withdrawn record unless `--reinstate` is passed.
 Desktop has no bundled package of its own, so it uses the pinned SDK
 (`CLAUDE_SDK_BASELINE_VERSION`), which `sdk:audit` requires the bundled package to match.
+Claude Code 2.1.354 reported a different tool inventory in the isolated registration
+probe. Its new floor awaits a live Chrome run.
 `sdk:audit` also fails when no non-withdrawn `claude-chrome` record covers the pin on a
 target, so support never disappears silently on an SDK bump.
 `COMPUTER_CHROME_APP_IDS` is the union of every record's browser bundle IDs; native

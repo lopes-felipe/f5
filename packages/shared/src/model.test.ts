@@ -74,6 +74,24 @@ import {
   supportsClaudeUltrathinkKeyword,
 } from "./model";
 
+it.each(["opus", "sonnet"])(
+  "uses native 1M context and medium effort for Claude %s 5.6",
+  (family) => {
+    const slug = `claude-${family}-5-6`;
+    expect(normalizeModelSlug(`${family}-5.6`, "claudeAgent")).toBe(slug);
+    expect(normalizeModelSlug(family, "claudeAgent")).toBe(`claude-${family}-5-5`);
+    expect(estimateModelContextWindowTokens(slug, "claudeAgent")).toBe(1_000_000);
+    expect(getDefaultReasoningEffort("claudeAgent", slug)).toBe("medium");
+    expect(resolveModelCapabilities("claudeAgent", slug)).toMatchObject({
+      supportsFastMode: false,
+      supportsThinkingToggle: false,
+      supportsContextWindow: false,
+    });
+    const reported = createReportedClaudeModelCapabilities({ value: slug, supportsFastMode: true });
+    expect(resolveModelCapabilities("claudeAgent", slug, reported).supportsFastMode).toBe(true);
+  },
+);
+
 describe("Claude Opus 5.5", () => {
   it.each(["opus", "claude-opus", "opus-5.5", "opus-5-5", "claude-opus-5.5", "claude-opus-5-5"])(
     "normalizes %s with stale context suffixes",
@@ -256,10 +274,12 @@ describe("resolveModelSlug", () => {
     expect(DEFAULT_MODEL_BY_PROVIDER.claudeAgent).toBe("claude-opus-5-5");
     expect(getModelOptions("claudeAgent").map((option) => option.slug)).toEqual([
       "claude-opus-5-5",
+      "claude-opus-5-6",
       "claude-opus-5",
       "claude-fable-5-2",
       "claude-fable-5-1",
       "claude-fable-5",
+      "claude-sonnet-5-6",
       "claude-sonnet-5-5",
       "claude-sonnet-5",
       "claude-opus-4-8",

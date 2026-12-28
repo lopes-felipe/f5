@@ -7,6 +7,25 @@ import {
 } from "./claudeProviderOptions.ts";
 
 describe("claudeThinkingConfig", () => {
+  it.each(["opus-5.6", "claude-sonnet-5-6"])("preserves adaptive thinking for %s", (model) => {
+    for (const config of [
+      { toggle: false },
+      { typed: { type: "disabled" } as const },
+      { typed: { type: "enabled", budgetTokens: 8000 } as const },
+      { legacyMaxThinkingTokens: 0 },
+    ]) {
+      expect(claudeThinkingConfig({ ...config, model })).toMatchObject({
+        thinking: { type: "adaptive" },
+        fallback: expect.stringContaining("requires adaptive thinking"),
+      });
+    }
+    expect(claudeThinkingConfig({ model })).toEqual({ source: "default" });
+    expect(claudeThinkingConfig({ model, typed: { type: "adaptive" } })).toEqual({
+      source: "typed",
+      thinking: { type: "adaptive" },
+    });
+  });
+
   it("maps the deprecated maxThinkingTokens", () => {
     expect(claudeThinkingConfig({ legacyMaxThinkingTokens: 0, supportsAdaptive: true })).toEqual({
       thinking: { type: "disabled" },

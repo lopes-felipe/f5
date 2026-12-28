@@ -45,6 +45,16 @@ const current = <R extends { id: string }>(records: ReadonlyArray<R>, id = recor
   records.find((entry) => entry.id === id)!;
 
 describe("Claude in Chrome record merge", () => {
+  it("requires fresh evidence when a registration probe sees different tools", () => {
+    const certified = current(stamped);
+    const next = { ...record, id: "claude-chrome-darwin-arm64-9.9.10" };
+    expect(coveringClaudeChromeRecord([certified], next, ["read_page"])).toBe(certified);
+    expect(coveringClaudeChromeRecord([certified], next, ["find"])).toBeUndefined();
+    expect(() => coveringClaudeChromeRecord([certified], record, ["find"])).toThrow(
+      "differ from the live record",
+    );
+  });
+
   it("stamps supported evidence with its commit and keeps older records", () => {
     expect(stamped.map((entry) => entry.id)).toEqual([older.id, record.id]);
     expect(current(stamped)).toMatchObject({
