@@ -326,6 +326,14 @@ function addMessageReasoningTokens(
   return nextMessages;
 }
 
+function markTurnMessages(messages: Thread["messages"], turnId: string, unsuccessfulTurn: boolean) {
+  return messages.map((message) =>
+    message.role === "assistant" && message.turnId === turnId
+      ? { ...message, unsuccessfulTurn }
+      : message,
+  );
+}
+
 function messageCharacters(message: Pick<ChatMessage, "text" | "reasoningText" | "attachments">) {
   return estimateMessageContextCharacters({
     text: message.text,
@@ -730,9 +738,21 @@ export function applyDomainEvent(
   if (event.aggregateKind !== "thread") return next;
   const threadId = event.aggregateId as Thread["id"];
   const key = detailEntityKey(event);
+  // These settlements also change assistant rows, but are not replayed by the detail buffer.
+  const changesOutcome =
+    (event.type === "thread.turn-interrupt-requested" && event.payload.turnId !== undefined) ||
+    (event.type === "thread.session-set" &&
+      (event.payload.settledTurnOutcome === "interrupted" ||
+        event.payload.session.status === "error" ||
+        event.payload.session.status === "stopped"));
   if (next === state && state.threads.find((thread) => thread.id === threadId)?.detailsLoaded)
     return state;
-  if (key === null && event.type !== "thread.deleted" && event.type !== "thread.reverted")
+  if (
+    !changesOutcome &&
+    key === null &&
+    event.type !== "thread.deleted" &&
+    event.type !== "thread.reverted"
+  )
     return next;
   const coverage = new Map(next.detailCoverageByThreadId);
   if (event.type === "thread.deleted" || event.type === "thread.reverted")
@@ -740,6 +760,10 @@ export function applyDomainEvent(
   else if (next.threads.some((thread) => thread.id === threadId)) {
     const existing = coverage.get(threadId);
     coverage.set(threadId, {
+      ...existing,
+      ...(changesOutcome && {
+        outcomeSequence: Math.max(existing?.outcomeSequence ?? 0, event.sequence),
+      }),
       tailSequence: existing?.tailSequence ?? 0,
       entities: existing?.entities ?? new Map(),
       latestMutation: Math.max(existing?.latestMutation ?? 0, event.sequence),
@@ -1425,7 +1449,12 @@ function reduceDomainEvent(
         }
         return {
           ...thread,
-          ...(latestTurn !== thread.latestTurn ? { latestTurn } : {}),
+          ...(latestTurn !== thread.latestTurn && latestTurn
+            ? {
+                latestTurn,
+                messages: markTurnMessages(thread.messages, latestTurn.turnId, true),
+              }
+            : {}),
           lastInteractionAt: event.occurredAt,
         };
       });
@@ -1635,11 +1664,7 @@ function reduceDomainEvent(
         const repaired = latestTurn?.state === "completed" && thread.latestTurn?.state === "error";
         const messages =
           latestTurn && latestTurn !== thread.latestTurn && (unsuccessful || repaired)
-            ? thread.messages.map((message) =>
-                message.role === "assistant" && message.turnId === latestTurn.turnId
-                  ? { ...message, unsuccessfulTurn: unsuccessful }
-                  : message,
-              )
+            ? markTurnMessages(thread.messages, latestTurn.turnId, unsuccessful)
             : thread.messages;
         const error = visibleThreadSessionError(event.payload.threadId, event.payload.session);
         const pendingUserInputs = projectPendingUserInputs(thread.pendingUserInputs ?? [], event);
