@@ -1987,6 +1987,65 @@ describe("WorkflowCreateDialog", () => {
       }
     },
   );
+  it.each(["latest", "message"] as const)(
+    "keeps workflow request and stage thread access independent for %s",
+    async (selection) => {
+      const project = useStore.getState().projects[0]!;
+      const continuation = captureContinuation({
+        kind: "workflow",
+        selection,
+        threadId: ThreadId.make("implementation"),
+        messageId: MessageId.make("answer"),
+        turnId: TurnId.make("turn"),
+        projectId: project.id,
+        workspaceRoot: project.cwd,
+        environmentId: "local",
+        profileId: null,
+        title: "Implementation",
+        completedAt: "2026-12-27T16:32:00Z",
+        originalRequest: "Refresh feeds concurrently",
+        result: "Added a worker pool",
+      });
+      useStore.setState({
+        threads: [
+          { id: continuation.threadId, projectId: project.id } as import("../../types").Thread,
+        ],
+      });
+      const screen = await renderWithQueryClient(
+        <WorkflowCreateDialog
+          open
+          projectId={project.id}
+          continuation={continuation}
+          destination="codeReview"
+          onOpenChange={() => {}}
+        />,
+      );
+      try {
+        await page.getByRole("button", { name: "Preview", exact: true }).click();
+        const preview = page.getByLabelText("Workflow input");
+        const include = page.getByRole("checkbox", { name: "Include original request" });
+        const access = page.getByRole("checkbox", { name: "Allow access to source thread" });
+        await expect.element(preview).toHaveTextContent(continuation.result);
+        await expect.element(access).toBeChecked();
+        if (selection === "message") {
+          await expect.element(include).not.toBeChecked();
+          await expect.element(preview).not.toHaveTextContent(continuation.originalRequest!);
+          await include.click();
+        }
+        await expect.element(include).toBeChecked();
+        await access.click();
+        await expect.element(preview).toHaveTextContent(continuation.originalRequest!);
+        expect(referencedThreadIds([preview.element().textContent!])).toEqual([]);
+        await include.click();
+        await expect.element(preview).not.toHaveTextContent(continuation.originalRequest!);
+        await expect.element(preview).toHaveTextContent(continuation.result);
+        await expect.element(access).not.toBeChecked();
+        expect(nativeApiMocks.createRun).not.toHaveBeenCalled();
+      } finally {
+        await screen.unmount();
+      }
+    },
+  );
   it.each(continuationDestinations)(
     "can reference a conversation without an initiating request in %s",
     async (destination) => {

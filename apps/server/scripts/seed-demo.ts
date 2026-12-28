@@ -1367,7 +1367,7 @@ const PLANNING_WORKFLOW: PlanningWorkflow = {
     authorThreadId: THREAD_RSS_AUTHOR_A,
     planFilePath: ".plans/parallelize-feed-refresh/branch-a.md",
     planTurnId: "turn-rss-author-a-plan",
-    revisionTurnId: "turn-rss-author-a-revision",
+    revisionTurnId: "turn-thread-rss-author-a",
     reviews: [
       {
         slot: "cross",
@@ -1403,7 +1403,7 @@ const PLANNING_WORKFLOW: PlanningWorkflow = {
     authorThreadId: THREAD_RSS_AUTHOR_B,
     planFilePath: ".plans/parallelize-feed-refresh/branch-b.md",
     planTurnId: "turn-rss-author-b-plan",
-    revisionTurnId: "turn-rss-author-b-revision",
+    revisionTurnId: "turn-thread-rss-author-b",
     reviews: [
       {
         slot: "cross",
@@ -1447,7 +1447,7 @@ const PLANNING_WORKFLOW: PlanningWorkflow = {
     implementationSlot: slot("claudeAgent", "claude-sonnet-5-5"),
     threadId: THREAD_RSS_IMPLEMENTATION,
     implementationTurnId: "turn-rss-implementation",
-    revisionTurnId: "turn-rss-implementation-revision",
+    revisionTurnId: "turn-thread-rss-implementation",
     codeReviewEnabled: true,
     codeReviews: [
       {
@@ -1914,73 +1914,63 @@ const seedProgram = Effect.gen(function* () {
   // 3. Planning workflow: create the supporting threads, then create the
   //    workflow, then upsert the rich state we want screenshotted. The merge
   //    thread gets a real turn carrying the approved merged plan.
-  yield* engine.dispatch({
-    type: "thread.create",
-    commandId: cmd("planning-author-a"),
+  yield* seedChat({
     threadId: THREAD_RSS_AUTHOR_A,
     projectId: PROJECT_RSS,
     title: "Plan A — Parallelize feed refresh",
     model: "claude-sonnet-5-5",
-    runtimeMode: "approval-required",
-    interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-    branch: null,
-    worktreePath: null,
+    userMessage: "Revise the refresh plan to keep busy hosts from blocking other feeds.",
+    assistantMessage:
+      "Use one semaphore per host with four permits. Acquire it before the global permit so a busy host cannot consume all 32 worker slots.",
     createdAt: isoHoursAgo(3),
+    turnCompletedAt: isoMinutesAgo(95),
   });
-  yield* engine.dispatch({
-    type: "thread.create",
-    commandId: cmd("planning-author-b"),
+  yield* seedChat({
     threadId: THREAD_RSS_AUTHOR_B,
     projectId: PROJECT_RSS,
     title: "Plan B — Parallelize feed refresh",
     model: "gpt-6.1-sol",
-    runtimeMode: "approval-required",
-    interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-    branch: null,
-    worktreePath: null,
+    userMessage: "Revise the refresh plan to handle failed requests.",
+    assistantMessage:
+      "Retry transient failures twice with backoff. Release both permits before sleeping and report each feed's final outcome independently.",
     createdAt: isoHoursAgo(3),
+    turnCompletedAt: isoMinutesAgo(90),
   });
-  // Implementation phase: an implementer thread plus two code-review threads.
-  // Required so the workflow's `implementation` block can reference real
-  // threadIds when it's upserted in the "completed" happy-path state.
-  yield* engine.dispatch({
-    type: "thread.create",
-    commandId: cmd("planning-implementation"),
+  yield* seedChat({
     threadId: THREAD_RSS_IMPLEMENTATION,
     projectId: PROJECT_RSS,
     title: "Implementation — Parallelize feed refresh",
     model: "claude-sonnet-5-5",
-    runtimeMode: "approval-required",
-    interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+    userMessage: "Apply the review findings to parallel feed refresh.",
+    assistantMessage:
+      "Updated the refresh worker pool to limit requests to four per host and 32 overall. Retries release their permits before backoff. A failed feed no longer cancels the batch, and verbose output reports the final result for each feed.",
     branch: "feat/parallel-feed-refresh",
-    worktreePath: null,
     createdAt: isoMinutesAgo(70),
+    turnCompletedAt: isoMinutesAgo(15),
   });
-  yield* engine.dispatch({
-    type: "thread.create",
-    commandId: cmd("planning-impl-reviewer-a"),
+  yield* seedChat({
     threadId: THREAD_RSS_IMPL_REVIEWER_A,
     projectId: PROJECT_RSS,
     title: "Code review (Claude) — Parallelize feed refresh",
     model: "claude-sonnet-5-5",
-    runtimeMode: "approval-required",
-    interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+    userMessage: "Review concurrency limits in the refresh worker pool.",
+    assistantMessage:
+      "Retrying requests hold a worker permit during backoff. Release it before sleeping so other feeds can progress.",
     branch: "feat/parallel-feed-refresh",
-    worktreePath: null,
     createdAt: isoMinutesAgo(45),
+    turnCompletedAt: isoMinutesAgo(35),
   });
-  yield* engine.dispatch({
-    type: "thread.create",
-    commandId: cmd("planning-impl-reviewer-b"),
+  yield* seedChat({
     threadId: THREAD_RSS_IMPL_REVIEWER_B,
     projectId: PROJECT_RSS,
     title: "Code review (Codex) — Parallelize feed refresh",
     model: "gpt-6.1-sol",
-    runtimeMode: "approval-required",
-    interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+    userMessage: "Review error isolation and progress reporting.",
+    assistantMessage:
+      "The batch exits on the first failed feed. Collect individual errors and include each final outcome in verbose output.",
     branch: "feat/parallel-feed-refresh",
-    worktreePath: null,
     createdAt: isoMinutesAgo(45),
+    turnCompletedAt: isoMinutesAgo(30),
   });
 
   // Merge thread (planning) plus the code review's reviewer and consolidation

@@ -1,0 +1,1 @@
+- Include the original workflow request when continuing from a stage reply, independently of access to the source thread.

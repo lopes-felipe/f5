@@ -46,6 +46,7 @@ import {
   captureConversation,
   captureInvestigation,
   completedInvestigation,
+  hasWorkflowReply,
   useContinueWithWorkflow,
   type SelectedResponse,
 } from "../lib/continueWithWorkflow";
@@ -1389,22 +1390,24 @@ export default memo(function ChatView({
   const activeProject = projects.find((p) => p.id === activeThread?.projectId);
   const synthesis =
     activeWorkflow?.type === "investigation" &&
-    activeWorkflow.workflow.synthesis.threadId === threadId &&
-    completedInvestigation(activeWorkflow.workflow)
+    activeWorkflow.workflow.synthesis.threadId === threadId
       ? activeWorkflow.workflow
       : null;
   const eligibleForContinuation =
     !embedded &&
-    (!activeWorkflow || !!synthesis) &&
     serverThread?.detailsLoaded &&
     !serverThread.sideChatOf &&
     !serverThread.scheduledOrigin &&
-    canContinue(serverThread, activeProject);
+    canContinue(serverThread, activeProject) &&
+    (!activeWorkflow ||
+      (!activeWorkflow.workflow.archivedAt &&
+        !activeWorkflow.workflow.deletedAt &&
+        (synthesis ? completedInvestigation(synthesis) : hasWorkflowReply(serverThread))));
   const continueWith = useContinueWithWorkflow(eligibleForContinuation ? threadId : null);
   const handleContinue = useStableCallback(
     (destination: ContinuationDestination, selected?: SelectedResponse) => {
       void continueWith(destination, async (source) => {
-        if (!synthesis) return captureConversation(source, selected);
+        if (!synthesis || selected) return captureConversation(source, selected, activeWorkflow);
         const workflow = await readWorkflowDetails("investigation", synthesis.id);
         return captureInvestigation(source, workflow);
       });
@@ -9065,9 +9068,7 @@ export default memo(function ChatView({
                         chatDiffContext={chatDiffContext}
                         onWorkingRibbonFocusLost={scheduleComposerFocus}
                         onQuoteAssistantMessage={onQuoteAssistantMessage}
-                        onContinueMessage={
-                          eligibleForContinuation && !synthesis ? handleContinue : undefined
-                        }
+                        onContinueMessage={eligibleForContinuation ? handleContinue : undefined}
                         incompleteTurnId={
                           activeLatestTurn?.state === "completed"
                             ? undefined

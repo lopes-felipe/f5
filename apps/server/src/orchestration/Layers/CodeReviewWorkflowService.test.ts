@@ -4351,7 +4351,7 @@ describe("CodeReviewWorkflowService pull request posting", () => {
 
   it("never uses copied PR links or numbers as review or posting targets", async () => {
     const copy = transferredContext({
-      investigation: true,
+      kind: "investigation",
       request: "See PR #99",
       result: "Fixed in https://github.com/other/repo/pull/91",
       omitted: [],

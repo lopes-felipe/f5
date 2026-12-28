@@ -7,12 +7,22 @@ import {
   InvestigationWorkflowId,
   type InvestigationWorkflow,
 } from "@t3tools/contracts";
-import { captureConversation, captureInvestigation, canContinue } from "./continueWithWorkflow";
+import {
+  captureConversation,
+  captureInvestigation,
+  canContinue,
+  hasWorkflowReply,
+} from "./continueWithWorkflow";
+import { continuationSections } from "./workflowContinuation";
 import { useStore } from "../store";
 import type { Thread } from "../types";
 const history = vi.hoisted(() => vi.fn());
+const inspectRun = vi.hoisted(() => vi.fn());
 vi.mock("../nativeApi", () => ({
-  ensureNativeApi: () => ({ orchestration: { getThreadHistoryPage: history } }),
+  ensureNativeApi: () => ({
+    orchestration: { getThreadHistoryPage: history },
+    workflowPlatform: { inspectRun },
+  }),
   readNativeApi: () => undefined,
 }));
 const threadId = ThreadId.make("thread"),
@@ -53,6 +63,7 @@ const workflow = {
 } as unknown as InvestigationWorkflow;
 beforeEach(() => {
   history.mockReset();
+  inspectRun.mockReset();
   useStore.setState({ investigationWorkflows: [workflow], threads: [source.thread] });
 });
 it("copies the loaded pin without reasoning or a history request", async () => {
@@ -80,6 +91,76 @@ const reply = {
     originalRequest: "Question",
   },
 };
+it("only offers workflow replies with settled text or more history to check", () => {
+  const thread = source.thread;
+  expect(hasWorkflowReply(thread)).toBe(true);
+  for (const override of [
+    { streaming: true },
+    { unsuccessfulTurn: true },
+    { turnId: null },
+    { text: " " },
+  ]) {
+    expect(hasWorkflowReply({ ...thread, messages: [{ ...message, ...override }] })).toBe(false);
+  }
+  expect(hasWorkflowReply({ ...thread, messages: [] })).toBe(false);
+  expect(
+    hasWorkflowReply({
+      ...thread,
+      messages: [],
+      history: { hasOlderMessages: true } as Thread["history"],
+    }),
+  ).toBe(true);
+  expect(
+    hasWorkflowReply({
+      ...thread,
+      latestTurn: { turnId, state: "running" } as Thread["latestTurn"],
+    }),
+  ).toBe(false);
+  expect(history).not.toHaveBeenCalled();
+});
+it("uses the investigation problem and ignores the stage prompt and its omissions", async () => {
+  history.mockResolvedValue({
+    ...reply,
+    completedReply: { ...reply.completedReply, requestHasAttachments: true, requestOmitted: true },
+  });
+  inspectRun.mockResolvedValue({ workflowDetails: { runKind: "investigation", workflow } });
+  const captured = await captureConversation(source, message, { type: "investigation", workflow });
+  expect(captured.originalRequest).toBe(workflow.problemPrompt);
+  expect(captured.requestOmitted).toEqual([]);
+  expect(captured.omitted).toEqual([]);
+  const { withRequest, resultOnly } = continuationSections(captured);
+  expect(withRequest).toContain(workflow.problemPrompt);
+  expect(resultOnly).not.toContain(workflow.problemPrompt);
+  expect(withRequest).toContain("## Workflow response");
+  expect(withRequest).toContain(message.text);
+  expect(withRequest).not.toContain("Question");
+});
+it("uses the review brief only while the review owns the thread in the same project", async () => {
+  const review = {
+    id: "review",
+    projectId,
+    reviewerA: { threadId },
+    reviewerB: { threadId: null },
+    consolidation: { threadId: null },
+    reviewPrompt: "Check concurrency",
+  };
+  const owner = { type: "codeReview", workflow: review } as const;
+  history.mockResolvedValue(reply);
+  const details = (run: unknown) => ({ workflowDetails: { runKind: owner.type, workflow: run } });
+  inspectRun.mockResolvedValueOnce(details(review));
+  expect((await captureConversation(source, undefined, owner)).originalRequest).toBe(
+    review.reviewPrompt,
+  );
+  for (const change of [
+    { projectId: "another-project" },
+    { archivedAt: "now" },
+    { deletedAt: "now" },
+    { reviewerA: { threadId: "replacement" } },
+  ]) {
+    inspectRun.mockResolvedValueOnce(details({ ...review, ...change }));
+    await expect(captureConversation(source, undefined, owner)).rejects.toThrow(/source workflow/);
+  }
+});
 it("rejects changed selections, changed latest turns and old servers", async () => {
   history.mockResolvedValueOnce({});
   await expect(captureConversation(source)).rejects.toThrow(/server/);

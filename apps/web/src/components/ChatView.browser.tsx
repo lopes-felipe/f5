@@ -13112,11 +13112,11 @@ describe("ChatView timeline (full app)", () => {
     }
   });
 
-  it.each(["workflow", "scheduled", "side chat"])(
+  it.each(["empty workflow", "scheduled", "side chat"])(
     "hides continuation in a %s thread",
     async (kind) => {
       const snapshot =
-        kind === "workflow"
+        kind === "empty workflow"
           ? createMergeWorkflowPlanFollowUpSnapshot()
           : createSnapshotWithRichAssistantTarget();
       const mounted = await mountChatView({
@@ -13125,6 +13125,7 @@ describe("ChatView timeline (full app)", () => {
           ...snapshot,
           threads: snapshot.threads.map((thread) => ({
             ...thread,
+            ...(kind === "empty workflow" ? { messages: [], latestTurn: null } : {}),
             ...(kind === "scheduled"
               ? {
                   scheduledOrigin: {
@@ -13250,111 +13251,158 @@ describe("ChatView timeline (full app)", () => {
   });
 
   it.each([
-    ["Thread", "New thread"],
-    ["Message", "New thread"],
-    ["Thread", "Feature"],
-    ["Thread", "Investigation"],
-    ["Thread", "Code Review"],
-    ["Thread", "Document"],
-    ["Message", "Feature"],
-    ["Message", "Investigation"],
-    ["Message", "Code Review"],
-    ["Message", "Document"],
-  ] as const)("continues a completed %s response to %s", async (menu, destination) => {
-    const snapshot = createSnapshotWithRichAssistantTarget();
-    const turnId = TurnId.make("turn-rich-assistant-target");
-    const message = snapshot.threads[0]!.messages.find(
-      (m) => m.id === "msg-assistant-rich-target",
-    )!;
-    const requests: unknown[] = [];
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: {
-        ...snapshot,
-        threads: snapshot.threads.map((t) => ({
-          ...t,
-          messages: t.messages.map((m) => (m === message ? { ...m, turnId } : m)),
-        })),
-      },
-      configureFixture: (next) => {
-        next.resolveWsRequest = (body) => {
-          if (body._tag !== ORCHESTRATION_WS_METHODS.getThreadHistoryPage) return null;
-          requests.push(body.anchorMessageId);
-          return {
-            type: "result",
-            result: {
-              threadId: THREAD_ID,
-              detailSequence: 1,
-              messages: [],
-              checkpoints: [],
-              completedReply: {
-                status: "found",
+    ["Thread", "New thread", "conversation"],
+    ["Message", "New thread", "conversation"],
+    ["Thread", "Feature", "conversation"],
+    ["Thread", "Investigation", "conversation"],
+    ["Thread", "Code Review", "conversation"],
+    ["Thread", "Document", "conversation"],
+    ["Message", "Feature", "conversation"],
+    ["Message", "Investigation", "conversation"],
+    ["Message", "Code Review", "conversation"],
+    ["Message", "Document", "conversation"],
+    ["Thread", "Document", "implementation"],
+    ["Message", "New thread", "implementation"],
+    ["Message", "Code Review", "author"],
+    ["Thread", "Investigation", "merge"],
+    ["Thread", "Feature", "document"],
+  ] as const)(
+    "continues a completed %s response to %s from %s",
+    async (menu, destination, stage) => {
+      const workflow = stage !== "conversation";
+      const snapshot = createSnapshotWithRichAssistantTarget();
+      const turnId = TurnId.make("turn-rich-assistant-target");
+      const message = snapshot.threads[0]!.messages.find(
+        (m) => m.id === "msg-assistant-rich-target",
+      )!;
+      const requests: unknown[] = [];
+      let inspections = 0;
+      const mounted = await mountChatView({
+        viewport: DEFAULT_VIEWPORT,
+        snapshot: {
+          ...snapshot,
+          planningWorkflows: workflow
+            ? [
+                createPlanningWorkflow({
+                  projectId: PROJECT_ID,
+                  ...(stage === "implementation"
+                    ? {
+                        implementation: createWorkflowImplementation({
+                          threadId: THREAD_ID,
+                          status: "completed",
+                        }),
+                      }
+                    : stage === "merge"
+                      ? { merge: { threadId: THREAD_ID, status: "merged" } }
+                      : { branchAThreadId: THREAD_ID }),
+                  ...(stage === "document"
+                    ? { templateId: "builtin.document.dual", documentType: "rfc" }
+                    : {}),
+                }),
+              ]
+            : [],
+          threads: snapshot.threads.map((t) => ({
+            ...t,
+            messages: t.messages.map((m) => (m === message ? { ...m, turnId } : m)),
+          })),
+        },
+        configureFixture: (next) => {
+          next.resolveWsRequest = (body) => {
+            if (body._tag === WS_METHODS.workflowPlatformInspectRun) {
+              inspections++;
+              return {
+                type: "result",
+                result: {
+                  workflowDetails: {
+                    runKind: "planning",
+                    workflow: {
+                      ...useStore.getState().planningWorkflows[0],
+                      requirementPrompt: "Actual workflow requirement",
+                    },
+                  },
+                },
+              };
+            }
+            if (body._tag !== ORCHESTRATION_WS_METHODS.getThreadHistoryPage) return null;
+            requests.push(body.anchorMessageId);
+            return {
+              type: "result",
+              result: {
                 threadId: THREAD_ID,
-                messageId: message.id,
-                turnId,
-                text: message.text,
-                originalRequest: "First question",
-                completedAt: isoAt(124),
-                requestOmitted: false,
-                hasAttachments: false,
+                detailSequence: 1,
+                messages: [],
+                checkpoints: [],
+                completedReply: {
+                  status: "found",
+                  threadId: THREAD_ID,
+                  messageId: message.id,
+                  turnId,
+                  text: message.text,
+                  originalRequest: "First question",
+                  completedAt: isoAt(124),
+                  requestOmitted: false,
+                  hasAttachments: false,
+                },
               },
-            },
+            };
           };
-        };
-      },
-    });
-    try {
-      if (destination === "New thread")
-        useComposerDraftStore.getState().setPrompt(THREAD_ID, "Keep this draft");
-      if (menu === "Thread") {
-        await page.getByRole("button", { name: "Continue with…" }).click();
-      } else {
-        await openRichAnswerActions();
-        await page.getByRole("menuitem", { name: "Continue with…" }).hover();
+        },
+      });
+      try {
+        if (destination === "New thread")
+          useComposerDraftStore.getState().setPrompt(THREAD_ID, "Keep this draft");
+        if (menu === "Thread") {
+          await page.getByRole("button", { name: "Continue with…" }).click();
+        } else {
+          await openRichAnswerActions();
+          await page.getByRole("menuitem", { name: "Continue with…" }).hover();
+        }
+        await expect
+          .element(page.getByRole("menuitem", { name: destination, exact: true }))
+          .toBeVisible();
+        expect(requests).toHaveLength(0);
+        await page.getByRole("menuitem", { name: destination, exact: true }).click();
+        if (destination === "New thread") {
+          await vi.waitFor(() => {
+            const store = useComposerDraftStore.getState();
+            const id = store.getDraftThreadByProjectId(PROJECT_ID)?.threadId;
+            expect(id).toBeTruthy();
+            const draft = store.draftsByThreadId[id!]!.prompt;
+            expect(draft).toBe(`[Source thread](${promptLinkScheme}://thread/${THREAD_ID}) `);
+            expect(store.draftsByThreadId[THREAD_ID]?.prompt).toBe("Keep this draft");
+          });
+          await vi.waitFor(() =>
+            expect(document.querySelector("[data-composer-thread-reference]")).toBeTruthy(),
+          );
+          expect(useWorkflowCreateDialogStore.getState().projectId).toBeNull();
+        } else
+          await vi.waitFor(() =>
+            expect(useWorkflowCreateDialogStore.getState()).toMatchObject({
+              destination: {
+                Feature: "planning",
+                Investigation: "investigation",
+                "Code Review": "codeReview",
+                Document: "document",
+              }[destination],
+              continuation: {
+                kind: workflow ? "workflow" : "conversation",
+                selection: menu === "Thread" ? "latest" : "message",
+                result: message.text,
+                originalRequest: workflow ? "Actual workflow requirement" : "First question",
+              },
+            }),
+          );
+        expect(inspections).toBe(workflow && destination !== "New thread" ? 1 : 0);
+        expect(requests).toEqual(
+          destination === "New thread" ? [] : [menu === "Thread" ? null : message.id],
+        );
+        expect(getDispatchCommandRequests("thread.turn.start")).toHaveLength(0);
+      } finally {
+        useWorkflowCreateDialogStore.getState().close();
+        await mounted.cleanup();
       }
-      await expect
-        .element(page.getByRole("menuitem", { name: destination, exact: true }))
-        .toBeVisible();
-      expect(requests).toHaveLength(0);
-      await page.getByRole("menuitem", { name: destination, exact: true }).click();
-      if (destination === "New thread") {
-        await vi.waitFor(() => {
-          const store = useComposerDraftStore.getState();
-          const id = store.getDraftThreadByProjectId(PROJECT_ID)?.threadId;
-          expect(id).toBeTruthy();
-          const draft = store.draftsByThreadId[id!]!.prompt;
-          expect(draft).toBe(`[Source thread](${promptLinkScheme}://thread/${THREAD_ID}) `);
-          expect(store.draftsByThreadId[THREAD_ID]?.prompt).toBe("Keep this draft");
-        });
-        await vi.waitFor(() =>
-          expect(document.querySelector("[data-composer-thread-reference]")).toBeTruthy(),
-        );
-        expect(useWorkflowCreateDialogStore.getState().projectId).toBeNull();
-      } else
-        await vi.waitFor(() =>
-          expect(useWorkflowCreateDialogStore.getState()).toMatchObject({
-            destination: {
-              Feature: "planning",
-              Investigation: "investigation",
-              "Code Review": "codeReview",
-              Document: "document",
-            }[destination],
-            continuation: {
-              selection: menu === "Thread" ? "latest" : "message",
-              result: message.text,
-              originalRequest: "First question",
-            },
-          }),
-        );
-      expect(requests).toEqual(
-        destination === "New thread" ? [] : [menu === "Thread" ? null : message.id],
-      );
-      expect(getDispatchCommandRequests("thread.turn.start")).toHaveLength(0);
-    } finally {
-      useWorkflowCreateDialogStore.getState().close();
-      await mounted.cleanup();
-    }
-  });
+    },
+  );
   describe("Quote in reply", () => {
     async function openQuoteMenu() {
       const row = await vi.waitFor(() => {

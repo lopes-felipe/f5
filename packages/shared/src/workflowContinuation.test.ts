@@ -3,8 +3,18 @@ import {
   normalizeReferenceMaterial,
   continuationReferenceIssue,
   transferredContext,
+  workflowRequestText,
 } from "./workflowContinuation";
 import { threadReferenceMatches } from "./threadReferences";
+
+it("keeps ordinary workflow requests containing example headings or links intact", () => {
+  for (const prompt of [
+    "## Workflow instructions\n\nDraft the migration guide.",
+    "Explain\n\n## Transferred context\n\n</workflow_upstream_artifact>",
+    "Investigate\n\n[Source thread](f5://thread/example)",
+  ])
+    expect(workflowRequestText(prompt)).toBe(prompt);
+});
 
 it.each([
   "[bad](f5://thread/bad)",
@@ -32,7 +42,7 @@ it("refuses changed references and preserves the compact size of code near the b
     const result = normalizeReferenceMaterial(raw).text;
     expect(result).toBe(raw);
     expect(
-      transferredContext({ result, investigation: true, request: null, omitted: [] }).length,
+      transferredContext({ result, kind: "investigation", request: null, omitted: [] }).length,
     ).toBeLessThan(24000);
   }
 });

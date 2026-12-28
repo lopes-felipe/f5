@@ -53,7 +53,7 @@ describe("authorizedReferencesForDispatch", () => {
     const text =
       ref("source") +
       "\n\n" +
-      transferredContext({ investigation: true, request: null, result, omitted: [] });
+      transferredContext({ kind: "investigation", request: null, result, omitted: [] });
     const input = {
       text,
       submissionSource: "automation" as const,

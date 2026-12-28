@@ -9,13 +9,16 @@ afterwards.
 ## Continue from a response
 
 Choose **Continue with…** (the speech bubble with an arrow) next to **Display density** in
-the thread header, or open **Message actions** on a specific reply. **New thread**
+the thread header, or open **Message actions** on a specific reply. This also works
+in workflow stage threads with completed replies. **New thread**
 opens an unsent draft with just a reference to the source thread. Write your own message
 beside the reference or remove it before sending. If the workspace
 already has a draft, stash or send it first.
 
 Under **Workflows**, [choose Feature, Investigation, Code Review or Document](workflows.md#continue-with).
-The workflow receives a fixed copy. **Allow access to source thread** is on by default and
+The workflow receives a fixed copy. In a workflow thread, **Include original request**
+adds the user's request for the whole workflow and excludes generated stage instructions.
+**Allow access to source thread** is on by default and
 adds a reference that lets agents use `thread_read` to consult the conversation, including
 later messages. Turn it off to share only the copy. Links inside copied text never authorize
 other threads. References you add to the destination instructions work independently.

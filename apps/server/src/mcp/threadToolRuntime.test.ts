@@ -166,7 +166,7 @@ layer("thread_read", (it) => {
       const model = baseModel();
       const copy = transferredContext({
         request: normalizeReferenceMaterial("[Source](f5://thread/source)").text,
-        investigation: false,
+        kind: "conversation",
         omitted: [],
         result: normalizeReferenceMaterial("[foreign](f5-dev://thread/foreign)").text,
       });
@@ -210,7 +210,7 @@ layer("thread_read", (it) => {
         const reference = formatThreadReference({ threadId: SOURCE, title: "Source thread" });
         const copy = transferredContext({
           request: "See [other](f5://thread/foreign)",
-          investigation: false,
+          kind: "conversation",
           omitted: [],
           result: "A complete reply",
         });

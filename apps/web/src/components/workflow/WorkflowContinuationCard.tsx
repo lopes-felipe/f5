@@ -1,5 +1,9 @@
 import { EyeIcon } from "lucide-react";
-import { continuationOmissions, type WorkflowContinuation } from "../../lib/workflowContinuation";
+import {
+  continuationOmissions,
+  continuationSourceLabels,
+  type WorkflowContinuation,
+} from "../../lib/workflowContinuation";
 import { Button } from "../ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { WorkflowOptionCheckbox } from "./WorkflowOptions";
@@ -32,7 +36,7 @@ export function WorkflowContinuationCard({
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <p className="text-2xs text-muted-foreground">
-            Context from {source.kind === "investigation" ? "Investigation" : "Conversation"}
+            Context from {continuationSourceLabels[source.kind]}
           </p>
           <p className="truncate font-medium" title={source.title}>
             {source.title}

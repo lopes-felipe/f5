@@ -14,6 +14,8 @@ import { formatThreadReference, isThreadReferenceId } from "@t3tools/shared/thre
 import {
   continuationInstructions,
   continuedWorkflowPrompt,
+  sourceThreadLabel,
+  workflowRequestText,
   normalizeReferenceMaterial,
   transferredContext,
   continuationReferenceIssue,
@@ -52,7 +54,7 @@ type Source = Readonly<{
 }> &
   (
     | { readonly kind: "investigation"; readonly workflowId: InvestigationWorkflowId }
-    | { readonly kind: "conversation"; readonly selection: "message" | "latest" }
+    | { readonly kind: "conversation" | "workflow"; readonly selection: "message" | "latest" }
   );
 export type WorkflowContinuation = Source & {
   readonly omitted: readonly string[];
@@ -76,12 +78,13 @@ export function captureContinuation(
   const resources = text.includes("<mcp_resources>", displayed.visibleText.length);
   // Chat hides malformed trailing examples too. Preserve them as inert text
   // when no generated payload was recognized.
+  const requestText = displayed.contextCount
+    ? recallablePrompt(text)
+    : attachments || resources
+      ? displayed.visibleText
+      : text;
   const request = normalizeReferenceMaterial(
-    displayed.contextCount
-      ? recallablePrompt(text)
-      : attachments || resources
-        ? displayed.visibleText
-        : text,
+    source.kind === "conversation" ? requestText : workflowRequestText(requestText),
   );
   const requestOmitted: string[] = [];
   if (attachments) requestOmitted.push("attachments");
@@ -104,12 +107,18 @@ export function continuationOmissions(source: WorkflowContinuation, includeReque
     : source.omitted;
 }
 
+export const continuationSourceLabels = {
+  investigation: "Investigation",
+  workflow: "Workflow thread",
+  conversation: "Conversation",
+};
+
 export function continuationTitle(source: WorkflowContinuation, label: string) {
   const title =
     source.title
       .replace(/\p{Cc}/gu, " ")
       .replace(/\s+/g, " ")
-      .trim() || (source.kind === "investigation" ? "Investigation" : "Conversation");
+      .trim() || continuationSourceLabels[source.kind];
   return (label + " · " + title)
     .slice(0, 80)
     .replace(/[\uD800-\uDBFF]$/, "")
@@ -125,7 +134,7 @@ export function sourceThreadReference(threadId: ThreadId) {
   return isThreadReferenceId(threadId)
     ? formatThreadReference({
         threadId,
-        title: "Source thread",
+        title: sourceThreadLabel,
         scheme: promptLinkScheme,
       })
     : null;
@@ -134,7 +143,7 @@ export function sourceThreadReference(threadId: ThreadId) {
 export function continuationSections(source: WorkflowContinuation) {
   const format = (request: string | null) =>
     transferredContext({
-      investigation: source.kind === "investigation",
+      kind: source.kind,
       result: source.result,
       omitted: continuationOmissions(source, request !== null),
       request,

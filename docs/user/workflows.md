@@ -21,7 +21,7 @@ The run belongs to the project selected on Home or in the sidebar, and F5 genera
 ## Continue with…
 
 Choose **Continue with…** → **New thread** to open an unsent draft with just a reference
-to the conversation or **RCA Synthesis** thread. No prompts or replies are copied.
+to the source thread. No prompts or replies are copied.
 
 To copy a result into a workflow, choose **Feature**, **Investigation**, **Code Review**
 or **Document** under **Workflows**.
@@ -31,10 +31,22 @@ the **RCA Synthesis** thread header.
 Both entry points copy the pinned synthesis, even if the thread has newer replies, and include
 the original problem by default.
 
-In an ordinary conversation, use **Continue with…** (the speech bubble with an arrow) next to
-**Display density** in the header for the latest successful reply. F5 includes the initiating
-request when it can verify it. For a specific completed response, choose **Continue with…**
-under **Message actions**. This copies the response alone by default.
+In other workflow threads and ordinary conversations, use **Continue with…** (the speech
+bubble with an arrow) next to **Display density** for the latest successful reply.
+For a specific completed response, choose **Continue with…** under **Message actions**.
+In a conversation, the header includes the initiating request when F5 can verify it.
+Selecting a message copies the response alone by default.
+
+You can continue from any workflow stage with a completed reply, including authoring,
+merge, implementation, review, investigation and document reader threads. In these threads,
+**Include original request** copies the requirement, brief, problem or review request you
+entered when creating the workflow. F5 excludes the generated stage prompt. The option is
+on by default from the thread header and off when you select a specific reply.
+
+If the source workflow was itself a continuation, only its additional instructions count
+as the original request. F5 skips the earlier copy and source reference. When there are no
+instructions to include, the checkbox is hidden. The original workflow continues independently.
+
 Older interrupted turns recorded as successful by earlier versions may still appear eligible.
 If the latest answer is still being saved or its history needs recovery, F5 skips that turn.
 Selecting an unfinished response directly never substitutes an earlier answer.
@@ -50,8 +62,8 @@ or specify a PR in the new instructions. PR links and numbers in copied material
 select the review target or enable automatic posting.
 
 **Allow access to source thread** is on by default for all four workflows. It adds a thread
-reference so workflow agents with `thread_read` can consult the conversation or the **RCA Synthesis**
-thread, including later messages. Unchecking **Include original request** only changes the copy.
+reference so workflow agents with `thread_read` can consult the source thread, including
+later messages. Unchecking **Include original request** only changes the copy.
 Turn off **Allow access to source thread** to share just the copy. References you add yourself
 in the new instructions still work. Providers without `thread_read` receive the same copy.
 

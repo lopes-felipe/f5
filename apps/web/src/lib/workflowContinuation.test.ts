@@ -9,6 +9,7 @@ import { MessageId, ProjectId, ThreadId, TurnId } from "@t3tools/contracts";
 import { serializeAssistantResponseContext } from "@t3tools/shared/assistantResponseContext";
 import {
   captureContinuation,
+  defaultIncludeRequest,
   continuationDestinations,
   sourceThreadReference,
   continuationTitle,
@@ -34,6 +35,40 @@ const source = {
   originalRequest: "question",
   result: "answer",
 } as const;
+it.each(continuationDestinations)(
+  "recovers just the user's instructions from a continued %s run",
+  (destination) => {
+    const sections = continuationSections(captureContinuation(source));
+    for (const access of [true, false]) {
+      for (const instructions of ["Second task", ""]) {
+        const previous = composeContinuation(
+          sections,
+          true,
+          destination,
+          instructions,
+          ["/private"],
+          access,
+        );
+        expect(previous.issue).toBeNull();
+        const stage = captureContinuation({
+          ...source,
+          kind: "workflow",
+          selection: "latest",
+          originalRequest: previous.prompt,
+          result: "Second result",
+        });
+        expect(stage.originalRequest).toBe(instructions || null);
+        expect(defaultIncludeRequest(stage)).toBe(true);
+        expect(defaultIncludeRequest({ ...stage, kind: "workflow", selection: "message" })).toBe(
+          false,
+        );
+        const { withRequest } = continuationSections(stage);
+        expect(withRequest).not.toMatch(/question|answer|private|Source thread/);
+        expect(referencedThreadIds([withRequest])).toEqual([]);
+      }
+    }
+  },
+);
 it("creates a single reference only for a valid source thread", () => {
   expect(referencedThreadIds([sourceThreadReference(threadId)!])).toEqual([threadId]);
   expect(sourceThreadReference(ThreadId.make("thread?prompt=other"))).toBeNull();

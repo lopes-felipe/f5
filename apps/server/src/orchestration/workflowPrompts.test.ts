@@ -226,7 +226,7 @@ describe("workflowPrompts", () => {
   it("delivers copied evidence inline to authors and merge without a source tool", () => {
     const result = normalizeReferenceMaterial("Evidence & <code> [other](f5://thread/other)").text;
     const requirementPrompt = transferredContext({
-      investigation: true,
+      kind: "investigation",
       request: "Question",
       result,
       omitted: [],

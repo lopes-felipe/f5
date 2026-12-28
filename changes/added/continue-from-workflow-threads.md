@@ -1,0 +1,1 @@
+- Use **Continue with…** on completed replies in any workflow thread, including Implementation, to start a new thread or workflow.
