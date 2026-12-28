@@ -24,11 +24,9 @@ The [CLI changelog](https://antigravity.google/docs/changelog/) covers the candi
 | 1.5.31  | Keep polling out of live sessions. Verify family defaults on a real model switch.                          |
 | 1.5.32  | No admin settings UI. Verify credential separation, private readers and packaging before changing the pin. |
 
-The [entry index](harness-release-index.md#antigravity) covers improvements and fixes through the frozen target.
-
 ## ACP and permission review
 
-These identifiers use the [published entry order](harness-release-index.md#antigravity). Later candidate observations are evidence about the separately installed 1.6.0 binary. They do not certify 1.5.32.
+These identifiers use the published entry order. Later candidate observations are evidence about the separately installed 1.6.0 binary. They do not certify 1.5.32.
 
 | Entries                             | F5 decision and evidence                                                                                                                                                                                                                                                                                  |
 | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

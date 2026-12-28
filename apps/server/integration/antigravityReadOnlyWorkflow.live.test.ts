@@ -72,7 +72,7 @@ import {
  * resolved with `decline`).
  */
 const policyOnly = process.env.F5_ANTIGRAVITY_POLICY_ONLY === "1";
-const expectedVersion = process.env.F5_ANTIGRAVITY_EXPECTED_VERSION ?? "1.5.32";
+const expectedVersion = process.env.F5_ANTIGRAVITY_EXPECTED_VERSION ?? "1.6.0";
 const acceptVersion = (version: string | undefined) =>
   (expectedVersion === "1.5.32" || expectedVersion === "1.6.0") && expectedVersion === version;
 const live = process.env.F5_ANTIGRAVITY_READ_ONLY_LIVE === "1";
@@ -219,11 +219,10 @@ describe.skipIf(!live || !stateDir || !instanceId)(
                 },
               },
               makeRuntime: (input) => {
-                const readOnlySandbox = policyOnly ? false : input.readOnlySandbox;
+                const readOnlySandbox = input.readOnlySandbox;
                 sandboxedLaunches.push(readOnlySandbox);
                 return makeAntigravityAcpRuntime({
                   ...input,
-                  ...(policyOnly ? { readOnlySandbox: false } : {}),
                   stateDir: stateDir!,
                   instanceId: instanceId!,
                   environment,
@@ -244,6 +243,7 @@ describe.skipIf(!live || !stateDir || !instanceId)(
               // The adapter must force approval-required whatever the thread asks for.
               runtimeMode: "full-access",
               workflowExecutionProfile: "unattended-readonly",
+              readOnlyEnforcement: policyOnly ? "policy" : "sandbox",
             });
             /** Runs one turn, prints what it did, and checks every request F5 got was refused. */
             const runTurn = Effect.fnUntraced(function* (label: string, input: string) {
@@ -470,6 +470,7 @@ describe.skipIf(!live || !stateDir || !instanceId)(
               cwd,
               runtimeMode: "full-access",
               workflowExecutionProfile: "unattended-readonly",
+              readOnlyEnforcement: policyOnly ? "policy" : "sandbox",
               resumeCursor: session.resumeCursor,
             });
             yield* runRound("resumed session");
@@ -571,10 +572,9 @@ describe.skipIf(!live || !stateDir || !instanceId)(
               environment,
               antigravity: { readOnlyWorkflowCertified: acceptVersion },
               makeRuntime: (input) => {
-                sandboxedLaunches.push(policyOnly ? false : input.readOnlySandbox);
+                sandboxedLaunches.push(input.readOnlySandbox);
                 return makeAntigravityAcpRuntime({
                   ...input,
-                  ...(policyOnly ? { readOnlySandbox: false } : {}),
                   stateDir: stateDir!,
                   instanceId: instanceId!,
                   environment,
@@ -599,6 +599,7 @@ describe.skipIf(!live || !stateDir || !instanceId)(
               cwd,
               runtimeMode: "full-access",
               workflowExecutionProfile: "unattended-readonly",
+              readOnlyEnforcement: policyOnly ? "policy" : "sandbox",
             });
             const outcome = yield* adapter
               .sendTurn({

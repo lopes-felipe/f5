@@ -1,5 +1,5 @@
 /** Run from Terminal. The candidate and the OAuth copy live only for this run. */
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { chmod, constants, copyFile, lstat, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -29,6 +29,10 @@ if (
   throw new Error("Missing verified darwin-arm64 candidate.");
 const candidate = { ...manifest, archiveSizeUnknown: false, archiveBytes: tuple.archiveBytes };
 const root = await realpath(await mkdtemp(join(tmpdir(), "f5-agy-certification-")));
+const controller = new AbortController();
+const stop = () => controller.abort();
+process.on("SIGINT", stop);
+process.on("SIGTERM", stop);
 try {
   const environment = { HOME: root, PATH: process.env.PATH, TMPDIR: root };
   const relative = "antigravity-acp/antigravity-oauth-token";
@@ -38,6 +42,7 @@ try {
   const profile = antigravityProfileDirectory(root, instanceId);
   await mkdir(join(profile, "antigravity-acp"), { recursive: true, mode: 0o700 });
   const copy = join(profile, relative);
+  controller.signal.throwIfAborted();
   await copyFile(original, copy, constants.COPYFILE_EXCL);
   await chmod(copy, 0o600);
   const prepared = await prepareAntigravityProfile({
@@ -52,7 +57,8 @@ try {
   if (!option) {
     for (const mode of ["sandbox", "policy-only"]) {
       console.info("Running read-only workflow gate in", mode, "mode");
-      const result = spawnSync(
+      controller.signal.throwIfAborted();
+      const child = spawn(
         "node",
         [
           "node_modules/vitest/vitest.mjs",
@@ -73,10 +79,23 @@ try {
           },
         },
       );
-      if (result.error) throw result.error;
-      if (result.status !== 0) process.exitCode = 1;
+      const terminate = () => child.kill("SIGTERM");
+      controller.signal.addEventListener("abort", terminate, { once: true });
+      try {
+        const status = await new Promise<number | null>((accept, reject) => {
+          child.once("error", reject);
+          child.once("close", accept);
+        });
+        if (status !== 0) process.exitCode = 1;
+        if (status === null || controller.signal.aborted) break;
+      } finally {
+        controller.signal.removeEventListener("abort", terminate);
+      }
     }
   }
 } finally {
   await rm(root, { recursive: true, force: true, maxRetries: 3 });
+  process.off("SIGINT", stop);
+  process.off("SIGTERM", stop);
+  if (controller.signal.aborted) process.exitCode = 1;
 }

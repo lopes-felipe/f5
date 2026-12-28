@@ -4,7 +4,7 @@ The [Google release feed](https://antigravity.google/assets/data/releases-live.j
 
 ## Release dispositions
 
-Numbers follow the [entry index](harness-release-index.md#antigravity), with 23 improvements followed by 30 fixes. Inherited behavior applies when the candidate runs. The evidence column distinguishes CLI release notes from checks performed in F5.
+Numbers follow the published changelog order, with 23 improvements followed by 30 fixes. Inherited behavior applies when the candidate runs. The evidence column distinguishes CLI release notes from checks performed in F5.
 
 | Entries   | Decision                                                                                                                                             | Evidence                                                                                                                                      |
 | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
