@@ -3167,66 +3167,97 @@ describe("WorkflowCreateDialog", () => {
     }
   });
 
-  it("accepts an authorized internal file drag and rechecks it on submit", async () => {
-    const host = document.createElement("div");
-    document.body.append(host);
-    const screen = await renderWithQueryClient(
-      <WorkflowCreateDialog open projectId={"project-1" as ProjectId} onOpenChange={() => {}} />,
-      { container: host },
-    );
-
-    try {
-      // Allow the controlled editor to finish mounting before the synthetic drop.
-      await new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-      );
-      const transfer = new DataTransfer();
-      writeFileTreeDragMention(transfer, {
-        projectId: "project-1",
-        workspaceIdentity: workspaceIdentityForRoot("project-1", "/repo/project"),
-        relativePath: "docs/AGENTS.md",
-      });
-      getRequirementEditorSurface().dispatchEvent(
-        new DragEvent("drop", {
-          bubbles: true,
-          cancelable: true,
-          dataTransfer: transfer,
-        }),
+  it.each([true, false])(
+    "reports mention recheck failures on submit (dismissed=%s)",
+    async (dismissed) => {
+      const host = document.createElement("div");
+      document.body.append(host);
+      const screen = await renderWithQueryClient(
+        <WorkflowCreateDialog open projectId={"project-1" as ProjectId} onOpenChange={() => {}} />,
+        { container: host },
       );
 
-      await vi.waitFor(
-        () => {
-          expect(document.querySelectorAll("[data-composer-mention-chip]")).toHaveLength(1);
-        },
-        { timeout: 5_000 },
-      );
-      expect(nativeApiMocks.authorizeEntry).toHaveBeenCalledWith({
-        cwd: "/repo/project",
-        relativePath: "docs/AGENTS.md",
-        kind: "file",
-      });
+      try {
+        // Allow the controlled editor to finish mounting before the synthetic drop.
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        );
+        const transfer = new DataTransfer();
+        writeFileTreeDragMention(transfer, {
+          projectId: "project-1",
+          workspaceIdentity: workspaceIdentityForRoot("project-1", "/repo/project"),
+          relativePath: "docs/AGENTS.md",
+        });
+        getRequirementEditorSurface().dispatchEvent(
+          new DragEvent("drop", {
+            bubbles: true,
+            cancelable: true,
+            dataTransfer: transfer,
+          }),
+        );
 
-      nativeApiMocks.authorizeEntry.mockRejectedValueOnce(
-        new Error("File not found: docs/AGENTS.md"),
-      );
-      createWorkflowButton().click();
-      await vi.waitFor(() =>
-        expect(document.body.textContent).toContain("File not found: docs/AGENTS.md"),
-      );
-      expect(nativeApiMocks.createWorkflow).not.toHaveBeenCalled();
-      expect(document.querySelectorAll("[data-composer-mention-chip]")).toHaveLength(1);
+        await vi.waitFor(
+          () => {
+            expect(document.querySelectorAll("[data-composer-mention-chip]")).toHaveLength(1);
+          },
+          { timeout: 5_000 },
+        );
+        expect(nativeApiMocks.authorizeEntry).toHaveBeenCalledWith({
+          cwd: "/repo/project",
+          relativePath: "docs/AGENTS.md",
+          kind: "file",
+        });
 
-      createWorkflowButton().click();
-      await vi.waitFor(() => expect(nativeApiMocks.createWorkflow).toHaveBeenCalledTimes(1));
-      expect(nativeApiMocks.authorizeEntry).toHaveBeenCalledWith({
-        cwd: "/repo/project",
-        relativePath: "docs/AGENTS.md",
-      });
-    } finally {
-      await screen.unmount();
-      host.remove();
-    }
-  });
+        if (dismissed) {
+          const toast = vi.spyOn(toastManager, "add");
+          try {
+            let reject!: (reason: Error) => void;
+            nativeApiMocks.authorizeEntry.mockImplementationOnce(
+              () =>
+                new Promise((_, fail) => {
+                  reject = fail;
+                }),
+            );
+            createWorkflowButton().click();
+            await vi.waitFor(() => expect(reject).toBeDefined());
+            await page.getByRole("button", { name: "Cancel", exact: true }).click();
+            reject(new Error("File not found"));
+            await vi.waitFor(() =>
+              expect(toast).toHaveBeenCalledWith(
+                expect.objectContaining({
+                  type: "error",
+                  description: expect.stringContaining("File not found"),
+                }),
+              ),
+            );
+            expect(nativeApiMocks.createRun).not.toHaveBeenCalled();
+          } finally {
+            toast.mockRestore();
+          }
+          return;
+        }
+        nativeApiMocks.authorizeEntry.mockRejectedValueOnce(
+          new Error("File not found: docs/AGENTS.md"),
+        );
+        createWorkflowButton().click();
+        await vi.waitFor(() =>
+          expect(document.body.textContent).toContain("File not found: docs/AGENTS.md"),
+        );
+        expect(nativeApiMocks.createWorkflow).not.toHaveBeenCalled();
+        expect(document.querySelectorAll("[data-composer-mention-chip]")).toHaveLength(1);
+
+        createWorkflowButton().click();
+        await vi.waitFor(() => expect(nativeApiMocks.createWorkflow).toHaveBeenCalledTimes(1));
+        expect(nativeApiMocks.authorizeEntry).toHaveBeenCalledWith({
+          cwd: "/repo/project",
+          relativePath: "docs/AGENTS.md",
+        });
+      } finally {
+        await screen.unmount();
+        host.remove();
+      }
+    },
+  );
 
   it("preserves a dropped mention when the focus frame precedes the queued React render", async () => {
     const screen = await renderWithQueryClient(

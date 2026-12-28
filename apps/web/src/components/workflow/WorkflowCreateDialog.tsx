@@ -1199,14 +1199,12 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
             relativePaths: mentionedPaths,
           });
         } catch (cause) {
-          setError(
+          throw new Error(
             cause instanceof Error
               ? `A mentioned workspace path is unavailable: ${cause.message}`
               : "A mentioned workspace path is unavailable.",
+            { cause },
           );
-          submittingRef.current = false;
-          setSubmitting(false);
-          return;
         }
       }
       validateScope();
