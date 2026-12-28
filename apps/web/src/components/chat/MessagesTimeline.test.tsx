@@ -306,6 +306,74 @@ function preloadThreadFileChange(input: {
 }
 
 describe("MessagesTimeline", () => {
+  it("reuses row state for text-only updates and moves Continue with when eligibility changes", async () => {
+    const { buildTimelineRowExternals, buildTimelineRows, createTimelineRowCache } =
+      await import("./MessagesTimeline");
+    const { makeUserEntry, makeAssistantEntry } = await import("../../test/timeline");
+    const cache = createTimelineRowCache();
+    const question = makeUserEntry("question", "Why?", 0);
+    const first = makeAssistantEntry("first", "Initial answer", 1);
+    const rowsFor = (text: string) =>
+      buildTimelineRows({
+        timelineEntries: [question, first, makeAssistantEntry("second", text, 2)],
+        completionDividerBeforeEntryId: null,
+        completionSummary: null,
+        isWorking: false,
+        activeTurnStartedAt: null,
+        liveActivity: null,
+        expandMcpToolCalls: false,
+        cache,
+      });
+    const inputs = {
+      continuationIds: new Set(["first"]),
+      threadId: null,
+      expandedWorkGroups: {},
+      workGroupCollapseOverrides: {},
+      turnDiffSummaryByTurnId: new Map(),
+      chatDiffContext: {
+        threadId: null,
+        isGitRepo: false,
+        inferredCheckpointTurnCountByTurnId: {},
+        expandedFileChangeDiffs: {},
+        fileChangeSummariesById: {},
+        onToggleFileChangeDiff: () => {},
+        onOpenFileChangeDiff: () => {},
+      },
+      revertTurnCountByUserMessageId: new Map<MessageId, number>(),
+      revertPopover: null,
+      revertImpact: null,
+      turnDiffSummaryByAssistantMessageId: new Map(),
+      cacheMissByAssistantMessageId: new Map(),
+      changedFilesPresentationOverrides: {},
+      newestTurnDiffId: null,
+      expandedCommandExecutions: {},
+      ribbonActive: false,
+    };
+    const lookup = vi.spyOn(inputs.revertTurnCountByUserMessageId, "has");
+    const checkpoint = vi.spyOn(inputs.turnDiffSummaryByAssistantMessageId, "get");
+    const rows = rowsFor("Up");
+    const initial = buildTimelineRowExternals(rows, inputs, new Map());
+    expect(initial.get("first")?.externals).toMatchObject({ canContinue: true });
+    expect(initial.get("second")?.externals).toMatchObject({ canContinue: false });
+    checkpoint.mockClear();
+    const updated = rowsFor("Updated answer");
+    const same = { ...inputs, continuationIds: new Set(["first"]) };
+    expect(buildTimelineRowExternals(updated, same, initial, { rows, inputs })).toBe(initial);
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(checkpoint).not.toHaveBeenCalled();
+
+    // Same number of eligible replies, different identity.
+    const moved = buildTimelineRowExternals(
+      updated,
+      { ...inputs, continuationIds: new Set(["second"]) },
+      initial,
+      { rows: updated, inputs: same },
+    );
+    expect(moved.get("first")?.externals).toMatchObject({ canContinue: false });
+    expect(moved.get("second")?.externals).toMatchObject({ canContinue: true });
+    expect(moved.get("question")).toBe(initial.get("question"));
+  });
+
   it.each([false, true])(
     "waits for the active turn to finish before showing checkpoint timing (streaming: %s)",
     async (streaming) => {
