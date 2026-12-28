@@ -7683,12 +7683,11 @@ export const makeWorkflowService = Effect.gen(function* () {
             return "fresh";
         }
       };
+      // Retry reuses this delivery. Stop still belongs to the original attempt.
       const acceptedStageRequestedAt = (threadId: ThreadId, fallback: string) =>
-        isDocumentWorkflow(workflow)
-          ? (deliveryCreatedAtByThread.get(threadId) ??
-            snapshot.threads.find((thread) => thread.id === threadId)?.latestTurn?.requestedAt ??
-            fallback)
-          : updatedAt;
+        deliveryCreatedAtByThread.get(threadId) ??
+        snapshot.threads.find((thread) => thread.id === threadId)?.latestTurn?.requestedAt ??
+        fallback;
       const markAcceptedMergeStarted = (current: PlanningWorkflow, threadId: ThreadId) => ({
         ...markMergeStarted(
           current,
