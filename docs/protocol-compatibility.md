@@ -6,6 +6,16 @@ The local client and the profile backend always run the same build, so they comp
 or run ahead of this computer. The compatibility window lets those builds keep talking
 without reinstalling the remote runtime on every protocol bump.
 
+## Replaying interrupted turns after a rollback
+
+The event log can record a ready provider session with an interrupted turn in
+`thread.session-set` using `settledTurnOutcome`. Older projectors ignore this optional
+field. Replaying that event over a running turn with an older projector can classify
+partial output as a completed answer. Preserve the event log and use a build that
+understands `settledTurnOutcome` when rebuilding projections. If a rollback requires
+an older projector, restore a consistent pre-upgrade backup in an isolated environment.
+The client compatibility window does not protect replay by an older server.
+
 ## The window
 
 `packages/contracts/src/protocol.ts` defines three numbers:

@@ -1355,6 +1355,9 @@ export const makeNextTurnQueueDispatcher = Effect.gen(function* () {
           )?.session;
           if (
             event.payload.settledTurnId &&
+            event.payload.settledTurnOutcome !== "interrupted" &&
+            event.payload.session.status === "ready" &&
+            event.payload.session.lastError === null &&
             current?.status === "ready" &&
             current.lastError === null
           ) {

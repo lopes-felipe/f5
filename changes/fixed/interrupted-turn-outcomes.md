@@ -1,3 +1,4 @@
 - Keep partial assistant output visible after Stop and mark the interrupted turn unsuccessful.
 - Show a retryable error when a workflow stage is stopped and preserve OpenCode prompt failures.
 - Keep stopped workflow stages retryable after a restart and wait for manual retry when consolidation is interrupted.
+- Preserve usage-limit recovery when a resumed turn is interrupted.
