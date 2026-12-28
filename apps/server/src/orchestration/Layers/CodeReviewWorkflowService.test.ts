@@ -3340,6 +3340,53 @@ describe("CodeReviewWorkflowService stage dispatch correlation", () => {
     expect(consolidation?.dispatchCommandId).toBe(mergeTurn?.commandId);
   });
 
+  it("keeps an interrupted consolidation failed when delivery acceptance arrives late", async () => {
+    const threadId = ThreadId.makeUnsafe("consolidation");
+    const base = runningReviewerWorkflow();
+    const workflow = makeWorkflow({
+      ...base,
+      reviewerA: {
+        ...base.reviewerA,
+        status: "completed",
+        pinnedTurnId: "turn-a",
+        pinnedAssistantMessageId: "assistant-a",
+      },
+      consolidation: {
+        ...base.consolidation,
+        threadId,
+        status: "running",
+        dispatchCommandId: DISPATCH_A,
+      },
+    });
+    const { thread } = stoppedWorkflowTurn(threadId, NOW);
+    const outcomes = await Effect.runPromise(Queue.unbounded<ProviderTurnDeliveryOutcome>());
+    harness = await createHarness(makeReadModel({}), {
+      getDeliveryByCommandId: () =>
+        Effect.succeed(acceptedDelivery(threadId, thread.latestTurn.turnId)),
+      providerTurnDeliveryWorker: makeDeliveryWorker({ outcomes: Stream.fromQueue(outcomes) }),
+    });
+    await harness.start();
+    const snapshot = snapshotWithReviewerATurn(workflow, "a");
+    harness.setSnapshot({ ...snapshot, threads: [...snapshot.threads, makeThread(thread)] });
+    await Effect.runPromise(
+      Queue.offer(outcomes, {
+        deliveryId: DISPATCH_A,
+        commandId: DISPATCH_A,
+        threadId,
+        state: "accepted",
+        detail: null,
+      }),
+    );
+    const current = () => harness!.getSnapshot().codeReviewWorkflows[0]!.consolidation;
+    await waitFor(
+      () =>
+        current().status !== "running" ||
+        harness!.dispatched.some((c) => c.type === "thread.turn.start"),
+    );
+    expect(current().error).toContain("interrupted");
+    expect(harness.dispatched.filter((c) => c.type === "thread.turn.start")).toHaveLength(0);
+  });
+
   it("completes the stage when its delivery is accepted after the turn already finished", async () => {
     const workflow = runningReviewerWorkflow(DISPATCH_A);
     let delivery: ProviderTurnDelivery = makeProviderTurnDelivery(

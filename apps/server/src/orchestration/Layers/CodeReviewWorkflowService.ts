@@ -888,6 +888,7 @@ export const makeCodeReviewWorkflowService = Effect.gen(function* () {
         isDeletedWorkflow(workflow) ||
         isArchivedWorkflow(workflow) ||
         !allReviewersCompleted(workflow) ||
+        (workflow.consolidation.status === "error" && !retry) ||
         (workflow.consolidation.status === "pending_start" && !resumePendingStart) ||
         workflow.consolidation.status === "running" ||
         workflow.consolidation.status === "completed"
