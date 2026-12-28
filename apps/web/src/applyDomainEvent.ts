@@ -1,4 +1,7 @@
-import { projectLatestTurnSession } from "@t3tools/shared/turnStateTransitions";
+import {
+  canRepairErroredTurnFromSuccessfulSettlement,
+  projectLatestTurnSession,
+} from "@t3tools/shared/turnStateTransitions";
 import { pendingActivityWindow } from "@t3tools/shared/pendingActivityWindow";
 import { resolveTurnAssistantMessage } from "@t3tools/shared/turnAssistantMessage";
 import { updateThreadPullRequestLinks } from "@t3tools/shared/sourceControl";
@@ -733,6 +736,13 @@ export function applyDomainEvent(
   batch?: DomainEventBatch,
 ): AppState {
   if (batch) batch.changed = false;
+  // A batch can update its owned thread array in place. Capture the prior turn first.
+  const previousTurn =
+    event.type === "thread.session-set" &&
+    event.payload.session.status === "ready" &&
+    event.payload.settledTurnId
+      ? state.threads.find((thread) => thread.id === event.payload.threadId)?.latestTurn
+      : null;
   let next = reduceDomainEvent(state, event, batch);
   if (next === state && batch?.changed) next = { ...state };
   if (event.aggregateKind !== "thread") return next;
@@ -743,6 +753,12 @@ export function applyDomainEvent(
     (event.type === "thread.turn-interrupt-requested" && event.payload.turnId !== undefined) ||
     (event.type === "thread.session-set" &&
       (event.payload.settledTurnOutcome === "interrupted" ||
+        (previousTurn &&
+          canRepairErroredTurnFromSuccessfulSettlement(
+            previousTurn,
+            event.payload.settledTurnId,
+            event.payload.session.updatedAt,
+          )) ||
         event.payload.session.status === "error" ||
         event.payload.session.status === "stopped"));
   if (next === state && state.threads.find((thread) => thread.id === threadId)?.detailsLoaded)

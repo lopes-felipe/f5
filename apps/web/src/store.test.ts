@@ -2739,6 +2739,74 @@ describe("stream and detail coverage separation", () => {
       );
     },
   );
+  it("rejects a stale error tail after a successful repair and a new turn", () => {
+    const turnId = TurnId.makeUnsafe("repaired");
+    const reply = { ...details(10).messages[0]!, turnId, streaming: false };
+    let state = syncThreadTailDetails(
+      makeState(
+        makeThread({
+          latestTurn: {
+            turnId,
+            state: "running",
+            requestedAt: at,
+            startedAt: at,
+            completedAt: null,
+            assistantMessageId: messageId,
+          },
+        }),
+      ),
+      a,
+      makeThreadDetails({ detailSequence: 10, messages: [reply] }),
+    );
+    state = beginThreadDetailLoad(state, a);
+    for (const [sequence, status] of [
+      [11, "error"],
+      [12, "ready"],
+      [13, "running"],
+    ] as const) {
+      state = applyDomainEvent(
+        state,
+        makeEvent(
+          "thread.session-set",
+          {
+            threadId: a,
+            ...(status !== "running" && { settledTurnId: turnId }),
+            session: {
+              threadId: a,
+              providerName: "codex",
+              runtimeMode: "full-access",
+              updatedAt: at,
+              lastError: status === "error" ? "failed" : null,
+              status,
+              activeTurnId: status === "running" ? TurnId.makeUnsafe("next") : null,
+            },
+          },
+          { sequence },
+        ),
+      );
+    }
+    expect(state.threads[0]?.messages[0]?.unsuccessfulTurn).toBe(false);
+    expect(
+      syncThreadTailDetails(
+        state,
+        a,
+        makeThreadDetails({
+          detailSequence: 11,
+          messages: [{ ...reply, unsuccessfulTurn: true }],
+        }),
+      ),
+    ).toBe(state);
+    expect(
+      syncThreadTailDetails(
+        state,
+        a,
+        makeThreadDetails({
+          detailSequence: 12,
+          messages: [{ ...reply, text: "fresh" }],
+        }),
+      ).threads[0]?.messages[0]?.text,
+    ).toBe("fresh");
+  });
   it("bounds pending hydration events and rejects a truncated tail until a fresh read covers overflow", () => {
     useStore.setState({
       ...makeState(makeThread({ id: a, detailsLoaded: false })),

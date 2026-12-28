@@ -91,6 +91,20 @@ it("rejects changed selections, changed latest turns and old servers", async () 
   });
   await expect(pending).rejects.toThrow(/changed/);
 });
+it("rejects a selected reply marked unsuccessful while a newer turn starts", async () => {
+  history.mockResolvedValue(reply);
+  const pending = captureConversation(source, message);
+  useStore.setState({
+    threads: [
+      {
+        ...source.thread,
+        messages: [{ ...message, unsuccessfulTurn: true }],
+        latestTurn: { turnId: TurnId.make("new"), state: "running" },
+      } as Thread,
+    ],
+  });
+  await expect(pending).rejects.toThrow(/changed/);
+});
 it("does not transfer across remote, scratch or archived sources", () => {
   const project = { id: projectId } as import("../types").Project;
   const thread = { ...source.thread, projectId };

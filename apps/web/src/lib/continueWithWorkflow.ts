@@ -193,6 +193,7 @@ export async function captureConversation(
         current.latestTurn?.assistantMessageId !== latest?.assistantMessageId) ||
     (loaded &&
       (loaded.streaming ||
+        loaded.unsuccessfulTurn ||
         loaded.role !== "assistant" ||
         loaded.text !== reply.text ||
         loaded.turnId !== reply.turnId)) ||
