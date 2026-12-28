@@ -1,10 +1,10 @@
 // @effect-diagnostics nodeBuiltinImport:off
-import { execFile, execFileSync } from "node:child_process";
-import { promisify } from "node:util";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   createReadStream,
   createWriteStream,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { parse } from "yaml";
+import * as yauzl from "yauzl";
 import { releaseRetry } from "./release-observability.ts";
 import { parseReleaseProfile } from "../lib/release-profile.ts";
 import { acceptanceOnlyFiles } from "../lib/release-source.ts";
@@ -32,7 +33,6 @@ import {
   type CiWorkflow,
 } from "../lib/release-qualification.ts";
 
-const execAsync = promisify(execFile);
 export const repository = process.env.GITHUB_REPOSITORY ?? "lopes-felipe/f5";
 if (!/^[\w.-]+\/[\w.-]+$/.test(repository)) throw new Error("Invalid repository");
 function transientReleaseNetworkFailure(error: unknown): boolean {
@@ -246,6 +246,44 @@ export async function hashFile(file: string): Promise<string> {
   for await (const chunk of createReadStream(file)) hash.update(chunk);
   return hash.digest("hex");
 }
+/**
+ * Extracts a flat artifact ZIP in-process. Runner images do not reliably ship an
+ * `unzip` binary (windows-2025 20261213 dropped it), so this must not shell out.
+ * Every entry name is validated before any file is written, and files are
+ * created exclusively so an entry can never replace another.
+ */
+export async function extractFlatZip(archive: string, destination: string): Promise<void> {
+  const zip = await new Promise<yauzl.ZipFile>((resolve, reject) =>
+    yauzl.open(archive, { lazyEntries: true, autoClose: false }, (error, file) =>
+      error ? reject(error) : resolve(file!),
+    ),
+  );
+  try {
+    // Bound the listing by the central directory count before reading entries.
+    if (zip.entryCount < 1 || zip.entryCount > 100)
+      throw new Error("Unsafe artifact archive entries");
+    const entries: yauzl.Entry[] = [];
+    await new Promise<void>((resolve, reject) => {
+      zip.on("entry", (entry: yauzl.Entry) => {
+        entries.push(entry);
+        zip.readEntry();
+      });
+      zip.once("end", () => resolve());
+      zip.once("error", reject);
+      zip.readEntry();
+    });
+    artifactEntries(entries.map((entry) => entry.fileName));
+    mkdirSync(destination);
+    for (const entry of entries) {
+      const stream = await new Promise<Readable>((resolve, reject) =>
+        zip.openReadStream(entry, (error, opened) => (error ? reject(error) : resolve(opened!))),
+      );
+      await pipeline(stream, createWriteStream(join(destination, entry.fileName), { flags: "wx" }));
+    }
+  } finally {
+    zip.close();
+  }
+}
 /** API-provided redirect is fetched without credentials. ZIP entries must be unique flat files. */
 export async function downloadArtifact(artifact: RemoteArtifact): Promise<string> {
   if (
@@ -283,14 +321,8 @@ export async function downloadArtifact(artifact: RemoteArtifact): Promise<string
       received = true;
       if ("sha256:" + (await hashFile(archive)) !== artifact.digest)
         throw new Error("Artifact ZIP digest mismatch");
-      const { stdout } = await execAsync("unzip", ["-Z1", archive], {
-        encoding: "utf8",
-        maxBuffer: 8 * 1024 * 1024,
-      });
-      const names = stdout.trim().split("\n");
-      artifactEntries(names);
       const destination = join(root, "files");
-      await execAsync("unzip", ["-q", "-n", archive, "-d", destination]);
+      await extractFlatZip(archive, destination);
       if (readdirSync(destination).some((name) => !lstatSync(join(destination, name)).isFile()))
         throw new Error("Artifact contains a non-regular file");
       unlinkSync(archive);

@@ -1417,6 +1417,8 @@ export function createWsNativeApi(): NativeApi {
         transport.request(USAGE_WS_METHODS.getThreadTurns, input, context),
     },
     nativeOperations: {
+      onAsideDelta: (listener) =>
+        transport.subscribe(WS_CHANNELS.nativeAsideDelta, (message) => listener(message.data)),
       markRead: (input) => transport.request(NATIVE_OPERATION_WS_METHODS.markRead, input),
       historyRecovery: (input) =>
         transport.request(NATIVE_OPERATION_WS_METHODS.historyRecovery, input),

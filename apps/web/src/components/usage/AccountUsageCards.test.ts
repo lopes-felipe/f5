@@ -9,6 +9,7 @@ import {
   accountStatusText,
   aiCreditsText,
   antigravityLimitsNotice,
+  codexSpendTone,
   quotaExhaustedText,
 } from "./AccountUsageCards";
 
@@ -34,6 +35,45 @@ const account = (
   enabled: true,
   refreshState: "idle",
   sections: [section],
+});
+
+it("compares Codex spend thresholds exactly at different decimal scales", () => {
+  expect(codexSpendTone("0.700", "1", false)).toBe("text-warning-foreground");
+  expect(codexSpendTone("0.0699999999999999999999", "0.1", false)).toBe("text-muted-foreground");
+  expect(codexSpendTone("0.85", "1.000", false)).toBe("text-destructive-foreground");
+  expect(codexSpendTone("9" + "0".repeat(309), "1" + "0".repeat(310), false)).toBe(
+    "text-destructive-foreground",
+  );
+  expect(codexSpendTone("999", null, false)).toBe("text-muted-foreground");
+});
+
+it("shows the amount and exhaustion in a spend-only Codex overview", () => {
+  const codex = account(
+    {
+      kind: "codex-limits",
+      outcome: "available",
+      lastAttemptAt: null,
+      errorCode: null,
+      snapshot: {
+        fetchedAt: "2026-12-01T10:00:00.000Z",
+        data: {
+          rateLimits: [
+            {
+              id: "codex",
+              name: null,
+              planType: null,
+              primary: null,
+              secondary: null,
+              credits: null,
+              spend: { unit: "usd", used: "10.00", limit: "10", resetsAt: null, reached: true },
+            },
+          ],
+        },
+      },
+    },
+    "codex",
+  );
+  expect(accountStatusText(codex)).toBe("Monthly spend (USD) · 10.00 / 10 · Limit reached");
 });
 
 describe("Antigravity limits text", () => {

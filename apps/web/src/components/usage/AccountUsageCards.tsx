@@ -1,3 +1,4 @@
+import { codexSpendLines, codexSpendResetText } from "../../lib/usageLimits";
 import type {
   AccountUsageErrorCode,
   AccountUsageSection,
@@ -204,6 +205,20 @@ function hasPaceWindow(windows: ReadonlyArray<QuotaWindow>): boolean {
   return windows.some((window) => window.durationMinutes !== null);
 }
 
+export function codexSpendTone(used: string, cap: string | null, reached: boolean): string {
+  if (reached) return "text-destructive-foreground";
+  if (cap === null) return "text-muted-foreground";
+  // Compare at a common decimal scale without rounding or overflowing Number.
+  const [usedWhole, usedFraction = ""] = used.split(".");
+  const [capWhole, capFraction = ""] = cap.split(".");
+  const scale = Math.max(usedFraction.length, capFraction.length);
+  const usedHundredths = BigInt(usedWhole + usedFraction.padEnd(scale, "0")) * 100n;
+  const scaledCap = BigInt(capWhole + capFraction.padEnd(scale, "0"));
+  if (usedHundredths >= scaledCap * 85n) return "text-destructive-foreground";
+  if (usedHundredths >= scaledCap * 70n) return "text-warning-foreground";
+  return "text-muted-foreground";
+}
+
 function CodexLimits(props: {
   readonly account: UsageAccount;
   readonly section: CodexLimitsSection;
@@ -258,6 +273,19 @@ function CodexLimits(props: {
               </Badge>
             ) : null}
           </div>
+          {limit.spend &&
+            (() => {
+              const { used, limit: cap, unit, reached } = limit.spend;
+              const tone = codexSpendTone(used, cap, reached);
+              return (
+                <p className={`text-xs tabular-nums ${tone}`}>
+                  {unit === "usd" ? "Monthly spend (USD)" : "Monthly credit"} · {used}
+                  {cap === null ? " (uncapped)" : ` / ${cap}`}
+                  {reached ? " · Limit reached" : ""}
+                  {codexSpendResetText(limit.spend.resetsAt)}
+                </p>
+              );
+            })()}
           {(["primary", "secondary", "individual"] as const).map((slot) => {
             const window = windows.get(`${limit.id}:${slot}`);
             if (!window) return null;
@@ -498,7 +526,7 @@ function SectionError(props: {
 
 const PROVIDER_NOTES: Partial<Record<UsageAccount["provider"], string>> = {
   codex:
-    "Provider-native ChatGPT/Codex account totals and quota windows. These are not dollar costs.",
+    "Codex reports token totals and quota windows separately from monthly spending in USD or credits.",
   claudeAgent: "Configured instance's server-default authentication context.",
 };
 
@@ -564,6 +592,8 @@ export function accountStatusText(account: UsageAccount): string | null {
   const claude = account.sections.find((section) => section.kind === "claude-usage");
   if (claude?.kind === "claude-usage" && claude.snapshot && !claude.snapshot.data.limitsAvailable)
     return "Plan limits aren't reported for this Claude session.";
+  const spend = codexSpendLines(account);
+  if (spend.length) return spend.join(", ");
   return account.sections.some((section) => section.snapshot)
     ? "No quota windows reported."
     : "No successful snapshot yet.";

@@ -2,6 +2,8 @@ import type { UsageAccounts } from "@t3tools/contracts";
 import { codexRateLimitWindowLabel, quotaWindowsFromSection } from "@t3tools/shared/usageLimit";
 import { describe, expect, it } from "vitest";
 import {
+  codexSpendLines,
+  codexSpendResetText,
   formatTimeUntil,
   formatUsageLimitActivityLabel,
   formatUsageLimits,
@@ -88,6 +90,36 @@ describe("formatUsageLimits", () => {
     expect(formatUsageLimits([codex], now)).toContain(
       `(as of ${formatUsageResumeTime(fetchedAt, new Date(now))})`,
     );
+  });
+
+  it("names distinct spend controls and omits an out-of-range reset", () => {
+    const [section] = codex.sections;
+    if (section?.kind !== "codex-limits" || !section.snapshot) throw new Error("Expected limits");
+    const spend = {
+      unit: "usd",
+      used: "10",
+      limit: "10",
+      reached: true,
+      resetsAt: Number.MAX_SAFE_INTEGER,
+    } as const;
+    const [main, other] = section.snapshot.data.rateLimits;
+    const first = { ...main!, name: "Codex", spend };
+    const second = { ...other!, spend: { ...spend, used: "4", limit: "5", reached: false } };
+    const withSpend = (
+      rateLimits: typeof section.snapshot.data.rateLimits,
+    ): UsageAccounts[number] => ({
+      ...codex,
+      sections: [{ ...section, snapshot: { fetchedAt, data: { rateLimits } } }],
+    });
+    expect(codexSpendLines(withSpend([first]))).toEqual([
+      "Monthly spend (USD) · 10 / 10 · Limit reached",
+    ]);
+    expect(codexSpendLines(withSpend([first, second]))).toEqual([
+      "Codex · Monthly spend (USD) · 10 / 10 · Limit reached",
+      "other · Monthly spend (USD) · 4 / 5",
+    ]);
+    expect(codexSpendResetText(Number.MAX_SAFE_INTEGER)).toBe("");
+    expect(codexSpendResetText(Date.parse(fetchedAt) / 1000)).toContain(" · resets ");
   });
 });
 
