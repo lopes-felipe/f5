@@ -454,7 +454,8 @@ describe("ChatHeader", () => {
         page.getByRole("button", { name: "Project actions for Project Alpha" }).elements(),
       ).toHaveLength(0);
       await page.getByRole("combobox", { name: "Project: Project Alpha" }).click();
-      await page.getByRole("option", { name: "Project Beta" }).click();
+      // The row's center can land on the separate pin button with different font metrics.
+      await page.getByRole("option", { name: "Project Beta" }).getByText("Project Beta").click();
       expect(onSelect).toHaveBeenCalledWith({ kind: "project", projectId: "beta" });
 
       await page.getByRole("combobox", { name: "Project: Project Alpha" }).click();
