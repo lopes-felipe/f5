@@ -883,6 +883,8 @@ async function mountApp(options: {
       initialEntries: options.initialEntries,
     }),
   );
+  // Finish loading the lazy route before the first sidebar assertion starts its timer.
+  await router.load();
   const screen = await render(<RouterProvider router={router} />, {
     container: host,
   });

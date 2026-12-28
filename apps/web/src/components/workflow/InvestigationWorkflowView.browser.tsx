@@ -42,7 +42,8 @@ vi.mock("./WorkflowPageLayout", () => ({
   ),
 }));
 vi.mock("../ChatMarkdown", () => ({ default: ({ text }: { text: string }) => <p>{text}</p> }));
-vi.mock("../../hooks/useWorkflowDetails", () => ({
+vi.mock("../../hooks/useWorkflowDetails", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../hooks/useWorkflowDetails")>()),
   WorkflowDetailsStatus: () => null,
   useWorkflowDetails: () => ({ workflow: useStore.getState().investigationWorkflows[0] }),
 }));
