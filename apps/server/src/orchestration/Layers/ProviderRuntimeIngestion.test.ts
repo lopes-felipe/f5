@@ -66,6 +66,7 @@ import {
   Scope,
   Stream,
 } from "effect";
+import * as TestClock from "effect/testing/TestClock";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readToolActivityPayload } from "@t3tools/shared/orchestrationActivityPayload";
 
@@ -133,7 +134,7 @@ type LegacyProviderRuntimeEvent = {
   readonly [key: string]: unknown;
 };
 
-function createProviderServiceHarness() {
+function createProviderServiceHarness(streamEvents?: Stream.Stream<ProviderRuntimeEvent>) {
   const runtimeEventPubSub = Effect.runSync(PubSub.unbounded<ProviderRuntimeEvent>());
   const runtimeSessions: ProviderSession[] = [];
   const startingIdentities = new Map<
@@ -196,7 +197,7 @@ function createProviderServiceHarness() {
     compactConversation: () => unsupported(),
     reloadMcpConfigForProject: () => unsupported(),
     asidePersistence: createAsidePersistence(),
-    streamEvents: Stream.fromPubSub(runtimeEventPubSub),
+    streamEvents: streamEvents ?? Stream.fromPubSub(runtimeEventPubSub),
   };
 
   const setSession = (session: ProviderSession): void => {
@@ -316,6 +317,8 @@ describe("ProviderRuntimeIngestion", () => {
   });
 
   async function createHarness(options?: {
+    readonly streamEvents?: Stream.Stream<ProviderRuntimeEvent>;
+    readonly testClock?: boolean;
     readonly startIngestion?: boolean;
     readonly onMcpStatusUpdated?: (
       payload: import("@t3tools/contracts").McpStatusUpdatedPayload,
@@ -337,7 +340,7 @@ describe("ProviderRuntimeIngestion", () => {
   }) {
     const workspaceRoot = makeTempDir("t3-provider-project-");
     fs.mkdirSync(path.join(workspaceRoot, ".git"));
-    const provider = createProviderServiceHarness();
+    const provider = createProviderServiceHarness(options?.streamEvents);
     const providerSessionDirectoryLayer = ProviderSessionDirectoryLive.pipe(
       Layer.provide(ProviderSessionRuntimeRepositoryLive),
     );
@@ -438,6 +441,7 @@ describe("ProviderRuntimeIngestion", () => {
       Layer.provideMerge(Layer.succeed(ProviderService, provider.service)),
       Layer.provideMerge(ServerConfig.layerTest(process.cwd(), options?.stateDir ?? process.cwd())),
       Layer.provideMerge(NodeServices.layer),
+      Layer.provideMerge(options?.testClock ? TestClock.layer() : Layer.empty),
     );
     runtime = ManagedRuntime.make(layer);
     const engine = withFixtureWorkspaceWrites(
@@ -523,7 +527,7 @@ describe("ProviderRuntimeIngestion", () => {
     );
     const startIngestion = async () => {
       await Effect.runPromise(ingestion.start.pipe(Scope.provide(scope!)));
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      if (!options?.streamEvents) await new Promise((resolve) => setTimeout(resolve, 10));
     };
     if (options?.startIngestion !== false) {
       await startIngestion();
@@ -8424,10 +8428,12 @@ describe("ProviderRuntimeIngestion", () => {
 
   it("pushes one runtime invalidation after committed MCP activities, debounced per project", async () => {
     const pushes = vi.fn();
-    const harness = await createHarness({ onMcpStatusUpdated: pushes });
-    for (let index = 0; index < 3; index++)
-      harness.emit({
+    const admitted = Deferred.makeUnsafe<void>();
+    const events = Array.from(
+      { length: 3 },
+      (_, index): ProviderRuntimeEvent => ({
         type: "mcp.status.updated",
+        sessionGeneration: 0,
         eventId: asEventId(`mcp-push-${index}`),
         provider: "codex",
         threadId: asThreadId("thread-1"),
@@ -8441,12 +8447,28 @@ describe("ProviderRuntimeIngestion", () => {
             toolCount: index,
           },
         },
-      });
-    await waitForThread(harness.engine, (entry) =>
-      entry.activities.some((activity) => activity.id === "mcp-push-2"),
+      }),
     );
+    const harness = await createHarness({
+      onMcpStatusUpdated: pushes,
+      testClock: true,
+      streamEvents: Stream.fromIterable(events).pipe(
+        Stream.onEnd(Deferred.succeed(admitted, undefined)),
+      ),
+    });
+    // Drain only after the stream has handed all three events to the worker.
+    await Effect.runPromise(Deferred.await(admitted));
+    await harness.drain();
+    const thread = (await Effect.runPromise(harness.engine.getReadModel())).threads[0]!;
+    for (const event of events) {
+      expect(thread.activities.some((activity) => activity.id === event.eventId)).toBe(true);
+    }
+    const advance = (millis: number) =>
+      runtime!.runPromise(TestClock.adjust(millis).pipe(Scope.provide(scope!)));
+    await advance(999);
     expect(pushes).not.toHaveBeenCalled();
-    await vi.waitFor(() => expect(pushes).toHaveBeenCalledTimes(1), { timeout: 2000 });
+    await advance(1);
+    expect(pushes).toHaveBeenCalledTimes(1);
     expect(pushes).toHaveBeenCalledWith({
       scope: "project",
       projectId: "project-1",
