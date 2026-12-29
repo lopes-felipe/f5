@@ -7259,13 +7259,14 @@ describe("ClaudeAdapterLive", () => {
             content: [{ type: "tool_use", id, name, input }],
           },
         } as unknown as SDKMessage);
-      // Subagent results are text only; they carry no structured tool_use_result.
-      const childToolResult = (id: string, text: string, isError = false) =>
+      // Older releases sent only text for a child tool result.
+      const childToolResult = (id: string, text: string, isError = false, structured?: unknown) =>
         harness.query.emit({
           type: "user",
           session_id: "sdk-session-tasks",
           uuid: `user-${id}`,
           parent_tool_use_id: "agent-tool",
+          ...(structured ? { tool_use_result: structured } : {}),
           message: {
             role: "user",
             content: [{ type: "tool_result", tool_use_id: id, content: text, is_error: isError }],
@@ -7277,7 +7278,29 @@ describe("ClaudeAdapterLive", () => {
       childToolUse("child-create", "TaskCreate", { subject: "Child work" });
       childToolResult("child-create", "Task #1 created successfully: Child work");
       childToolUse("child-update", "TaskUpdate", { taskId: "1", status: "completed" });
-      childToolResult("child-update", "Updated task #1 status");
+      childToolResult("child-update", "Updated task #1 status", false, {
+        success: true,
+        taskId: "1",
+        openBlockers: ["2", "3"],
+      });
+      for (const id of ["child-update-parallel-a", "child-update-parallel-b"]) {
+        childToolUse(id, "TaskUpdate", { taskId: "1", status: "completed" });
+      }
+      harness.query.emit({
+        type: "user",
+        session_id: "sdk-session-tasks",
+        uuid: "user-parallel-updates",
+        parent_tool_use_id: "agent-tool",
+        tool_use_result: { success: true, taskId: "1", openBlockers: ["2", "3"] },
+        message: {
+          role: "user",
+          content: ["child-update-parallel-a", "child-update-parallel-b"].map((id) => ({
+            type: "tool_result",
+            tool_use_id: id,
+            content: "Updated task #1 status",
+          })),
+        },
+      } as unknown as SDKMessage);
       childToolUse("child-update-missing", "TaskUpdate", { taskId: "9", status: "completed" });
       childToolResult("child-update-missing", "Task #9 not found");
       // A cancelled call never ran, even when its text reads like a success.
@@ -7314,18 +7337,19 @@ describe("ClaudeAdapterLive", () => {
         [
           "child-create",
           "child-update",
+          "child-update-parallel-a",
+          "child-update-parallel-b",
           "child-update-missing",
           "child-update-cancelled",
           "child-update-error",
         ],
       );
-      const completion = (itemId: string) => {
-        const event = events.find(
+      const completedItem = (itemId: string) =>
+        events.find(
           (candidate): candidate is Extract<ProviderRuntimeEvent, { type: "item.completed" }> =>
             candidate.type === "item.completed" && candidate.itemId === itemId,
-        );
-        return event?.payload.completion;
-      };
+        )?.payload;
+      const completion = (itemId: string) => completedItem(itemId)?.completion;
       assert.deepEqual(completion("child-create"), {
         version: 1,
         nativeCallId: "child-create",
@@ -7338,6 +7362,11 @@ describe("ClaudeAdapterLive", () => {
       });
       assert.equal(completion("child-update")?.semanticSuccess, true);
       assert.deepEqual(completion("child-update")?.input, { taskId: "1", status: "completed" });
+      assert.include(completedItem("child-update")?.detail ?? "", "2 unfinished prerequisites");
+      for (const id of ["child-update-parallel-a", "child-update-parallel-b"]) {
+        assert.equal(completion(id)?.semanticSuccess, true);
+        assert.notInclude(completedItem(id)?.detail ?? "", "unfinished prerequisites");
+      }
       // Failed calls changed nothing.
       assert.equal(completion("child-update-missing")?.semanticSuccess, false);
       assert.equal(completion("child-update-missing")?.semanticError, "Task #9 not found");
@@ -13696,6 +13725,90 @@ describe("ClaudeAdapterLive", () => {
       });
 
       assert.deepEqual(harness.query.setModelCalls, ["claude-opus-5"]);
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("warns once per active 5.6 model when init omits the executable version", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: "claudeAgent",
+        model: "claude-opus-5-6",
+        runtimeMode: "full-access",
+      });
+      const end = "Processed model version warnings";
+      const messages = yield* adapter.streamEvents.pipe(
+        Stream.filter((event) => event.type === "runtime.warning"),
+        Stream.takeUntil((event) => event.payload.message === end),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+      for (const [index, model] of [
+        "claude-opus-5-6",
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
+      ].entries()) {
+        harness.query.emit({
+          type: "system",
+          subtype: "init",
+          model,
+          session_id: "sdk-session-version",
+          uuid: `check-version-${index}`,
+        } as unknown as SDKMessage);
+      }
+      harness.query.emit({
+        type: "system",
+        subtype: "informational",
+        level: "notice",
+        content: end,
+        session_id: "sdk-session-version",
+        uuid: "check-version-barrier",
+      } as unknown as SDKMessage);
+      const warnings = Array.from(
+        yield* Fiber.join(messages),
+        (event) => event.payload.message,
+      ).filter((message) => message.includes("could not verify the Claude Code version"));
+      assert.lengthOf(warnings, 2);
+      assert.include(warnings[0], "Claude Opus 5.6");
+      assert.include(warnings[1], "Claude Sonnet 5.6");
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("warns when switching to 5.6 in a session launched with thinking disabled", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: "claudeAgent",
+        model: "claude-fable-5",
+        runtimeMode: "full-access",
+        providerOptions: { claudeAgent: { thinking: { type: "disabled" } } },
+      });
+      const warning = yield* adapter.streamEvents.pipe(
+        Stream.filter((event) => event.type === "runtime.warning"),
+        Stream.filter((event) => event.payload.message.includes("Restart the Claude session")),
+        Stream.take(1),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+      yield* adapter.sendTurn({
+        threadId: THREAD_ID,
+        input: "switch",
+        model: "claude-opus-5-6",
+        attachments: [],
+      });
+      assert.deepEqual(harness.query.setModelCalls, ["claude-opus-5-6"]);
+      const [notice] = Array.from(yield* Fiber.join(warning));
+      assert.include(notice!.payload.message, "claude-opus-5-6 requires adaptive thinking");
     }).pipe(
       Effect.provideService(Random.Random, makeDeterministicRandomService()),
       Effect.provide(harness.layer),

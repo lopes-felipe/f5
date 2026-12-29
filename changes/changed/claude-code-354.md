@@ -1,0 +1,1 @@
+- Bundle Claude Code 2.1.354 and Agent SDK 0.3.354 with fixes for resumed conversations, background tasks and MCP reloads.

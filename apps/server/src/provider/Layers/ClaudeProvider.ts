@@ -40,7 +40,6 @@ import {
   detailFromResult,
   isCommandMissingCause,
   mergeReportedProviderModels,
-  parseGenericCliVersion,
   providerModelsFromSettings,
   type ReportedProviderModel,
   spawnAndCollect,
@@ -80,7 +79,30 @@ const BUILT_IN_MODELS = MODEL_OPTIONS_BY_PROVIDER.claudeAgent.map((model) => ({
   capabilities: createClaudeModelCapabilities(model.slug),
 }));
 
-export const VERSION_GATED_CLAUDE_MODELS = [
+const CLAUDE_5_6_MIN_VERSION = "2.1.354";
+const CLAUDE_VERSION = /\bv?(\d+\.\d+\.\d+(?:-[\w.-]+)?)\b/;
+const CLAUDE_VERSION_ONLY = /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/;
+
+interface ClaudeModelVersionGate {
+  readonly slug: ClaudeBuiltInModelSlug;
+  readonly name: string;
+  readonly minVersion: string;
+  readonly requiresKnownVersion?: boolean;
+}
+
+export const VERSION_GATED_CLAUDE_MODELS: readonly ClaudeModelVersionGate[] = [
+  {
+    slug: "claude-opus-5-6",
+    name: "Claude Opus 5.6",
+    minVersion: CLAUDE_5_6_MIN_VERSION,
+    requiresKnownVersion: true,
+  },
+  {
+    slug: "claude-sonnet-5-6",
+    name: "Claude Sonnet 5.6",
+    minVersion: CLAUDE_5_6_MIN_VERSION,
+    requiresKnownVersion: true,
+  },
   { slug: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", minVersion: "2.1.299" },
   { slug: "claude-haiku-5-5", name: "Claude Haiku 5.5", minVersion: "2.1.299" },
   { slug: "claude-fable-5-2", name: "Claude Fable 5.2", minVersion: "2.1.290" },
@@ -91,25 +113,23 @@ export const VERSION_GATED_CLAUDE_MODELS = [
   { slug: "claude-sonnet-5", name: "Claude Sonnet 5", minVersion: "2.1.170" },
   { slug: "claude-opus-4-8", name: "Claude Opus 4.8", minVersion: "2.1.154" },
   { slug: "claude-opus-4-7", name: "Claude Opus 4.7", minVersion: "2.1.111" },
-] as const satisfies ReadonlyArray<{
-  readonly slug: ClaudeBuiltInModelSlug;
-  readonly name: string;
-  readonly minVersion: string;
-}>;
+] as const;
 
-function isClaudeModelSupportedAtVersion(minVersion: string, version: string): boolean {
-  return compareCliVersions(version, minVersion) >= 0;
+function isClaudeModelSupportedAtVersion(
+  gate: ClaudeModelVersionGate,
+  version: string | null | undefined,
+): boolean {
+  return version && CLAUDE_VERSION_ONLY.test(version)
+    ? compareCliVersions(version, gate.minVersion) >= 0
+    : !gate.requiresKnownVersion;
 }
 
 export function getBuiltInClaudeModelsForVersion(
   version: string | null | undefined,
 ): ReadonlyArray<ServerProviderModel> {
-  if (!version) {
-    return BUILT_IN_MODELS;
-  }
   const unsupported = new Set<string>(
     VERSION_GATED_CLAUDE_MODELS.filter(
-      (gate) => !isClaudeModelSupportedAtVersion(gate.minVersion, version),
+      (gate) => !isClaudeModelSupportedAtVersion(gate, version),
     ).map((gate) => gate.slug),
   );
   return unsupported.size === 0
@@ -118,11 +138,13 @@ export function getBuiltInClaudeModelsForVersion(
 }
 
 function formatClaudeUpgradeMessage(version: string | null): string | undefined {
-  if (!version) return undefined;
   const gate = VERSION_GATED_CLAUDE_MODELS.find(
-    (candidate) => !isClaudeModelSupportedAtVersion(candidate.minVersion, version),
+    (candidate) => !isClaudeModelSupportedAtVersion(candidate, version),
   );
   if (!gate) return undefined;
+  if (!version) {
+    return `F5 could not verify the Claude Code version. ${gate.name} requires v${gate.minVersion} or newer.`;
+  }
   return `Claude Code v${version} is too old for ${gate.name}. Upgrade to v${gate.minVersion} or newer to access it.`;
 }
 
@@ -135,8 +157,11 @@ export function claudeSessionModelGateMessage(
   version: string | null | undefined,
 ): string | undefined {
   const slug = normalizeModelSlug(model, "claudeAgent");
-  if (!slug || !version || !isClaudeModelGatedOut(slug, version)) return undefined;
-  const gate = VERSION_GATED_CLAUDE_MODELS.find((candidate) => candidate.slug === slug)!;
+  const gate = VERSION_GATED_CLAUDE_MODELS.find((candidate) => candidate.slug === slug);
+  if (!gate || isClaudeModelSupportedAtVersion(gate, version)) return undefined;
+  if (!version || !CLAUDE_VERSION_ONLY.test(version)) {
+    return `F5 could not verify the Claude Code version. ${gate.name} requires v${gate.minVersion} or newer.`;
+  }
   return `This session runs Claude Code v${version}, which is too old for ${gate.name}. Upgrade to v${gate.minVersion} or newer.`;
 }
 
@@ -144,9 +169,9 @@ function isClaudeModelGatedOut(
   slug: string | null | undefined,
   version: string | null | undefined,
 ): boolean {
-  if (!slug || !version) return false;
+  if (!slug) return false;
   const gate = VERSION_GATED_CLAUDE_MODELS.find((candidate) => candidate.slug === slug);
-  return gate ? !isClaudeModelSupportedAtVersion(gate.minVersion, version) : false;
+  return gate ? !isClaudeModelSupportedAtVersion(gate, version) : false;
 }
 
 function getProviderClaudeModelsForVersion(
@@ -850,7 +875,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
   }
 
   const version = versionProbe.success.value;
-  const parsedVersion = parseGenericCliVersion(`${version.stdout}\n${version.stderr}`);
+  const parsedVersion = `${version.stdout}\n${version.stderr}`.match(CLAUDE_VERSION)?.[1] ?? null;
   const modelsForParsedVersion = getProviderClaudeModelsForVersion(
     parsedVersion,
     claudeSettings.customModels,
@@ -882,7 +907,19 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     : undefined;
   const slashCommands = capabilities?.slashCommands ?? [];
   const dedupedSlashCommands = dedupeSlashCommands(slashCommands);
-  const reportedModels = mergeReportedProviderModels(modelsForParsedVersion, capabilities?.models);
+  const eligibleReportedModels = capabilities?.models?.filter(
+    (model) =>
+      !VERSION_GATED_CLAUDE_MODELS.some(
+        (gate) =>
+          gate.slug === model.slug &&
+          gate.requiresKnownVersion &&
+          !isClaudeModelSupportedAtVersion(gate, parsedVersion),
+      ),
+  );
+  const reportedModels = mergeReportedProviderModels(
+    modelsForParsedVersion,
+    eligibleReportedModels,
+  );
 
   // SDK initialization and model discovery work without credentials. Only the
   // account probe can establish whether this instance is signed in.

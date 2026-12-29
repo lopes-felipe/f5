@@ -1,0 +1,1 @@
+- Show when a new message interrupts a Claude search so partial matches are distinguishable from a timeout.

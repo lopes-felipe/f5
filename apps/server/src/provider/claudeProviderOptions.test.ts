@@ -7,6 +7,42 @@ import {
 } from "./claudeProviderOptions.ts";
 
 describe("claudeThinkingConfig", () => {
+  it.each(["opus-5.6", "claude-sonnet-5-6"])("preserves adaptive thinking for %s", (model) => {
+    for (const config of [
+      { toggle: false },
+      { typed: { type: "disabled" } as const },
+      { typed: { type: "enabled", budgetTokens: 8000 } as const },
+      { legacyMaxThinkingTokens: 0 },
+    ]) {
+      expect(claudeThinkingConfig({ ...config, model })).toMatchObject({
+        thinking: { type: "adaptive" },
+        fallback: expect.stringContaining("requires adaptive thinking"),
+      });
+    }
+    expect(claudeThinkingConfig({ model })).toEqual({ source: "default" });
+    expect(claudeThinkingConfig({ model, typed: { type: "adaptive" } })).toEqual({
+      source: "typed",
+      thinking: { type: "adaptive" },
+    });
+  });
+
+  it.each(["omitted", "summarized"] as const)(
+    "keeps the %s display when converting a fixed budget to adaptive thinking",
+    (display) => {
+      const { thinking } = claudeThinkingConfig({
+        model: "claude-opus-5-6",
+        typed: { type: "enabled", budgetTokens: 8_000, display },
+      });
+      expect(thinking).toEqual({ type: "adaptive", display });
+      expect(claudeThinkingCliArgs(thinking)).toEqual([
+        "--thinking",
+        "adaptive",
+        "--thinking-display",
+        display,
+      ]);
+    },
+  );
+
   it("maps the deprecated maxThinkingTokens", () => {
     expect(claudeThinkingConfig({ legacyMaxThinkingTokens: 0, supportsAdaptive: true })).toEqual({
       thinking: { type: "disabled" },

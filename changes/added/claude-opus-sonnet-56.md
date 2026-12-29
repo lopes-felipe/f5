@@ -1,0 +1,1 @@
+- Select Claude Opus 5.6 or Sonnet 5.6 on Claude Code 2.1.354 and newer. Both offer 1M context and start at medium effort.

@@ -1,7 +1,8 @@
 /**
  * Explicit macOS probe for CLI builds without source chunks. Launches only
  * the signed bundled executable, with a synthetic profile and no prompt.
- * This can confirm an existing descriptor. It cannot certify a new one.
+ * Confirms the registration and records the exposed tools. It does not certify
+ * a changed tool inventory.
  */
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, open, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
@@ -10,7 +11,10 @@ import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { query, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { verifyCodeSignature } from "@t3tools/shared/codeSignature";
-import { claudeChromeRecordFor } from "@t3tools/shared/providerIntegrationCertification";
+import {
+  PROVIDER_INTEGRATION_RECORDS,
+  recordForVersion,
+} from "@t3tools/shared/providerIntegrationCertification";
 import { resolveBundledClaudeExecutable } from "../src/provider/claudeSdkExecutable";
 import { chromeProbeBinding } from "../src/provider/claudeChromeBytecode";
 import { claudeChromeDescriptor } from "../src/provider/chromeNativeHost";
@@ -18,8 +22,13 @@ import { createControllableAsyncIterable } from "../src/provider/Layers/ClaudeSd
 
 const binary = await realpath(resolveBundledClaudeExecutable());
 const pkg = JSON.parse(await readFile(join(dirname(binary), "package.json"), "utf8"));
-const record = claudeChromeRecordFor(process.platform, process.arch, pkg.version);
-assert(record && record.toolNames && record.profileIsolation === "isolated");
+const record = recordForVersion(
+  PROVIDER_INTEGRATION_RECORDS["claude-chrome"].filter(
+    (entry) => entry.platform === process.platform && entry.arch === process.arch,
+  ),
+  pkg.version,
+);
+assert(record && record.profileIsolation === "isolated");
 const identity = record.identity;
 assert.equal(pkg.name, identity.platformPackage);
 assert.equal(
@@ -74,6 +83,7 @@ try {
     },
   });
   let cliVersion: string;
+  let toolNames: string[] = [];
   try {
     const init = await runtime.initializationResult();
     assert(init.claude_code_version && /^\d+\.\d+\.\d+$/.test(init.claude_code_version));
@@ -87,16 +97,14 @@ try {
         assert.equal(servers.length, 1);
         const status = servers[0]!;
         assert(status.config && status.tools?.length);
-        assert.deepEqual(
-          status.tools.map((tool) => (typeof tool === "string" ? tool : tool.name)).sort(),
-          [...record.toolNames].sort(),
-          "Chrome tool inventory changed",
-        );
+        toolNames = status.tools
+          .map((tool) => (typeof tool === "string" ? tool : tool.name))
+          .sort();
         assert(
           await descriptor.verifyServer!(status, {
             executableRealpath: binary,
             realpath,
-            toolNames: record.toolNames,
+            toolNames,
           }),
           "Unexpected Claude in Chrome server or tools",
         );
@@ -150,14 +158,15 @@ try {
           return data.subarray(0, bytesRead);
         },
       },
-      record,
+      { ...record, toolNames },
     );
     const output = join(import.meta.dirname, "fixtures", "claude-chrome");
     await mkdir(output, { recursive: true });
     const receipt = join(output, [process.platform, process.arch, pkg.version].join("-") + ".json");
     await writeFile(
       receipt,
-      JSON.stringify({ sdkVersion: pkg.version, cliVersion, ...binding }, null, 2) + "\n",
+      JSON.stringify({ sdkVersion: pkg.version, cliVersion, toolNames, ...binding }, null, 2) +
+        "\n",
     );
     console.log(
       "Verified",

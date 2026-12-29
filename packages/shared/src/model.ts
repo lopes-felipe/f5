@@ -63,10 +63,23 @@ interface ClaudeModelMetadata {
   readonly defaultEffort?: Exclude<ClaudeCodeEffort, "ultrathink">;
   readonly supportsFastMode?: boolean;
   readonly supportsThinkingToggle?: boolean;
+  readonly requiresAdaptiveThinking?: boolean;
   readonly supportsContextWindow?: boolean;
 }
 
 const CLAUDE_MODEL_METADATA: Record<ClaudeBuiltInModelSlug, ClaudeModelMetadata> = {
+  "claude-opus-5-6": {
+    contextWindowTokens: 1_000_000,
+    effortOptions: CLAUDE_CODE_EFFORT_OPTIONS,
+    defaultEffort: "medium",
+    requiresAdaptiveThinking: true,
+  },
+  "claude-sonnet-5-6": {
+    contextWindowTokens: 1_000_000,
+    effortOptions: CLAUDE_CODE_EFFORT_OPTIONS,
+    defaultEffort: "medium",
+    requiresAdaptiveThinking: true,
+  },
   "claude-sonnet-5-5": {
     contextWindowTokens: 1_000_000,
     effortOptions: CLAUDE_CODE_EFFORT_OPTIONS,
@@ -629,6 +642,10 @@ export function claudeModelSupportsAdaptiveThinking(
   model: string | null | undefined,
 ): boolean | undefined {
   return getClaudeModelMetadata(model) ? supportsClaudeAdaptiveReasoning(model) : undefined;
+}
+
+export function claudeModelRequiresAdaptiveThinking(model: string | null | undefined): boolean {
+  return getClaudeModelMetadata(model)?.requiresAdaptiveThinking === true;
 }
 
 export function supportsClaudeMaxEffort(model: string | null | undefined): boolean {
@@ -1320,7 +1337,11 @@ export function createReportedClaudeModelCapabilities(
   // Models without effort levels keep the classic extended-thinking toggle.
   const thinking = builtIn.optionDescriptors?.find((entry) => entry.id === "thinking");
   if (thinking) optionDescriptors.push(thinking);
-  else if (info.supportsEffort === false && info.supportsAdaptiveThinking !== true) {
+  else if (
+    !claudeModelRequiresAdaptiveThinking(info.value) &&
+    info.supportsEffort === false &&
+    info.supportsAdaptiveThinking !== true
+  ) {
     optionDescriptors.push({
       id: "thinking",
       label: "Thinking",

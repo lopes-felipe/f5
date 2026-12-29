@@ -1,0 +1,1 @@
+- Show the number of unfinished prerequisites when a Claude task update reports blockers.

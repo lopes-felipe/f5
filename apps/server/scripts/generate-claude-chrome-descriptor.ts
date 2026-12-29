@@ -28,6 +28,7 @@ import {
   DescriptorAnchorError,
   extractClaudeChromeDescriptor,
   type DescriptorSource,
+  type ExtractedClaudeChromeDescriptor,
 } from "../src/provider/claudeChromeDescriptorExtraction";
 import { verifiedBytecodeDescriptor } from "../src/provider/claudeChromeBytecode";
 import {
@@ -67,7 +68,7 @@ const existing = (
   JSON.parse(await readFile(outputPath, "utf8").catch(() => "[]")) as ClaudeChromeRecord[]
 ).map(claudeRecordWithFloors);
 const handle = await open(binary, "r");
-let descriptor;
+let descriptor: ExtractedClaudeChromeDescriptor & { observedToolNames?: ReadonlyArray<string> };
 try {
   const size = (await handle.stat()).size;
   const source: DescriptorSource = {
@@ -141,6 +142,17 @@ let record: ClaudeChromeRecord = {
 };
 
 const evidencePath = argument("--evidence");
+const evidence: IntegrationEvidenceReport | undefined = evidencePath
+  ? JSON.parse(await readFile(resolve(evidencePath), "utf8"))
+  : undefined;
+if (
+  evidence &&
+  descriptor.observedToolNames &&
+  JSON.stringify([...(evidence.toolNames ?? [])].sort()) !==
+    JSON.stringify([...descriptor.observedToolNames].sort())
+) {
+  throw new Error("Live Claude Chrome tools differ from the isolated registration probe.");
+}
 // Retiring a record is explicit (`--withdraw <id> --reason <note>`), with its CHANGELOG note.
 const withdrawId = argument("--withdraw");
 const withdrawReason = argument("--reason");
@@ -155,17 +167,12 @@ const covering = evidencePath
         entry.id === withdrawId ? { ...entry, withdrawn: withdrawReason! } : entry,
       ),
       record,
+      descriptor.observedToolNames,
     );
 const next = mergeIntegrationRecords({
   existing,
   ...(covering ? {} : { record }),
-  ...(evidencePath
-    ? {
-        report: JSON.parse(
-          await readFile(resolve(evidencePath), "utf8"),
-        ) as IntegrationEvidenceReport,
-      }
-    : {}),
+  ...(evidence ? { report: evidence } : {}),
   reinstate: process.argv.includes("--reinstate"),
   ...(withdrawId ? { withdraw: { id: withdrawId, reason: withdrawReason! } } : {}),
 });

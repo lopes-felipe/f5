@@ -1,4 +1,5 @@
 import type { ClaudeThinkingOption, ProviderStartOptions } from "@t3tools/contracts";
+import { claudeModelRequiresAdaptiveThinking } from "@t3tools/shared/model";
 
 export function toClaudeProviderStartOptions(input: {
   readonly binaryPath: string | undefined;
@@ -59,6 +60,34 @@ export function claudeThinkingConfig(input: {
   readonly supportsAdaptive?: boolean | undefined;
   readonly model?: string | undefined;
 }): ClaudeThinkingResolution {
+  if (claudeModelRequiresAdaptiveThinking(input.model)) {
+    const source =
+      input.toggle !== undefined
+        ? "toggle"
+        : input.typed
+          ? "typed"
+          : input.legacyMaxThinkingTokens !== undefined
+            ? "legacy"
+            : "default";
+    if (
+      input.toggle === false ||
+      (input.typed && input.typed.type !== "adaptive") ||
+      source === "legacy"
+    ) {
+      return {
+        source,
+        thinking: {
+          type: "adaptive",
+          ...(input.typed?.type !== "disabled" && input.typed?.display
+            ? { display: input.typed.display }
+            : {}),
+        },
+        fallback: `${input.model} requires adaptive thinking. F5 used adaptive thinking for this request.`,
+      };
+    }
+    return input.typed ? { source, thinking: input.typed } : { source };
+  }
+
   const toggleSetting =
     typeof input.toggle === "boolean" ? { alwaysThinkingEnabled: input.toggle } : {};
   if (input.toggle === false) {

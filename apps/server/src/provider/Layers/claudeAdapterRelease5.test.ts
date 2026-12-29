@@ -79,6 +79,19 @@ describe("claudeToolResultNote", () => {
     expect(claudeToolResultNote("Read", { timedOut: true })).toBeUndefined();
   });
 
+  it.each(["Grep", "Glob"])("distinguishes interrupted %s results from timeouts", (tool) => {
+    expect(claudeToolResultNote(tool, { timedOut: true, stoppedByMessage: true })).toBe(
+      "Search interrupted by a new message; results may be partial",
+    );
+  });
+
+  it("summarizes TaskUpdate prerequisites without including task IDs", () => {
+    expect(claudeToolResultNote("TaskUpdate", { openBlockers: ["2", "3", "2", null] })).toBe(
+      "2 unfinished prerequisites",
+    );
+    expect(claudeToolResultNote("TaskUpdate", { openBlockers: [] })).toBeUndefined();
+  });
+
   it("shows the next run of a created job and the soonest listed job", () => {
     expect(claudeToolResultNote("CronCreate", { nextFireAt: 2_000 }, format)).toBe(
       "Next run: t=2000",

@@ -1,11 +1,12 @@
 # Claude provider: implementation and release notes
 
 Contributor reference for the Claude adapter: SDK pinning, cost accounting, host instructions,
-Release 0–7 behavior and live-verification records. The user guide is [providers/claude.md](../providers/claude.md).
+Release 0–8 behavior and live-verification records. The user guide is [providers/claude.md](../providers/claude.md).
 
 ## Bundled runtime and models
 
-F5 pins Claude Agent SDK 0.3.351, which bundles Claude Code v2.1.351. Claude Fable 5.2
+F5 pins Claude Agent SDK 0.3.354, which bundles Claude Code v2.1.354. Opus 5.6 and
+Sonnet 5.6 require v2.1.354+, with 1M context and `medium` effort. Claude Fable 5.2
 requires v2.1.290+ and provides native 1M context; Fable 5.1 remains available with v2.1.257+.
 Opus 5.5 requires v2.1.280+, provides native 1M context, and is now the default Claude model
 with `medium` effort.
@@ -20,11 +21,14 @@ With a custom executable, known versions below v2.1.257 omit Fable 5.1 and show 
 advisory. Known versions below v2.1.280 also omit Opus 5.5 and show the upgrade advisory.
 Known versions below v2.1.290 omit Fable 5.2 and show an upgrade advisory.
 Bare `opus` and `claude-opus` resolve to Opus 5.5; explicit `opus-5` stays on Opus 5.
-Unknown versions remain permissive. Bare `fable` and `claude-fable` aliases now
+Older catalog entries remain visible on unknown versions. The 5.6 models need
+a reported runtime version. Bare `fable` and `claude-fable` aliases now
 resolve to Fable 5.2; explicit `fable-5.1` stays on Fable 5.1 and `fable-5` stays on Fable 5. Unavailable picker selections
 fall back to a supported option. Persisted thread models and sub-agent overrides are forwarded
 without silent substitution, so an older executable can reject them. Select a supported model
 or upgrade the custom executable to recover.
+
+See [Release 8](claude-2.1.354.md) for the 2.1.352–2.1.354 audit and Chrome certification status.
 
 ### Turn cost accounting
 

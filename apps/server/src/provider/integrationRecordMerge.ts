@@ -104,6 +104,7 @@ const canonical = (value: unknown): string =>
 export function coveringClaudeChromeRecord(
   existing: ReadonlyArray<ClaudeChromeRecord>,
   candidate: ClaudeChromeRecord,
+  observedToolNames?: ReadonlyArray<string>,
 ): ClaudeChromeRecord | undefined {
   const sdk = candidate.versions.sdkMin;
   const selected =
@@ -116,6 +117,15 @@ export function coveringClaudeChromeRecord(
           sdk,
         );
   if (!selected) return undefined;
+  if (
+    observedToolNames &&
+    canonical([...observedToolNames].sort()) !== canonical([...(selected.toolNames ?? [])].sort())
+  ) {
+    if (selected.id === candidate.id && selected.evidenceId) {
+      throw new Error(`Observed Claude Chrome tools differ from the live record ${selected.id}.`);
+    }
+    return undefined;
+  }
   const statics = (record: ClaudeChromeRecord) =>
     canonical([record.identity, record.browsers, record.profileIsolation]);
   return statics(selected) === statics(candidate) ? selected : undefined;
