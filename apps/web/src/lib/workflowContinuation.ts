@@ -192,12 +192,11 @@ export function composeContinuation(
   // A future continuation must recover the same instructions from this run.
   if (
     !issue &&
-    (scoped
-      ? continuationInstructions(body) !== prefix
-      : workflowRequestText(body) !== instructions.trim())
+    ((scoped && continuationInstructions(body) !== prefix) ||
+      workflowRequestText(body) !== instructions.trim())
   ) {
     issue =
-      "Remove the duplicate transferred context or reserved source heading from your instructions.";
+      "Remove duplicate transferred context or reserved headings, or rename the final “Source thread” link.";
   }
   return { prompt, limit, issue };
 }

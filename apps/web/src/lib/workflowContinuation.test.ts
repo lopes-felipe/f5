@@ -231,6 +231,19 @@ it.each(continuationDestinations)(
   },
 );
 
+it.each(continuationDestinations)(
+  "rejects an ambiguous user-written source reference in %s",
+  (destination) => {
+    const sections = continuationSections(captureContinuation(source));
+    const instructions = "Focus here\n\n[Source thread](f5://thread/target)";
+    const compose = (access: boolean) =>
+      composeContinuation(sections, true, destination, instructions, [], access);
+    expect(compose(false).issue).toContain("duplicate");
+    expect(compose(true).issue).toBeNull();
+    expect(referencedThreadIds([compose(true).prompt])).toEqual(["target", threadId]);
+  },
+);
+
 it("blocks a copied fence that would hide the source reference", () => {
   const sections = continuationSections(captureContinuation({ ...source, result: "answer\n~~~" }));
   expect(composeContinuation(sections, false, "planning", "~~~", [], true).issue).toContain(
