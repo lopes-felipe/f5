@@ -4,9 +4,17 @@ import { describe, expect, it } from "vitest";
 import { antigravityDiscoveryFailureClass } from "./Drivers/AntigravityDriver.ts";
 import { antigravityRuntimeHealthDetails } from "./Layers/AntigravityProvider.ts";
 import { ANTIGRAVITY_STALE_AUTH_MESSAGE } from "./antigravityAuthSupport.ts";
-import { antigravityPrivateFormatGate } from "./antigravityPrivateFormats.ts";
+import {
+  antigravityPrivateFormatGate,
+  antigravityStepLayoutVerified,
+} from "./antigravityPrivateFormats.ts";
 
 describe("Antigravity private-format gate", () => {
+  it("restricts number-only error detection to the inspected builds", () => {
+    expect(antigravityStepLayoutVerified("1.6.0")).toBe(true);
+    expect(antigravityStepLayoutVerified("1.6.1")).toBe(false);
+    expect(antigravityStepLayoutVerified("1.5.32")).toBe(false);
+  });
   it("enables the readers from the floor version up, with no per-release list", () => {
     for (const version of ["1.5.13", "1.5.14", "1.5.15", "1.6.0", "2.0", " 1.5.13 "])
       expect(antigravityPrivateFormatGate(version).enabled).toBe(true);
