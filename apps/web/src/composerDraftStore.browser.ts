@@ -1,6 +1,7 @@
 import { ProjectId, ThreadId } from "@t3tools/contracts";
 import { afterEach, expect, it } from "vitest";
 import {
+  captureFanOutContinuation,
   clearPromotedDraftThreads,
   COMPOSER_DRAFT_STORAGE_KEY,
   flushComposerDraftPersistence,
@@ -76,7 +77,7 @@ it.each(["clear", "unlink", "unlink during settings edit", "remove locally"])(
     );
     expect(useComposerDraftStore.getState().draftsByThreadId[id]?.prompt).toBe(edited);
     expect(store.getDraftThread(id)?.continuedFrom).toEqual(
-      action === "clear" ? origin : undefined,
+      action === "clear" ? origin : action.startsWith("unlink") ? null : undefined,
     );
     store.setDraftThreadContext(id, { promoting: true });
     settleDraftThreadPromotion(id, "accepted", true);
@@ -85,6 +86,70 @@ it.each(["clear", "unlink", "unlink during settings edit", "remove locally"])(
     );
   },
 );
+
+it.each([
+  { promoting: true, unlink: true, clear: false },
+  { promoting: true, unlink: true, clear: true },
+  { promoting: true, unlink: false, clear: true },
+  { promoting: false, unlink: true, clear: true },
+  { promoting: false, unlink: false, clear: true },
+])(
+  "respects a remote Unlink independently of prompt clearing %o",
+  async ({ promoting, unlink, clear }) => {
+    const store = useComposerDraftStore.getState();
+    const id = ThreadId.make("draft");
+    const origin = { scope: "local", threadId: ThreadId.make("source") };
+    const reference = "[Source](f5://thread/source)";
+    store.setProjectDraftThreadId(ProjectId.make("project"), id);
+    store.setPrompt(id, reference);
+    store.setDraftThreadContext(id, { continuedFrom: origin });
+    flushComposerDraftPersistence();
+    const oldValue = localStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY)!;
+
+    // Serialize the other window's actions together, just like a debounced write.
+    if (unlink) store.setDraftThreadContext(id, { continuedFrom: null });
+    if (clear) store.clearComposerContent(id);
+    flushComposerDraftPersistence();
+    const newValue = localStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY)!;
+    localStorage.setItem(COMPOSER_DRAFT_STORAGE_KEY, oldValue);
+    await useComposerDraftStore.persist.rehydrate();
+
+    if (promoting) {
+      store.setDraftThreadContext(id, { promoting: true });
+      store.clearComposerContent(id);
+    }
+    const localPrompt = promoting ? "Next message" : reference + " local edit";
+    store.setPrompt(id, localPrompt);
+    // The sender may have flushed its next message before the storage event arrived.
+    if (promoting && unlink && clear) flushComposerDraftPersistence();
+    window.dispatchEvent(
+      new StorageEvent("storage", { key: COMPOSER_DRAFT_STORAGE_KEY, oldValue, newValue }),
+    );
+    expect(useComposerDraftStore.getState().draftsByThreadId[id]?.prompt).toBe(localPrompt);
+    expect(Boolean(store.getDraftThread(id)?.promoting)).toBe(promoting);
+    expect(store.getDraftThread(id)?.continuedFrom).toEqual(unlink ? null : origin);
+    if (!promoting) store.setDraftThreadContext(id, { promoting: true });
+    settleDraftThreadPromotion(id, "accepted", true);
+    expect(useContinuationLinks.getState().links).toEqual(
+      unlink ? [] : [{ ...origin, child: "thread:" + id }],
+    );
+  },
+);
+
+it("honors Unlink between fan-out admissions without removing an already accepted child", () => {
+  const store = useComposerDraftStore.getState();
+  const id = ThreadId.make("draft");
+  const origin = { scope: "local", threadId: ThreadId.make("source") };
+  store.setProjectDraftThreadId(ProjectId.make("project"), id);
+  store.setPrompt(id, "[Source](f5://thread/source)");
+  store.setDraftThreadContext(id, { continuedFrom: origin, promoting: true });
+  const onAdmitted = captureFanOutContinuation(id);
+  store.clearComposerContent(id);
+  onAdmitted(ThreadId.make("first"));
+  store.setDraftThreadContext(id, { continuedFrom: null });
+  onAdmitted(ThreadId.make("second"));
+  expect(useContinuationLinks.getState().links).toEqual([{ ...origin, child: "thread:first" }]);
+});
 
 it.each(["send", "delete chip", "clear composer"])(
   "reconciles an empty draft from another window after %s",

@@ -1223,7 +1223,8 @@ function normalizePersistedComposerDraftState(value: unknown): PersistedComposer
       }
       draftThreadsByThreadId[threadId as ThreadId] = {
         projectId: projectId as ProjectId,
-        ...(isContinuationOrigin(candidateDraftThread.continuedFrom)
+        ...(candidateDraftThread.continuedFrom === null ||
+        isContinuationOrigin(candidateDraftThread.continuedFrom)
           ? { continuedFrom: candidateDraftThread.continuedFrom }
           : {}),
         createdAt:
@@ -1702,7 +1703,8 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
           const existingThread = state.draftThreadsByThreadId[threadId];
           const nextDraftThread: DraftThreadState = {
             projectId,
-            ...(existingThread?.projectId === projectId && existingThread.continuedFrom
+            ...(existingThread?.projectId === projectId &&
+            existingThread.continuedFrom !== undefined
               ? { continuedFrom: existingThread.continuedFrom }
               : {}),
             createdAt: options?.createdAt ?? existingThread?.createdAt ?? new Date().toISOString(),
@@ -1831,7 +1833,11 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
           const nextWorktreePath = workspace.worktreePath;
           const nextDraftThread: DraftThreadState = {
             projectId: nextProjectId,
-            ...(origin && nextProjectId === existing.projectId ? { continuedFrom: origin } : {}),
+            ...(origin !== undefined &&
+            nextProjectId === existing.projectId &&
+            options.promoting !== "accepted"
+              ? { continuedFrom: origin }
+              : {}),
             ...(existing.promoting !== undefined ? { promoting: existing.promoting } : {}),
             ...(options.promoting !== undefined ? { promoting: options.promoting } : {}),
             createdAt:
@@ -3478,7 +3484,7 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
     }
     for (const id of Object.keys(mergedThreads) as ThreadId[]) {
       const draft = mergedThreads[id];
-      if (!draft || draft.promoting) continue;
+      if (!draft) continue;
       const prompt = mergedDrafts[id]?.prompt ?? "";
       const sender = remote.draftThreadsByThreadId[id];
       const remotePrompt = remote.draftsByThreadId[id]?.prompt ?? "";
@@ -3492,15 +3498,25 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
         previous.projectId === draft.projectId &&
         sender?.projectId === draft.projectId &&
         !sender.continuedFrom &&
-        persistedValuesEqual(local.draftThreadsByThreadId[id]?.continuedFrom, origin)
+        persistedValuesEqual(
+          draft.promoting ? draft.continuedFrom : local.draftThreadsByThreadId[id]?.continuedFrom,
+          origin,
+        )
       ) {
-        // Unlink keeps the chip but removes its grouping, even during local edits.
-        if (hasSourceChip(remotePrompt, origin)) {
-          const { continuedFrom: _, ...unlinked } = draft;
-          mergedThreads[id] = unlinked;
+        // Older windows omitted the origin on Unlink and kept the source chip.
+        if (sender.continuedFrom === null || hasSourceChip(remotePrompt, origin)) {
+          // Unlink only changes grouping. The sending window owns its promotion
+          // lock and any next message, even after its pending write flushed.
+          if (draft.promoting) {
+            const currentDraft = current.draftsByThreadId[id];
+            if (currentDraft) mergedDrafts[id] = currentDraft;
+            else delete mergedDrafts[id];
+          }
+          mergedThreads[id] = { ...draft, continuedFrom: null };
           continue;
         }
         if (
+          !draft.promoting &&
           basePrompt &&
           prompt === local.draftsByThreadId[id]?.prompt &&
           hasSourceChip(prompt, origin)
@@ -3509,7 +3525,7 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
           continue;
         }
       }
-      if (!draft.continuedFrom || prompt === basePrompt) continue;
+      if (draft.promoting || !draft.continuedFrom || prompt === basePrompt) continue;
       // An ordinary clear drops the origin atomically. A sending window keeps it
       // with the cleared prompt, even though its promotion lock stays local.
       if (
@@ -3581,6 +3597,19 @@ export function clearPromotedDraftThreads(
   }
 }
 
+/** Retries keep the original submission's source, unless the user explicitly unlinks it. */
+export function captureFanOutContinuation(draftId: ThreadId) {
+  const draft = useComposerDraftStore.getState().getDraftThread(draftId);
+  const origin = draft?.continuedFrom;
+  return (childId: ThreadId) => {
+    if (!origin) return;
+    const current = useComposerDraftStore.getState().getDraftThread(draftId);
+    if (current?.projectId === draft.projectId && current.continuedFrom !== null) {
+      useContinuationLinks.getState().link(origin, "thread:" + childId);
+    }
+  };
+}
+
 /** Settle admission without exposing an accepted draft for reuse before its server shell arrives. */
 export function settleDraftThreadPromotion(
   threadId: ThreadId,
@@ -3598,7 +3627,6 @@ export function settleDraftThreadPromotion(
   } else {
     store.setDraftThreadContext(threadId, {
       promoting: outcome === "accepted" ? "accepted" : false,
-      ...(outcome === "accepted" ? { continuedFrom: null } : {}),
     });
   }
 }
