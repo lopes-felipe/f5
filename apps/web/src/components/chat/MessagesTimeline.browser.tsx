@@ -5181,6 +5181,32 @@ describe("MessagesTimeline working ribbon", () => {
     }
   });
 
+  it("hands focus back if the turn ends before the released label becomes visible", async () => {
+    const mounted = await mountWorkingTimeline();
+    const { host } = mounted;
+    try {
+      await grab(host);
+      // Hold the label hidden across release, as when the virtualized row lags the stage.
+      grabButton(host)!.style.visibility = "hidden";
+      await userEvent.keyboard("{Escape}");
+      await vi.waitFor(() => expect(stage(host)).toBeNull());
+      expect(document.activeElement).toBe(document.body);
+      expect(mounted.focusLost).not.toHaveBeenCalled();
+
+      mounted.api().setTimelineState({ isWorking: false });
+      await vi.waitFor(() => {
+        expect(grabButton(host)).toBeNull();
+        expect(mounted.focusLost).toHaveBeenCalledTimes(1);
+      });
+      mounted.api().setTimelineState({ isWorking: true });
+      await vi.waitFor(() => expect(grabButton(host)).not.toBeNull());
+      expect(document.activeElement).not.toBe(grabButton(host));
+      expect(mounted.focusLost).toHaveBeenCalledTimes(1);
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
   it("drops when reduced motion turns on", async () => {
     const mounted = await mountWorkingTimeline();
     const { host } = mounted;

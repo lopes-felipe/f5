@@ -579,30 +579,41 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   const grabButtonRef = useRef<HTMLButtonElement | null>(null);
   const pendingRibbonFocus = useRef<(() => void) | null>(null);
   if (ribbonOrigin && (!isWorking || reducedMotion)) setRibbonOrigin(null);
-  const restoreRibbonFocus = useCallback(() => {
-    // Leave focus alone if the user chose another control or Strict Mode remounted the ribbon.
-    const active = document.activeElement;
-    if (active instanceof HTMLElement && active !== document.body) return;
-    const button = grabButtonRef.current;
-    if (button?.isConnected) button.focus({ preventScroll: true });
-    else onWorkingRibbonFocusLost?.();
-  }, [onWorkingRibbonFocusLost]);
-  const handleRibbonRelease = useCallback(
-    (reason: WorkingRibbonReleaseReason) => {
-      pendingRibbonFocus.current = reason === "blur" ? null : restoreRibbonFocus;
-      setRibbonOrigin(null);
+  const restoreRibbonFocus = useCallback(
+    (button: HTMLButtonElement | null) => {
+      // Leave focus alone if the user chose another control or Strict Mode remounted the ribbon.
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && active !== document.body) return;
+      if (button?.isConnected) button.focus({ preventScroll: true });
+      else onWorkingRibbonFocusLost?.();
     },
-    [restoreRibbonFocus],
+    [onWorkingRibbonFocusLost],
   );
-  // LegendList can commit the visible label after the stage is gone. In that
-  // case the working row completes the handoff when it removes visibility:hidden.
-  useLayoutEffect(() => {
-    if (ribbonOrigin || !pendingRibbonFocus.current) return;
+  const tryRestoreRibbonFocus = useCallback(() => {
+    // LegendList can commit the visible label after the stage is gone. Keep
+    // the request until the working row removes visibility:hidden.
     const button = grabButtonRef.current;
     if (button && getComputedStyle(button).visibility === "hidden") return;
-    pendingRibbonFocus.current();
     pendingRibbonFocus.current = null;
-  }, [ribbonOrigin]);
+    restoreRibbonFocus(button);
+  }, [restoreRibbonFocus]);
+  const handleRibbonRelease = useCallback(
+    (reason: WorkingRibbonReleaseReason) => {
+      pendingRibbonFocus.current = reason === "blur" ? null : tryRestoreRibbonFocus;
+      setRibbonOrigin(null);
+    },
+    [tryRestoreRibbonFocus],
+  );
+  useLayoutEffect(() => {
+    if (ribbonOrigin || !pendingRibbonFocus.current) return;
+    if (!isWorking || reducedMotion) {
+      // The old row may still be mounted, but its button will never return.
+      pendingRibbonFocus.current = null;
+      restoreRibbonFocus(null);
+      return;
+    }
+    pendingRibbonFocus.current();
+  }, [isWorking, reducedMotion, restoreRibbonFocus, ribbonOrigin]);
   const ownedEntryRowIndexMapRef = useRef<ReadonlyMap<string, number> | null>(null);
   const resolvedEntryRowIndexMapRef = entryRowIndexMapRef ?? ownedEntryRowIndexMapRef;
   const [restoredAnchor] = useState(() =>
@@ -2325,7 +2336,9 @@ export const MessagesTimeline = memo(function MessagesTimeline({
               }
               origin={ribbonOrigin}
               onRelease={handleRibbonRelease}
-              onOrphanedFocus={() => window.requestAnimationFrame(restoreRibbonFocus)}
+              onOrphanedFocus={() =>
+                window.requestAnimationFrame(() => restoreRibbonFocus(grabButtonRef.current))
+              }
             />
           ) : null}
           {minimapRowIndices.length > 1 ? (
@@ -3930,9 +3943,7 @@ function WorkingRowContent(props: {
   const { row, externals } = props;
   const { actions, grabButtonRef, pendingRibbonFocus, reducedMotion } = useTimelineRowContext();
   useLayoutEffect(() => {
-    if (externals.ribbonActive || !pendingRibbonFocus.current) return;
-    pendingRibbonFocus.current();
-    pendingRibbonFocus.current = null;
+    if (!externals.ribbonActive) pendingRibbonFocus.current?.();
   }, [externals.ribbonActive, pendingRibbonFocus]);
   return (
     <div className="py-0.5 pl-1.5">
