@@ -723,6 +723,11 @@ function normalizeTerminalContextsForThread(
   return normalizedContexts;
 }
 
+// Users can temporarily exceed the send limit while editing.
+function hasSourceChip(prompt: string, origin: ContinuationOrigin) {
+  return threadReferenceMatches(prompt).some((match) => match.threadId === origin.threadId);
+}
+
 // An unsent continuation becomes an ordinary draft when the source chip goes away.
 function reconcileDraftOrigin(
   threads: ComposerDraftStoreState["draftThreadsByThreadId"],
@@ -731,9 +736,7 @@ function reconcileDraftOrigin(
 ) {
   const draft = threads[threadId];
   if (!draft?.continuedFrom || draft.promoting) return threads;
-  // Users can temporarily exceed the send limit while editing.
-  const sourceId = draft.continuedFrom.threadId;
-  if (threadReferenceMatches(prompt).some((match) => match.threadId === sourceId)) return threads;
+  if (hasSourceChip(prompt, draft.continuedFrom)) return threads;
   const { continuedFrom: _, ...ordinary } = draft;
   return { ...threads, [threadId]: ordinary };
 }
@@ -3475,15 +3478,43 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
     }
     for (const id of Object.keys(mergedThreads) as ThreadId[]) {
       const draft = mergedThreads[id];
-      if (!draft?.continuedFrom) continue;
+      if (!draft || draft.promoting) continue;
       const prompt = mergedDrafts[id]?.prompt ?? "";
-      if (prompt === (base.draftsByThreadId[id]?.prompt ?? "")) continue;
+      const sender = remote.draftThreadsByThreadId[id];
+      const remotePrompt = remote.draftsByThreadId[id]?.prompt ?? "";
+      const basePrompt = base.draftsByThreadId[id]?.prompt ?? "";
+      const previous = base.draftThreadsByThreadId[id];
+      const origin = previous?.continuedFrom;
+      // Draft content and workspace settings merge separately. Only carry the
+      // original grouping across a clear if the local prompt won the merge.
+      if (
+        origin &&
+        previous.projectId === draft.projectId &&
+        sender?.projectId === draft.projectId &&
+        !sender.continuedFrom &&
+        persistedValuesEqual(local.draftThreadsByThreadId[id]?.continuedFrom, origin)
+      ) {
+        // Unlink keeps the chip but removes its grouping, even during local edits.
+        if (hasSourceChip(remotePrompt, origin)) {
+          const { continuedFrom: _, ...unlinked } = draft;
+          mergedThreads[id] = unlinked;
+          continue;
+        }
+        if (
+          basePrompt &&
+          prompt === local.draftsByThreadId[id]?.prompt &&
+          hasSourceChip(prompt, origin)
+        ) {
+          mergedThreads[id] = { ...draft, continuedFrom: origin };
+          continue;
+        }
+      }
+      if (!draft.continuedFrom || prompt === basePrompt) continue;
       // An ordinary clear drops the origin atomically. A sending window keeps it
       // with the cleared prompt, even though its promotion lock stays local.
-      const sender = remote.draftThreadsByThreadId[id];
       if (
         !prompt &&
-        !remote.draftsByThreadId[id]?.prompt &&
+        !remotePrompt &&
         sender?.projectId === draft.projectId &&
         persistedValuesEqual(sender.continuedFrom, draft.continuedFrom)
       )

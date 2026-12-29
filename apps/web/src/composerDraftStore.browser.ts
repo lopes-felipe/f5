@@ -4,6 +4,7 @@ import {
   clearPromotedDraftThreads,
   COMPOSER_DRAFT_STORAGE_KEY,
   flushComposerDraftPersistence,
+  settleDraftThreadPromotion,
   useComposerDraftStore,
 } from "./composerDraftStore";
 import { useContinuationLinks } from "./continuationLinks";
@@ -45,6 +46,45 @@ it("keeps a recovering origin across an unrelated storage event until admission"
   clearPromotedDraftThreads([shell], id);
   expect(useContinuationLinks.getState().links).toEqual([{ ...origin, child: "thread:" + id }]);
 });
+
+it.each(["clear", "unlink", "unlink during settings edit", "remove locally"])(
+  "keeps the winning prompt and its origin together after a concurrent edit and %s",
+  (action) => {
+    const store = useComposerDraftStore.getState();
+    const id = ThreadId.make("draft");
+    const origin = { scope: "local", threadId: ThreadId.make("source") };
+    const reference = "[Source](f5://thread/source)";
+    store.setProjectDraftThreadId(ProjectId.make("project"), id);
+    store.setPrompt(id, reference);
+    store.setDraftThreadContext(id, { continuedFrom: origin });
+    flushComposerDraftPersistence();
+    const oldValue = localStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY)!;
+    const remote = JSON.parse(oldValue);
+    delete remote.state.draftThreadsByThreadId[id].continuedFrom;
+    if (!action.startsWith("unlink")) delete remote.state.draftsByThreadId[id];
+    if (action === "unlink during settings edit") {
+      store.setDraftThreadContext(id, { runtimeMode: "full-access" });
+    }
+    const edited = action === "remove locally" ? "New topic" : reference + " edited";
+    store.setPrompt(id, edited);
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: COMPOSER_DRAFT_STORAGE_KEY,
+        oldValue,
+        newValue: JSON.stringify(remote),
+      }),
+    );
+    expect(useComposerDraftStore.getState().draftsByThreadId[id]?.prompt).toBe(edited);
+    expect(store.getDraftThread(id)?.continuedFrom).toEqual(
+      action === "clear" ? origin : undefined,
+    );
+    store.setDraftThreadContext(id, { promoting: true });
+    settleDraftThreadPromotion(id, "accepted", true);
+    expect(useContinuationLinks.getState().links).toEqual(
+      action === "clear" ? [{ ...origin, child: "thread:" + id }] : [],
+    );
+  },
+);
 
 it.each(["send", "delete chip", "clear composer"])(
   "reconciles an empty draft from another window after %s",
