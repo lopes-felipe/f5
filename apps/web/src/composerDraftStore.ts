@@ -3469,7 +3469,12 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
       if (draft.promoting) mergedThreads[id as ThreadId] = draft;
     }
     for (const id of Object.keys(mergedThreads) as ThreadId[]) {
-      mergedThreads = reconcileDraftOrigin(mergedThreads, id, mergedDrafts[id]?.prompt ?? "");
+      // A recovering first send has an empty prompt and no window-local promotion flag.
+      // Only a prompt edit can remove its source chip.
+      const prompt = mergedDrafts[id]?.prompt ?? "";
+      if (prompt !== (base.draftsByThreadId[id]?.prompt ?? "")) {
+        mergedThreads = reconcileDraftOrigin(mergedThreads, id, prompt);
+      }
     }
     useComposerDraftStore.setState({
       draftsByThreadId: mergedDrafts,

@@ -1,15 +1,49 @@
 import { ProjectId, ThreadId } from "@t3tools/contracts";
 import { afterEach, expect, it } from "vitest";
 import {
+  clearPromotedDraftThreads,
   COMPOSER_DRAFT_STORAGE_KEY,
   flushComposerDraftPersistence,
   useComposerDraftStore,
 } from "./composerDraftStore";
+import { useContinuationLinks } from "./continuationLinks";
 
 afterEach(() => {
+  useContinuationLinks.setState({ links: [] });
   useComposerDraftStore.setState(useComposerDraftStore.getInitialState(), true);
   flushComposerDraftPersistence();
   localStorage.removeItem(COMPOSER_DRAFT_STORAGE_KEY);
+});
+
+it("keeps a recovering origin across an unrelated storage event until admission", async () => {
+  const store = useComposerDraftStore.getState();
+  const id = ThreadId.make("recovering");
+  const projectId = ProjectId.make("project");
+  const origin = { scope: "local", threadId: ThreadId.make("source") };
+  const shell = { id, projectId, latestTurn: null, messages: [] };
+  store.setProjectDraftThreadId(projectId, id);
+  store.setPrompt(id, "[Source](f5://thread/source)");
+  store.setDraftThreadContext(id, { continuedFrom: origin, promoting: true });
+  store.clearComposerContent(id);
+  store.setPrompt(ThreadId.make("unrelated"), "before");
+  flushComposerDraftPersistence();
+  await useComposerDraftStore.persist.rehydrate();
+  clearPromotedDraftThreads([shell]);
+  expect(store.getDraftThread(id)?.promoting).toBeUndefined();
+  const oldValue = localStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY)!;
+  const remote = JSON.parse(oldValue);
+  remote.state.draftsByThreadId.unrelated.prompt = "after";
+  window.dispatchEvent(
+    new StorageEvent("storage", {
+      key: COMPOSER_DRAFT_STORAGE_KEY,
+      oldValue,
+      newValue: JSON.stringify(remote),
+    }),
+  );
+  expect(store.getDraftThread(id)?.continuedFrom).toEqual(origin);
+  expect(useContinuationLinks.getState().links).toEqual([]);
+  clearPromotedDraftThreads([shell], id);
+  expect(useContinuationLinks.getState().links).toEqual([{ ...origin, child: "thread:" + id }]);
 });
 
 it.each([
