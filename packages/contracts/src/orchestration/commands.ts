@@ -12,6 +12,7 @@ import {
 import { InvestigationWorkflow, InvestigationWorkflowId } from "../investigationWorkflow";
 import { ProviderModelOptions } from "../model";
 import {
+  PLANNING_WORKFLOW_REQUIREMENT_MAX_CHARS,
   DocumentReaderPersona,
   WorkflowDocumentType,
   PlanningWorkflow,
@@ -20,6 +21,7 @@ import {
 } from "../planningWorkflow";
 import {
   CODE_REVIEW_PROMPT_MAX_CHARS,
+  INVESTIGATION_PROBLEM_MAX_CHARS,
   WORKFLOW_MAX_ADDITIONAL_PARTICIPANTS,
 } from "../workflowParticipants";
 import { ProviderInstanceId } from "../providerInstance";
@@ -171,7 +173,9 @@ export const ProjectWorkflowCreateCommand = Schema.Struct({
   projectId: ProjectId,
   title: TrimmedNonEmptyString,
   slug: TrimmedNonEmptyString,
-  requirementPrompt: TrimmedNonEmptyString.check(Schema.isMaxLength(80_000)),
+  requirementPrompt: TrimmedNonEmptyString.check(
+    Schema.isMaxLength(PLANNING_WORKFLOW_REQUIREMENT_MAX_CHARS),
+  ),
   plansDirectory: FilesystemPath,
   templateId: Schema.optional(TrimmedNonEmptyString).pipe(
     Schema.withDecodingDefault(() => "builtin.planning.dual"),
@@ -260,7 +264,7 @@ export const ProjectInvestigationWorkflowCreateCommand = Schema.Struct({
   projectId: ProjectId,
   title: TrimmedNonEmptyString,
   slug: TrimmedNonEmptyString,
-  problemPrompt: TrimmedNonEmptyString.check(Schema.isMaxLength(80_000)),
+  problemPrompt: TrimmedNonEmptyString.check(Schema.isMaxLength(INVESTIGATION_PROBLEM_MAX_CHARS)),
   templateId: Schema.optional(TrimmedNonEmptyString).pipe(
     Schema.withDecodingDefault(() => "builtin.investigation.dual"),
   ),
@@ -781,6 +785,7 @@ export const ThreadSessionSetCommand = Schema.Struct({
   threadId: ThreadId,
   session: OrchestrationSession,
   settledTurnId: Schema.optional(TurnId),
+  settledTurnOutcome: Schema.optional(Schema.Literal("interrupted")),
   usageFact: Schema.optional(UsageTurnFact),
   /**
    * Re-binds the session the thread already runs. The decider keeps the turn

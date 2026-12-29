@@ -44,6 +44,7 @@ import { useStore } from "../store";
 import { useTerminalStateStore } from "../terminalStateStore";
 import { hasUnseenCompletion } from "../threadStatus";
 import { useProfileState } from "../profileState";
+import { continuationScope, useContinuationLinks } from "../continuationLinks";
 import { createTestServerProvider } from "../testServerProvider";
 import {
   createPlanningWorkflow as createPlanningWorkflowFixture,
@@ -4176,6 +4177,81 @@ describe("Thread sidebar", () => {
       expect(querySidebarThreadRowByTitle("Archived workflow Branch A")).toBeNull();
       expect(querySidebarThreadRowByTitle("Archived workflow Branch B")).toBeNull();
     } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("groups continued threads and workflows under the source without changing stage ownership", async () => {
+    const source = "author" as ThreadId;
+    const mounted = await mountApp({
+      width: 1400,
+      initialEntries: ["/" + THREAD_ID],
+      configureFixture: (fixture) => {
+        fixture.snapshot = {
+          ...createSnapshot([
+            createSnapshotThread({ id: THREAD_ID, title: "Follow up" }),
+            createSnapshotThread({
+              id: source,
+              snoozedAt: NOW_ISO,
+              snoozedUntil: "2099-03-11T15:00:00.000Z",
+            }),
+          ]),
+          planningWorkflows: [
+            createPlanningWorkflow({
+              id: "source",
+              title: "Source workflow",
+              branchAThreadId: source,
+            }),
+            createPlanningWorkflow({
+              id: "report",
+              title: "Report",
+              branchAThreadId: "report-author" as ThreadId,
+              branchBThreadId: "report-reviewer" as ThreadId,
+            }),
+          ],
+        };
+      },
+    });
+    try {
+      await expect.element(page.getByTestId("thread-row-" + THREAD_ID)).toBeVisible();
+      const scope = continuationScope(
+        useProfileState.getState().active?.id ?? null,
+        "local",
+        PROJECT_ID,
+      );
+      const store = useContinuationLinks.getState();
+      store.link({ scope, threadId: source }, "thread:" + THREAD_ID);
+      store.link({ scope, threadId: THREAD_ID }, "workflow:report");
+      const toggle = await waitForElement(
+        () =>
+          document.querySelector<HTMLElement>('[aria-label="Source workflow continuations (2)"]'),
+        "Both continuations should appear under the source",
+      );
+      const row = (id: string) =>
+        document.querySelector<HTMLElement>('[data-sidebar-row="' + id + '"]');
+      const threadKey = "thread:active:" + THREAD_ID;
+      for (const key of [threadKey, "workflow:report"]) {
+        expect(row(key)?.dataset.sidebarParent).toBe(toggle.dataset.sidebarRow);
+        expect(document.querySelectorAll('[data-sidebar-row="' + key + '"]')).toHaveLength(1);
+      }
+      toggle.click();
+      await vi.waitFor(() => expect(row(threadKey)).toBeNull());
+      expect(row("workflow:report")).toBeNull();
+      toggle.click();
+      await vi.waitFor(() => expect(row(threadKey)).not.toBeNull());
+      row(threadKey)!.querySelector<HTMLButtonElement>('[aria-label^="Unlink "]')!.click();
+      await vi.waitFor(() =>
+        expect(row(threadKey)?.dataset.sidebarParent).toBe("project:" + PROJECT_ID),
+      );
+      expect(document.querySelector('[aria-label="Follow up continuations (1)"]')).toBeTruthy();
+      row("workflow:report")!.querySelector<HTMLButtonElement>('[aria-label^="Unlink "]')!.click();
+      await vi.waitFor(() =>
+        expect(row("workflow:report")?.dataset.sidebarParent).toBe("project:" + PROJECT_ID),
+      );
+      expect(useContinuationLinks.getState().links).toEqual([]);
+      expect(mounted.router.state.location.pathname).toBe("/" + THREAD_ID);
+    } finally {
+      useContinuationLinks.setState({ links: [] });
       await mounted.cleanup();
     }
   });

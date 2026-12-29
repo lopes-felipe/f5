@@ -172,13 +172,21 @@ async function fixture(
   const dispatcher = await run(Effect.service(NextTurnQueueDispatcher));
   const store = await run(Effect.service(NextTurnQueueStore));
   const settings = await run(Effect.service(ServerSettingsService));
-  const publish = (thread: OrchestrationThread) =>
+  const publish = (
+    thread: OrchestrationThread,
+    settlement?: { settledTurnId: string; settledTurnOutcome?: "interrupted" },
+  ) =>
     run(
       PubSub.publish(events, {
         aggregateKind: "thread",
         aggregateId: thread.id,
         type: "thread.session-set",
-        payload: { threadId: thread.id, settledTurnId: null },
+        payload: {
+          threadId: thread.id,
+          session: thread.session,
+          settledTurnId: null,
+          ...settlement,
+        },
       } as unknown as OrchestrationEvent),
     );
   return {
@@ -206,6 +214,31 @@ async function fixture(
     },
   };
 }
+
+it("only clears usage recovery for a successful settlement on a ready session", async () => {
+  const ready = (index: number) => {
+    const thread = blockedThread(index);
+    return {
+      ...thread,
+      session: { ...thread.session!, status: "ready" as const, lastError: null, usageLimit: null },
+    };
+  };
+  const interrupted = ready(0);
+  const completed = ready(1);
+  const f = await fixture([interrupted, completed]);
+  try {
+    const reset = vi.spyOn(f.store, "resetUsageResumeStreak");
+    const complete = vi.spyOn(f.store, "completeUsageResume");
+    await f.run(f.dispatcher.start);
+    await f.publish(interrupted, { settledTurnId: "stopped", settledTurnOutcome: "interrupted" });
+    await f.publish(completed, { settledTurnId: "success" });
+    await expect.poll(() => complete.mock.calls).toContainEqual([completed.id]);
+    expect(reset.mock.calls).toEqual([[completed.id]]);
+    expect(complete.mock.calls).toEqual([[completed.id]]);
+  } finally {
+    await f.dispose();
+  }
+});
 
 it("keeps disabled multi-thread scans constant and records only the triggering failure", async () => {
   const model = Array.from({ length: 150 }, (_, index) => blockedThread(index));

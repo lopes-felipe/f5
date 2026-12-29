@@ -4,6 +4,7 @@ import * as SqlSchema from "effect/unstable/sql/SqlSchema";
 import { Effect, Layer, Option, Schema, Struct } from "effect";
 
 import { toPersistenceDecodeError, toPersistenceSqlError } from "../Errors.ts";
+import { projectionTurnRequest } from "../projectionTurnRequest.ts";
 import {
   ClearCheckpointTurnConflictInput,
   DeleteProjectionTurnsByThreadInput,
@@ -203,13 +204,7 @@ export const makeProjectionTurnRepository = Effect.gen(function* () {
   // Accepted steers share a turn but never define its conversation boundary.
   const projectionTurnColumns = sql`
     t.thread_id AS "threadId", t.turn_id AS "turnId",
-    COALESCE(t.pending_message_id, (
-      SELECT d.message_id FROM provider_turn_deliveries d
-      WHERE d.thread_id = t.thread_id AND d.provider_turn_id = t.turn_id
-        AND d.state = 'accepted'
-        AND json_extract(d.event_json, '$.type') IS NOT 'thread.turn-steer-requested'
-      ORDER BY d.created_at, d.rowid LIMIT 1
-    )) AS "pendingMessageId",
+    ${projectionTurnRequest(sql)} AS "pendingMessageId",
     t.assistant_message_id AS "assistantMessageId", t.state,
     t.requested_at AS "requestedAt", t.started_at AS "startedAt",
     t.completed_at AS "completedAt", t.processing_quiesced_at AS "processingQuiescedAt",

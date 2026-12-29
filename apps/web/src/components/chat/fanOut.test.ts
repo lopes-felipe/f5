@@ -88,6 +88,7 @@ describe("runFanOut", () => {
   });
 
   it("keeps successful children when others fail and skips them on retry", async () => {
+    const admitted: ThreadId[] = [];
     const guard = new Set<string>();
     const attempts = new Map<string, FanOutAttempt>();
     let counter = 0;
@@ -99,6 +100,7 @@ describe("runFanOut", () => {
       runFanOut({
         draftThreadId: draft,
         targets: [model("a"), model("b")],
+        onAdmitted: (id) => admitted.push(id),
         guard,
         attempts,
         // The server reported this thread was not created.
@@ -110,6 +112,7 @@ describe("runFanOut", () => {
       });
     const first = await run();
     expect(first.started.map((entry) => entry.target.model)).toEqual(["a"]);
+    expect(admitted).toEqual(["child-0"]);
     expect(first.failed).toEqual([{ target: model("b"), message: "worktree unavailable" }]);
     expect(guard.has(fanOutGuardKey(draft, model("a")))).toBe(true);
     expect(attempts.size).toBe(0);
@@ -117,6 +120,7 @@ describe("runFanOut", () => {
     const retry = await run();
     expect(retry.skipped.map((entry) => entry.model)).toEqual(["a"]);
     expect(retry.started.map((entry) => entry.target.model)).toEqual(["b"]);
+    expect(admitted).toEqual(["child-0", "child-2"]);
   });
 
   it("resends the same submission after a lost response instead of starting a second thread", async () => {
@@ -125,6 +129,7 @@ describe("runFanOut", () => {
     let counter = 0;
     const accepted = new Map<string, ThreadId>();
     let dropResponse = true;
+    const admitted: string[] = [];
     const submit = async (command: ClientThreadTurnStartCommand) => {
       // The server keys replays on the submission id, like nextTurnQueue.submit.
       if (!accepted.has(command.commandId)) accepted.set(command.commandId, command.threadId);
@@ -134,10 +139,11 @@ describe("runFanOut", () => {
       }
       return { disposition: "started" as const, submissionId: command.commandId, sequence: 1 };
     };
-    const run = () =>
+    const run = (origin: string) =>
       runFanOut({
         draftThreadId: draft,
         targets: [model("a")],
+        onAdmitted: (id) => admitted.push(origin + ":" + id),
         guard,
         attempts,
         isDefinitelyNotStarted: () => false,
@@ -146,11 +152,13 @@ describe("runFanOut", () => {
         submit,
       });
 
-    const first = await run();
+    const first = await run("source");
     expect(first.failed.map((entry) => entry.message)).toEqual(["Request timed out"]);
+    expect(admitted).toEqual([]);
     expect(attempts.size).toBe(1);
 
-    const retry = await run();
+    const retry = await run("changed");
+    expect(admitted).toEqual(["source:child-0"]);
     expect(retry.started).toEqual([{ target: model("a"), threadId: "child-0" }]);
     // One submission, one thread: the retry replayed rather than starting another.
     expect([...accepted.values()]).toEqual(["child-0"]);

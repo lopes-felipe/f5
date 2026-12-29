@@ -110,6 +110,9 @@ export interface ChatMessage {
   role: "user" | "assistant" | "system";
   text: string;
   authorship?: OrchestrationMessage["authorship"];
+  unsuccessfulTurn?: boolean;
+  /** Only a known error can be repaired by a later successful settlement. */
+  turnErrorAt?: string | undefined;
   reasoningText?: string;
   reasoningTokens?: number;
   reasoningTokensEstimated?: boolean;

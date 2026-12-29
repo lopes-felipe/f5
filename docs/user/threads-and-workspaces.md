@@ -6,6 +6,38 @@ afterwards.
 
 ![Chat thread with commands, file changes and the diff panel open on a new Postgres adapter](../../assets/screenshots/thread.png)
 
+## Continue from a response
+
+Choose **Continue with…** (the speech bubble with an arrow) next to **Display density** in
+the thread header, or open **Message actions** on a specific reply. This also works
+in workflow stage threads with completed replies. **New thread**
+opens an unsent draft with just a reference to the source thread. Write your own message
+beside the reference or remove it before sending. If the workspace
+already has a draft, stash or send it first.
+
+Under **Workflows**, [choose Feature, Investigation, Code Review or Document](workflows.md#continue-with).
+The workflow receives a fixed copy. In a workflow thread, **Include original request**
+adds the user's request for the whole workflow and excludes generated stage instructions.
+**Allow access to source thread** is on by default and
+adds a reference that lets agents use `thread_read` to consult the conversation, including
+later messages. Turn it off to share only the copy. Links inside copied text never authorize
+other threads. References you add to the destination instructions work independently.
+
+### Find continuations in the sidebar
+
+In the project tree, expand **Continuations** below the source conversation or workflow.
+When you start from a workflow step, the group follows the workflow's stages. Continuing
+again keeps the same indentation. Each thread or workflow runs independently.
+
+Hover or focus a child row and choose **Unlink from source** to move it back to the
+project level with its own continuations. This changes only the sidebar layout. It
+doesn't edit a message or change read access. In an unsent new thread, removing the
+source reference also detaches the draft.
+
+If you archive or delete the source, its continuations remain available in the project.
+Pinned threads keep their pinned position. The Recent view and the sidebar shelves keep
+their usual order. Grouping is saved locally for this profile, environment and project.
+
 ## How to
 
 1. Click **New thread** (`mod+N`), or [start it from Home](#start-a-thread-from-home).
@@ -55,8 +87,8 @@ To give the agent another thread as context, drag that thread from the sidebar i
 composer. If you selected several threads, dragging one of them adds them all, up to 10 per
 message. Each one appears as a chip, and the agent reads it with the
 [`thread_read`](agent-tools.md#f5-browser-and-computer-tools) tool when it needs to. The agent
-can read only references you send yourself, or ones you put in the request of a planning or
-document workflow. References that arrive through Bots or scheduled tasks are not readable.
+can read references you send yourself, include in a Feature or Document request, or
+add through **Continue with…**. References that arrive through Bots or scheduled tasks are not readable.
 Clicking a chip opens that thread.
 
 ## Threads without a project

@@ -72,6 +72,25 @@ describe("references in code", () => {
     expect(threadReferenceMatches(`\`a\n\n${ref}\``)).toHaveLength(1);
   });
 
+  it("skips unmatched openers without hiding shorter closed fences or later links", () => {
+    const text = "~~~x\n".repeat(8000) + "~~~~~long\n" + ref + "\n```md\n" + ref + "\n````\n" + ref;
+    const started = performance.now();
+    expect(threadReferenceMatches(text).map((match) => match.start)).toEqual([
+      text.indexOf(ref),
+      text.lastIndexOf(ref),
+    ]);
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+
+  it("skips long delimiter runs with a carriage return inside a closed fence", () => {
+    const text = "~~~\n" + "`".repeat(48_000) + "\rx\n" + ref + "\n~~~\n" + ref;
+    const started = performance.now();
+    expect(threadReferenceMatches(text).map((match) => match.start)).toEqual([
+      text.lastIndexOf(ref),
+    ]);
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+
   it("stays fast on adversarial backtick runs", () => {
     const text = `${Array.from({ length: 400 }, (_, index) => "`".repeat(index + 1)).join(" a ")} ${ref}`;
     const started = performance.now();

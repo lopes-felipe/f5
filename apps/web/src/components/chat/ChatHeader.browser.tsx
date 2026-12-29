@@ -90,7 +90,8 @@ function makeProps(overrides: Partial<ChatHeaderProps> = {}): ChatHeaderProps {
 
 const queryClients: QueryClient[] = [];
 /** The default width fits the inline panel toggles (they collapse into a menu below 36rem). */
-function renderHeader(overrides: Partial<ChatHeaderProps> = {}, width = 900) {
+async function renderHeader(overrides: Partial<ChatHeaderProps> = {}, width = 900) {
+  await page.viewport(width, 720);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClients.push(client);
   return render(
@@ -106,6 +107,26 @@ function renderHeader(overrides: Partial<ChatHeaderProps> = {}, width = 900) {
 }
 
 describe("ChatHeader", () => {
+  it("opens Continue with… beside display density even in a narrow header", async () => {
+    const onContinue = vi.fn();
+    const screen = await renderHeader(
+      { onContinue, threadActionItems: [{ id: "rename", label: "Rename thread" }] },
+      375,
+    );
+    try {
+      const group = page.getByRole("group", { name: "Conversation view" });
+      await expect.element(group.getByRole("button", { name: "Display density" })).toBeVisible();
+      await group.getByRole("button", { name: "Continue with…" }).click();
+      await page.getByRole("menuitem", { name: "New thread" }).click();
+      expect(onContinue).toHaveBeenCalledWith("thread");
+      await page.getByRole("button", { name: "Thread actions" }).click();
+      await expect.element(page.getByRole("menuitem", { name: "Rename thread" })).toBeVisible();
+      expect(page.getByRole("menuitem", { name: "Continue with…" }).elements()).toHaveLength(0);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it("changes display density from the header", async () => {
     const previousSettings = readAppSettingsSnapshot();
     updateAppSettings(displayProfilePatchFor("detailed"));
@@ -433,7 +454,8 @@ describe("ChatHeader", () => {
         page.getByRole("button", { name: "Project actions for Project Alpha" }).elements(),
       ).toHaveLength(0);
       await page.getByRole("combobox", { name: "Project: Project Alpha" }).click();
-      await page.getByRole("option", { name: "Project Beta" }).click();
+      // The row's center can land on the separate pin button with different font metrics.
+      await page.getByRole("option", { name: "Project Beta" }).getByText("Project Beta").click();
       expect(onSelect).toHaveBeenCalledWith({ kind: "project", projectId: "beta" });
 
       await page.getByRole("combobox", { name: "Project: Project Alpha" }).click();

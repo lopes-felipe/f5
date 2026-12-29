@@ -1,6 +1,7 @@
 import type { ProjectId, ProviderInteractionMode, RuntimeMode, ThreadId } from "@t3tools/contracts";
 
 import type { DraftThreadEnvMode } from "../../composerDraftStore";
+import type { ContinuationOrigin } from "../../continuationLinks";
 
 interface WorktreeCreationOptions {
   worktreeBranchName?: string | null;
@@ -23,7 +24,12 @@ export function resolveDraftWorktreeOptions(
   };
 }
 
-export interface PersistedDraftThreadState extends WorktreeCreationOptions {
+interface DraftContinuation {
+  /** Unlink writes null so a simultaneous prompt clear cannot hide the user's choice. */
+  continuedFrom?: ContinuationOrigin | null;
+}
+
+export interface PersistedDraftThreadState extends WorktreeCreationOptions, DraftContinuation {
   projectId: ProjectId;
   createdAt: string;
   runtimeMode: RuntimeMode;
@@ -35,7 +41,7 @@ export interface PersistedDraftThreadState extends WorktreeCreationOptions {
   envMode: DraftThreadEnvMode;
 }
 
-export interface DraftThreadState extends WorktreeCreationOptions {
+export interface DraftThreadState extends WorktreeCreationOptions, DraftContinuation {
   /** True while admission is unresolved; "accepted" reserves until server sync. Never persisted. */
   promoting?: boolean | "accepted";
   projectId: ProjectId;

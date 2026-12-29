@@ -592,6 +592,7 @@ function WorkflowTypeGlyph({
 
 export function SidebarWorkflowItem(props: {
   entry: SidebarWorkflowEntry;
+  trailingMeta?: ReactNode;
   workflowThreads: readonly ThreadSummary[];
   /** The workflow's snoozed threads, which `workflowThreads` leaves out. */
   snoozedThreadIds?: ReadonlySet<ThreadId> | undefined;
@@ -852,6 +853,7 @@ export function SidebarWorkflowItem(props: {
           {workflow.title}
           <span className="sr-only">{`, ${typeLabel} workflow`}</span>
         </span>
+        {props.trailingMeta}
         {finished ? (
           <WorkflowFinishedStatus
             pr={targetIndicators?.prStatus ?? null}

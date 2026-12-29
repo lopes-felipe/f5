@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  normalizeReferenceMaterial,
+  transferredContext,
+} from "@t3tools/shared/workflowContinuation";
+import {
   PlanningWorkflowId,
   ProjectId,
   ThreadId,
@@ -49,6 +53,36 @@ export const documentFixture = () =>
     createdAt: "2026-04-01T00:00:00.000Z",
   });
 describe("document prompts", () => {
+  it("delivers copied evidence inline to authors and merge without a source tool", () => {
+    const result = normalizeReferenceMaterial("Evidence & <code> [other](f5://thread/other)").text;
+    const requirementPrompt = transferredContext({
+      kind: "investigation",
+      request: "Question",
+      result,
+      omitted: [],
+    });
+    const workflow = { ...documentFixture(), requirementPrompt };
+    const author = buildDocumentAuthorPrompt({
+      workflow,
+      branch: workflow.branchA,
+      authorSlot: workflow.branchA.authorSlot,
+    });
+    const merge = buildDocumentMergePrompt({
+      workflow,
+      plans: [workflow.branchA, workflow.branchB].map((branch) => ({
+        label: branch.branchId,
+        source: source,
+        model: branch.authorSlot,
+        markdown: "Draft",
+      })),
+      mergeSlot: workflow.branchA.authorSlot,
+    });
+    expect(author).toContain("Please write an RFC");
+    for (const prompt of [author, merge]) {
+      expect(prompt).toContain(requirementPrompt);
+      expect(prompt).not.toContain("f5://thread/");
+    }
+  });
   it.each(WORKFLOW_DOCUMENT_TYPE_ORDER)(
     "carries %s structure through author, revision, merge and polish",
     (documentType) => {

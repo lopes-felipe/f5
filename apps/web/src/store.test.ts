@@ -2669,6 +2669,209 @@ describe("stream and detail coverage separation", () => {
       backendIncarnation: undefined,
     }),
   );
+  it.each([true, false])(
+    "keeps stopped replies ineligible across a stale tail (named=%s)",
+    (named) => {
+      const turnId = TurnId.makeUnsafe("turn-stopped");
+      const stale = makeThreadDetails({
+        detailSequence: 10,
+        messages: [{ ...details(10).messages[0]!, turnId, streaming: false }],
+      });
+      let state = syncThreadTailDetails(
+        makeState(
+          makeThread({
+            latestTurn: {
+              turnId,
+              state: "running",
+              requestedAt: at,
+              startedAt: at,
+              completedAt: null,
+              assistantMessageId: messageId,
+            },
+          }),
+        ),
+        a,
+        stale,
+      );
+      state = beginThreadDetailLoad(state, a);
+      if (named)
+        state = applyDomainEvent(
+          state,
+          makeEvent(
+            "thread.turn-interrupt-requested",
+            { threadId: a, turnId, createdAt: at },
+            { sequence: 11 },
+          ),
+        );
+      const session = {
+        threadId: a,
+        providerName: "codex",
+        runtimeMode: "full-access",
+        updatedAt: at,
+        lastError: null,
+      } as const;
+      state = applyDomainEvent(
+        state,
+        makeEvent(
+          "thread.session-set",
+          {
+            threadId: a,
+            settledTurnId: turnId,
+            settledTurnOutcome: "interrupted",
+            session: { ...session, status: "ready", activeTurnId: null },
+          },
+          { sequence: 12 },
+        ),
+      );
+      state = applyDomainEvent(
+        state,
+        makeEvent(
+          "thread.session-set",
+          {
+            threadId: a,
+            session: { ...session, status: "running", activeTurnId: TurnId.makeUnsafe("next") },
+          },
+          { sequence: 13 },
+        ),
+      );
+      expect(syncThreadTailDetails(state, a, stale).threads[0]?.messages[0]?.unsuccessfulTurn).toBe(
+        true,
+      );
+    },
+  );
+  it.each([true, false])(
+    "retains live error evidence only for the same turn on tail refresh (same: %s)",
+    (same) => {
+      const turnId = TurnId.makeUnsafe("failed");
+      const reply = {
+        id: messageId,
+        role: "assistant" as const,
+        text: "Original",
+        createdAt: at,
+        updatedAt: at,
+        turnId,
+        streaming: false,
+        unsuccessfulTurn: true,
+      };
+      const state = makeState(
+        makeThread({
+          messages: [{ ...reply, turnErrorAt: at }],
+          latestTurn: {
+            turnId: TurnId.makeUnsafe("newer"),
+            state: "completed",
+            requestedAt: at,
+            startedAt: at,
+            completedAt: at,
+            assistantMessageId: null,
+          },
+        }),
+      );
+      const refreshed = syncThreadTailDetails(
+        state,
+        a,
+        makeThreadDetails({
+          detailSequence: 11,
+          messages: [
+            { ...reply, text: "Updated", turnId: same ? turnId : TurnId.makeUnsafe("different") },
+          ],
+        }),
+      );
+      const message = refreshed.threads[0]!.messages[0]!;
+      expect(message.text).toBe("Updated");
+      expect(message.turnErrorAt).toBe(same ? at : undefined);
+      const repaired = applyDomainEvent(
+        refreshed,
+        makeEvent(
+          "thread.session-set",
+          {
+            threadId: a,
+            settledTurnId: message.turnId!,
+            session: {
+              threadId: a,
+              status: "ready",
+              providerName: "codex",
+              runtimeMode: "full-access",
+              activeTurnId: null,
+              lastError: null,
+              updatedAt: at,
+            },
+          },
+          { sequence: 12 },
+        ),
+      );
+      expect(repaired.threads[0]?.messages[0]?.unsuccessfulTurn).toBe(!same);
+      expect(repaired.threads[0]?.latestTurn).toBe(refreshed.threads[0]?.latestTurn);
+    },
+  );
+
+  it("rejects a stale error tail after a successful repair and a new turn", () => {
+    const turnId = TurnId.makeUnsafe("repaired");
+    const reply = { ...details(10).messages[0]!, turnId, streaming: false };
+    let state = syncThreadTailDetails(
+      makeState(
+        makeThread({
+          latestTurn: {
+            turnId,
+            state: "running",
+            requestedAt: at,
+            startedAt: at,
+            completedAt: null,
+            assistantMessageId: messageId,
+          },
+        }),
+      ),
+      a,
+      makeThreadDetails({ detailSequence: 10, messages: [reply] }),
+    );
+    state = beginThreadDetailLoad(state, a);
+    for (const [sequence, status] of [
+      [11, "error"],
+      [12, "ready"],
+      [13, "running"],
+    ] as const) {
+      state = applyDomainEvent(
+        state,
+        makeEvent(
+          "thread.session-set",
+          {
+            threadId: a,
+            ...(status !== "running" && { settledTurnId: turnId }),
+            session: {
+              threadId: a,
+              providerName: "codex",
+              runtimeMode: "full-access",
+              updatedAt: at,
+              lastError: status === "error" ? "failed" : null,
+              status,
+              activeTurnId: status === "running" ? TurnId.makeUnsafe("next") : null,
+            },
+          },
+          { sequence },
+        ),
+      );
+    }
+    expect(state.threads[0]?.messages[0]?.unsuccessfulTurn).toBe(false);
+    expect(
+      syncThreadTailDetails(
+        state,
+        a,
+        makeThreadDetails({
+          detailSequence: 11,
+          messages: [{ ...reply, unsuccessfulTurn: true }],
+        }),
+      ),
+    ).toBe(state);
+    expect(
+      syncThreadTailDetails(
+        state,
+        a,
+        makeThreadDetails({
+          detailSequence: 12,
+          messages: [{ ...reply, text: "fresh" }],
+        }),
+      ).threads[0]?.messages[0]?.text,
+    ).toBe("fresh");
+  });
   it("bounds pending hydration events and rejects a truncated tail until a fresh read covers overflow", () => {
     useStore.setState({
       ...makeState(makeThread({ id: a, detailsLoaded: false })),

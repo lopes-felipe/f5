@@ -10,6 +10,7 @@ import {
   parseSourceControlPullRequestUrl,
   parseSourceControlRemoteUrl,
 } from "./sourceControl";
+import { continuationInstructions } from "./workflowContinuation";
 
 /** GitHub caps comment bodies at 65,536 characters; PR Hub appends a marker. */
 export const CODE_REVIEW_POST_BODY_MAX_CHARS = 65_400;
@@ -25,12 +26,13 @@ const SHORTHAND_PATTERN = /(?:^|[^\w/&#])(?:pr\s*#?|pull\s+request\s+#?)(\d{1,9}
 
 /** HTTPS URLs in prompt order, without trailing sentence punctuation. */
 export function codeReviewPromptUrls(prompt: string): string[] {
-  return [...prompt.matchAll(URL_PATTERN)].map((match) => match[0].replace(/[.,;:!?]+$/, ""));
+  const instructions = continuationInstructions(prompt) ?? prompt;
+  return [...instructions.matchAll(URL_PATTERN)].map((match) => match[0].replace(/[.,;:!?]+$/, ""));
 }
 
 /** The single PR number named by shorthand, or null when none or several appear. */
 export function detectCodeReviewPullRequestShorthand(prompt: string): number | null {
-  const withoutUrls = prompt.replace(URL_PATTERN, " ");
+  const withoutUrls = (continuationInstructions(prompt) ?? prompt).replace(URL_PATTERN, " ");
   const numbers = new Set<number>();
   for (const match of withoutUrls.matchAll(SHORTHAND_PATTERN)) {
     const value = Number(match[1]);

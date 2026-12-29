@@ -1375,6 +1375,7 @@ export function projectEvent(
         const latestTurn = projectLatestTurnSession(thread.latestTurn, {
           session: nextSession,
           settledTurnId: payload.settledTurnId,
+          settledTurnOutcome: payload.settledTurnOutcome,
         });
 
         return {

@@ -1,4 +1,10 @@
 import { environmentForThreadId } from "./environmentCapabilities";
+import {
+  isContinuationOrigin,
+  useContinuationLinks,
+  type ContinuationOrigin,
+} from "./continuationLinks";
+import { threadReferenceMatches } from "@t3tools/shared/threadReferences";
 import { notifyComposerModelPick } from "./composerModelPicks";
 import type { AssistantResponseContext } from "@t3tools/contracts";
 import {
@@ -39,7 +45,7 @@ import {
 } from "@t3tools/contracts";
 import { normalizeCustomModelSlug, normalizeModelSlug } from "@t3tools/shared/model";
 import { areProviderModelOptionsEqual } from "@t3tools/shared/providerOptions";
-import { DEFAULT_INTERACTION_MODE, type ChatImageAttachment } from "./types";
+import { DEFAULT_INTERACTION_MODE, type ChatImageAttachment, type Thread } from "./types";
 import {
   INLINE_TERMINAL_CONTEXT_PLACEHOLDER,
   type TerminalContextDraft,
@@ -484,6 +490,7 @@ interface ComposerDraftStoreState {
       sharedFilesystemConfirmed?: boolean;
       plainWorktreeOptIn?: boolean;
       promoting?: boolean | "accepted";
+      continuedFrom?: ContinuationOrigin | null;
       preserveExistingWorkspaceDraft?: boolean;
       branch?: string | null;
       worktreePath?: string | null;
@@ -714,6 +721,24 @@ function normalizeTerminalContextsForThread(
   }
 
   return normalizedContexts;
+}
+
+// Users can temporarily exceed the send limit while editing.
+function hasSourceChip(prompt: string, origin: ContinuationOrigin) {
+  return threadReferenceMatches(prompt).some((match) => match.threadId === origin.threadId);
+}
+
+// An unsent continuation becomes an ordinary draft when the source chip goes away.
+function reconcileDraftOrigin(
+  threads: ComposerDraftStoreState["draftThreadsByThreadId"],
+  threadId: ThreadId,
+  prompt: string,
+) {
+  const draft = threads[threadId];
+  if (!draft?.continuedFrom || draft.promoting) return threads;
+  if (hasSourceChip(prompt, draft.continuedFrom)) return threads;
+  const { continuedFrom: _, ...ordinary } = draft;
+  return { ...threads, [threadId]: ordinary };
 }
 
 function shouldRemoveDraft(draft: ComposerThreadDraftState): boolean {
@@ -1198,6 +1223,10 @@ function normalizePersistedComposerDraftState(value: unknown): PersistedComposer
       }
       draftThreadsByThreadId[threadId as ThreadId] = {
         projectId: projectId as ProjectId,
+        ...(candidateDraftThread.continuedFrom === null ||
+        isContinuationOrigin(candidateDraftThread.continuedFrom)
+          ? { continuedFrom: candidateDraftThread.continuedFrom }
+          : {}),
         createdAt:
           typeof createdAt === "string" && createdAt.length > 0
             ? createdAt
@@ -1674,6 +1703,10 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
           const existingThread = state.draftThreadsByThreadId[threadId];
           const nextDraftThread: DraftThreadState = {
             projectId,
+            ...(existingThread?.projectId === projectId &&
+            existingThread.continuedFrom !== undefined
+              ? { continuedFrom: existingThread.continuedFrom }
+              : {}),
             createdAt: options?.createdAt ?? existingThread?.createdAt ?? new Date().toISOString(),
             runtimeMode:
               options?.runtimeMode ??
@@ -1795,9 +1828,16 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
             return state;
           }
           const workspace = resolveDraftWorkspace(nextProjectId, existing, options);
+          const origin =
+            options.continuedFrom === undefined ? existing.continuedFrom : options.continuedFrom;
           const nextWorktreePath = workspace.worktreePath;
           const nextDraftThread: DraftThreadState = {
             projectId: nextProjectId,
+            ...(origin !== undefined &&
+            nextProjectId === existing.projectId &&
+            options.promoting !== "accepted"
+              ? { continuedFrom: origin }
+              : {}),
             ...(existing.promoting !== undefined ? { promoting: existing.promoting } : {}),
             ...(options.promoting !== undefined ? { promoting: options.promoting } : {}),
             createdAt:
@@ -1821,6 +1861,7 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
               : {}),
           };
           const isUnchanged =
+            nextDraftThread.continuedFrom === existing.continuedFrom &&
             nextDraftThread.promoting === existing.promoting &&
             nextDraftThread.projectId === existing.projectId &&
             nextDraftThread.createdAt === existing.createdAt &&
@@ -1853,11 +1894,16 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
           ) {
             nextProjectDraftThreadIdByProjectId[nextProjectDraftKey] = threadId;
           }
+          const threads = { ...state.draftThreadsByThreadId, [threadId]: nextDraftThread };
           return {
-            draftThreadsByThreadId: {
-              ...state.draftThreadsByThreadId,
-              [threadId]: nextDraftThread,
-            },
+            draftThreadsByThreadId:
+              existing.promoting && options.promoting === false
+                ? reconcileDraftOrigin(
+                    threads,
+                    threadId,
+                    state.draftsByThreadId[threadId]?.prompt ?? "",
+                  )
+                : threads,
             projectDraftThreadIdByProjectId: nextProjectDraftThreadIdByProjectId,
           };
         });
@@ -2025,7 +2071,14 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
           } else {
             nextDraftsByThreadId[threadId] = nextDraft;
           }
-          return { draftsByThreadId: nextDraftsByThreadId };
+          return {
+            draftsByThreadId: nextDraftsByThreadId,
+            draftThreadsByThreadId: reconcileDraftOrigin(
+              state.draftThreadsByThreadId,
+              threadId,
+              reply.prompt,
+            ),
+          };
         });
       },
       setFilePaths: (threadId, filePaths) => {
@@ -2954,7 +3007,14 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
           } else {
             nextDraftsByThreadId[threadId] = nextDraft;
           }
-          return { draftsByThreadId: nextDraftsByThreadId };
+          return {
+            draftsByThreadId: nextDraftsByThreadId,
+            draftThreadsByThreadId: reconcileDraftOrigin(
+              state.draftThreadsByThreadId,
+              threadId,
+              "",
+            ),
+          };
         });
       },
       clearThreadDraft: (threadId) => {
@@ -3080,6 +3140,7 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
               "Saved prompt images exceed the local stash storage budget. Remove images or keep them in the composer.",
           };
         }
+        const previousThreads = get().draftThreadsByThreadId;
         const clearedDraft = {
           ...clearSendableComposerDraftContent(sourceDraft),
           ...(keepThreadContext
@@ -3101,6 +3162,11 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
           }
           return {
             draftsByThreadId: nextDraftsByThreadId,
+            draftThreadsByThreadId: reconcileDraftOrigin(
+              previousThreads,
+              threadId,
+              clearedDraft.prompt,
+            ),
             promptStashes: nextPromptStashes,
           };
         });
@@ -3113,6 +3179,7 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
         } catch (error) {
           set((state) => ({
             draftsByThreadId: { ...state.draftsByThreadId, [threadId]: sourceDraft },
+            draftThreadsByThreadId: previousThreads,
             promptStashes: previousStashes,
           }));
           try {
@@ -3248,11 +3315,17 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
           );
         }
 
+        const previousThreads = get().draftThreadsByThreadId;
         set((state) => ({
           draftsByThreadId: {
             ...state.draftsByThreadId,
             [input.threadId]: restoredDraft,
           },
+          draftThreadsByThreadId: reconcileDraftOrigin(
+            previousThreads,
+            input.threadId,
+            restoredDraft.prompt,
+          ),
         }));
         try {
           composerDebouncedStorage.flush();
@@ -3267,7 +3340,7 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
             } else {
               delete draftsByThreadId[input.threadId];
             }
-            return { draftsByThreadId };
+            return { draftsByThreadId, draftThreadsByThreadId: previousThreads };
           });
           try {
             composerDebouncedStorage.flush();
@@ -3382,7 +3455,15 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
     for (const [threadId, draft] of Object.entries(current.draftsByThreadId) as Array<
       [ThreadId, ComposerThreadDraftState]
     >) {
+      // A delayed storage event can arrive after the next message has flushed,
+      // when pendingValue() no longer reflects the sending window's edits.
+      const protectNextMessage =
+        current.draftThreadsByThreadId[threadId]?.promoting &&
+        draft.prompt.length > 0 &&
+        (!remote.draftsByThreadId[threadId]?.prompt ||
+          draft.prompt !== base.draftsByThreadId[threadId]?.prompt);
       if (
+        protectNextMessage ||
         draft.nonPersistedImageIds.length > 0 ||
         (current.imageImportsByThreadId[threadId]?.pendingCount ?? 0) > 0
       ) {
@@ -3399,13 +3480,74 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
       .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
       .slice(0, MAX_PROMPT_STASH_ENTRIES);
 
+    let mergedThreads = mergePersistedRecords(
+      base.draftThreadsByThreadId,
+      local.draftThreadsByThreadId,
+      remote.draftThreadsByThreadId,
+    ) as Record<ThreadId, DraftThreadState>;
+    // Admission is window-local. A storage event must not end a pending send
+    // just because its captured prompt was cleared from the composer.
+    for (const [id, draft] of Object.entries(current.draftThreadsByThreadId)) {
+      if (draft.promoting) mergedThreads[id as ThreadId] = draft;
+    }
+    for (const id of Object.keys(mergedThreads) as ThreadId[]) {
+      const draft = mergedThreads[id];
+      if (!draft) continue;
+      const prompt = mergedDrafts[id]?.prompt ?? "";
+      const sender = remote.draftThreadsByThreadId[id];
+      const remotePrompt = remote.draftsByThreadId[id]?.prompt ?? "";
+      const basePrompt = base.draftsByThreadId[id]?.prompt ?? "";
+      const previous = base.draftThreadsByThreadId[id];
+      const origin = previous?.continuedFrom;
+      // Draft content and workspace settings merge separately. Only carry the
+      // original grouping across a clear if the local prompt won the merge.
+      if (
+        origin &&
+        previous.projectId === draft.projectId &&
+        sender?.projectId === draft.projectId &&
+        !sender.continuedFrom &&
+        persistedValuesEqual(
+          draft.promoting ? draft.continuedFrom : local.draftThreadsByThreadId[id]?.continuedFrom,
+          origin,
+        )
+      ) {
+        // Older windows omitted the origin on Unlink and kept the source chip.
+        if (sender.continuedFrom === null || hasSourceChip(remotePrompt, origin)) {
+          // Unlink only changes grouping. The sending window owns its promotion
+          // lock and any next message, even after its pending write flushed.
+          if (draft.promoting) {
+            const currentDraft = current.draftsByThreadId[id];
+            if (currentDraft) mergedDrafts[id] = currentDraft;
+            else delete mergedDrafts[id];
+          }
+          mergedThreads[id] = { ...draft, continuedFrom: null };
+          continue;
+        }
+        if (
+          !draft.promoting &&
+          basePrompt &&
+          prompt === local.draftsByThreadId[id]?.prompt &&
+          hasSourceChip(prompt, origin)
+        ) {
+          mergedThreads[id] = { ...draft, continuedFrom: origin };
+          continue;
+        }
+      }
+      if (draft.promoting || !draft.continuedFrom || prompt === basePrompt) continue;
+      // An ordinary clear drops the origin atomically. A sending window keeps it
+      // with the cleared prompt, even though its promotion lock stays local.
+      if (
+        !prompt &&
+        !remotePrompt &&
+        sender?.projectId === draft.projectId &&
+        persistedValuesEqual(sender.continuedFrom, draft.continuedFrom)
+      )
+        continue;
+      mergedThreads = reconcileDraftOrigin(mergedThreads, id, prompt);
+    }
     useComposerDraftStore.setState({
       draftsByThreadId: mergedDrafts,
-      draftThreadsByThreadId: mergePersistedRecords(
-        base.draftThreadsByThreadId,
-        local.draftThreadsByThreadId,
-        remote.draftThreadsByThreadId,
-      ) as Record<ThreadId, DraftThreadState>,
+      draftThreadsByThreadId: mergedThreads,
       projectDraftThreadIdByProjectId: mergePersistedRecords(
         base.projectDraftThreadIdByProjectId,
         local.projectDraftThreadIdByProjectId,
@@ -3436,14 +3578,44 @@ export function useComposerThreadDraft(threadId: ThreadId): ComposerThreadDraftS
  * sees the server thread before the draft is removed — avoids a redirect
  * to `/` caused by a gap where neither draft nor server thread exists.
  */
-export function clearPromotedDraftThreads(serverThreadIds: ReadonlySet<ThreadId>): void {
-  const store = useComposerDraftStore.getState();
-  const draftThreadIds = Object.keys(store.draftThreadsByThreadId) as ThreadId[];
-  for (const draftId of draftThreadIds) {
-    if (serverThreadIds.has(draftId) && store.getDraftThread(draftId)?.promoting !== true) {
-      store.clearDraftThread(draftId);
+export function clearPromotedDraftThreads(
+  threads: ReadonlyArray<
+    Pick<Thread, "id" | "projectId" | "latestTurn"> & {
+      readonly messages: ReadonlyArray<{ readonly role: string }>;
     }
+  >,
+  confirmedUserMessageThreadId?: ThreadId,
+): void {
+  const store = useComposerDraftStore.getState();
+  for (const thread of threads) {
+    const draft = store.draftThreadsByThreadId[thread.id];
+    if (!draft || draft.promoting === true || draft.projectId !== thread.projectId) continue;
+    if (draft.continuedFrom) {
+      // After a reload the admission callback is gone. A bootstrap shell alone
+      // can still roll back, so wait for the server's first message or turn.
+      if (
+        thread.id !== confirmedUserMessageThreadId &&
+        !thread.latestTurn &&
+        !thread.messages.some((message) => message.role === "user")
+      )
+        continue;
+      useContinuationLinks.getState().link(draft.continuedFrom, "thread:" + thread.id);
+    }
+    store.clearDraftThread(thread.id);
   }
+}
+
+/** Retries keep the original submission's source, unless the user explicitly unlinks it. */
+export function captureFanOutContinuation(draftId: ThreadId) {
+  const draft = useComposerDraftStore.getState().getDraftThread(draftId);
+  const origin = draft?.continuedFrom;
+  return (childId: ThreadId) => {
+    if (!origin) return;
+    const current = useComposerDraftStore.getState().getDraftThread(draftId);
+    if (current?.projectId === draft.projectId && current.continuedFrom !== null) {
+      useContinuationLinks.getState().link(origin, "thread:" + childId);
+    }
+  };
 }
 
 /** Settle admission without exposing an accepted draft for reuse before its server shell arrives. */
@@ -3453,7 +3625,11 @@ export function settleDraftThreadPromotion(
   serverThreadExists = false,
 ): void {
   const store = useComposerDraftStore.getState();
-  if (!store.getDraftThread(threadId)?.promoting) return;
+  const draft = store.getDraftThread(threadId);
+  if (!draft?.promoting) return;
+  if (outcome === "accepted" && draft.continuedFrom) {
+    useContinuationLinks.getState().link(draft.continuedFrom, "thread:" + threadId);
+  }
   if (outcome === "accepted" && serverThreadExists) {
     store.clearDraftThread(threadId);
   } else {
@@ -3463,7 +3639,10 @@ export function settleDraftThreadPromotion(
   }
 }
 
-export function pruneOrphanedDraftThreads(validProjectIds: ReadonlySet<string>): void {
+export function pruneOrphanedDraftThreads(
+  validProjectIds: ReadonlySet<string>,
+  loadedThreads: ReadonlyArray<Pick<Thread, "id" | "projectId">> = [],
+): void {
   const previousDraftsByThreadId = useComposerDraftStore.getState().draftsByThreadId;
   const removedThreadIds = new Set<ThreadId>();
 
@@ -3505,9 +3684,15 @@ export function pruneOrphanedDraftThreads(validProjectIds: ReadonlySet<string>):
 
     const referencedThreadIds = new Set(Object.values(nextProjectDraftThreadIdByProjectId));
     for (const threadId of Object.keys(nextDraftThreadsByThreadId) as ThreadId[]) {
+      const draft = nextDraftThreadsByThreadId[threadId];
       if (
         referencedThreadIds.has(threadId) ||
-        nextDraftThreadsByThreadId[threadId]?.promoting ||
+        draft?.promoting ||
+        // Another draft may already own the workspace key after a reload.
+        (draft?.continuedFrom &&
+          loadedThreads.some(
+            (thread) => thread.id === threadId && thread.projectId === draft.projectId,
+          )) ||
         (state.draftsByThreadId[threadId] && !isEmptyThreadDraft(state.draftsByThreadId[threadId]!))
       ) {
         continue;

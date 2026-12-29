@@ -40,6 +40,17 @@ import { flushSync } from "react-dom";
 import { AgentComputerLiveCard } from "./AgentComputerLiveCard";
 import { parseNativeReviewTarget } from "@t3tools/shared/nativeReviewTarget";
 import { isScratchProject } from "@t3tools/shared/scratchProject";
+import { readWorkflowDetails } from "../hooks/useWorkflowDetails";
+import {
+  canContinue,
+  captureConversation,
+  captureInvestigation,
+  completedInvestigation,
+  hasWorkflowReply,
+  useContinueWithWorkflow,
+  type SelectedResponse,
+} from "../lib/continueWithWorkflow";
+import type { ContinuationDestination } from "../lib/workflowContinuation";
 import {
   resolveThreadWorkspaceCwd,
   threadWorkspaceCwd,
@@ -389,6 +400,7 @@ import {
   type DraftThreadEnvMode,
   type PersistedComposerImageAttachment,
   type PromptStashDraftSelection,
+  captureFanOutContinuation,
   useComposerDraftStore,
   hasSendableComposerDraftContent,
   settleDraftThreadPromotion,
@@ -1377,6 +1389,35 @@ export default memo(function ChatView({
   const latestTurnSettled = isLatestTurnSettled(activeLatestTurn, activeThread?.session ?? null);
   const activeTurnPromptStartedAt = activeLatestTurn?.requestedAt ?? activeLatestTurn?.startedAt;
   const activeProject = projects.find((p) => p.id === activeThread?.projectId);
+  const synthesis =
+    activeWorkflow?.type === "investigation" &&
+    activeWorkflow.workflow.synthesis.threadId === threadId
+      ? activeWorkflow.workflow
+      : null;
+  const eligibleForContinuation =
+    !embedded &&
+    serverThread?.detailsLoaded &&
+    !serverThread.sideChatOf &&
+    !serverThread.scheduledOrigin &&
+    canContinue(serverThread, activeProject) &&
+    !activeWorkflow?.workflow.archivedAt &&
+    !activeWorkflow?.workflow.deletedAt;
+  // A retry replaces the synthesis pin, but earlier completed replies remain selectable.
+  const canContinueFromHeader =
+    eligibleForContinuation &&
+    (synthesis
+      ? completedInvestigation(synthesis)
+      : !activeWorkflow || hasWorkflowReply(serverThread));
+  const continueWith = useContinueWithWorkflow(eligibleForContinuation ? threadId : null);
+  const handleContinue = useStableCallback(
+    (destination: ContinuationDestination, selected?: SelectedResponse) => {
+      void continueWith(destination, async (source) => {
+        if (!synthesis || selected) return captureConversation(source, selected, activeWorkflow);
+        const workflow = await readWorkflowDetails("investigation", synthesis.id);
+        return captureInvestigation(source, workflow);
+      });
+    },
+  );
   const projectBreadcrumbActions = useProjectBreadcrumbActions({
     project: activeProject,
     thread: activeThread,
@@ -4234,11 +4275,15 @@ export default memo(function ChatView({
         }
 
         clearPendingTurnDispatch({ commandId: input.command.commandId });
-        settleDraftThreadPromotion(input.command.threadId, "restored");
         useNextTurnQueueStore
           .getState()
           .removeOptimistic(input.command.threadId, input.command.commandId);
-        input.onNonTransportFailure?.(message, input.rollback, error);
+        // Recovery chooses between the original prompt and new input typed during send.
+        try {
+          input.onNonTransportFailure?.(message, input.rollback, error);
+        } finally {
+          settleDraftThreadPromotion(input.command.threadId, "restored");
+        }
         return { ok: false as const, transportFailure: false as const };
       }
     },
@@ -7038,13 +7083,9 @@ export default memo(function ChatView({
     const artifacts = getPendingTurnDispatchArtifacts(pending.commandId);
     removeOptimisticMessage(pending.optimisticMessageId);
     clearPendingTurnDispatch({ commandId: pending.commandId });
+    if (artifacts) restoreComposerRollback(artifacts.rollback);
     settleDraftThreadPromotion(threadId, "restored");
-    if (artifacts) {
-      restoreComposerRollback(artifacts.rollback);
-      setThreadError(artifacts.command.threadId, null);
-      return;
-    }
-    setThreadError(threadId, null);
+    setThreadError(artifacts?.command.threadId ?? threadId, null);
   });
 
   /** Returns the model actually selected, or null when the selection was refused. */
@@ -7246,6 +7287,7 @@ export default memo(function ChatView({
     const baseBranch = input.baseBranch;
     const outcome = await runFanOut({
       draftThreadId: input.draftThreadId,
+      onAdmitted: captureFanOutContinuation(input.draftThreadId),
       targets: fanOutModels,
       guard: fanOutGuardRef.current,
       attempts: fanOutAttemptsRef.current,
@@ -8687,7 +8729,11 @@ export default memo(function ChatView({
   };
   // Only an unsent draft can change project; once a send starts the project is committed.
   const draftProjectPicker: ComposerProjectPickerControls | undefined =
-    isLocalDraftThread && draftThread && !isSendBusy && !hasPendingTurnDispatch
+    isLocalDraftThread &&
+    draftThread &&
+    !draftThread.promoting &&
+    !isSendBusy &&
+    !hasPendingTurnDispatch
       ? {
           projects: pickerProjects,
           selection: isScratchProject(activeProject)
@@ -8768,6 +8814,7 @@ export default memo(function ChatView({
           <AppTitlebar className={isElectron ? undefined : "sm:px-4"}>
             <ChatHeaderWithPanelState
               panelThreadId={threadId}
+              onContinue={canContinueFromHeader ? handleContinue : undefined}
               repositoryQueryOptions={repositoryQueryOptions}
               navigationHostRef={setNavigationHost}
               isServerThread={isServerThread}
@@ -9031,6 +9078,12 @@ export default memo(function ChatView({
                         chatDiffContext={chatDiffContext}
                         onWorkingRibbonFocusLost={scheduleComposerFocus}
                         onQuoteAssistantMessage={onQuoteAssistantMessage}
+                        onContinueMessage={eligibleForContinuation ? handleContinue : undefined}
+                        incompleteTurnId={
+                          activeLatestTurn?.state === "completed"
+                            ? undefined
+                            : activeLatestTurn?.turnId
+                        }
                         listHeaderContent={timelineListHeaderContent}
                         onNavigateToEntry={navigateToTimelineEntry}
                         onEntryRowIndexMapCommit={timelineNavigation.handleRowMapCommit}

@@ -1,4 +1,10 @@
 import { assert, it } from "@effect/vitest";
+import { formatThreadReference } from "@t3tools/shared/threadReferences";
+import {
+  normalizeReferenceMaterial,
+  continuedWorkflowPrompt,
+  transferredContext,
+} from "@t3tools/shared/workflowContinuation";
 import {
   MessageId,
   ThreadId,
@@ -16,6 +22,7 @@ import { ProjectionThreadMessageRepository } from "../persistence/Services/Proje
 import { ProjectionThreadProposedPlanRepository } from "../persistence/Services/ProjectionThreadProposedPlans.ts";
 import { THREAD_READ_RESULT_MAX_BYTES, type ThreadReadInput } from "./threadMcpTools.ts";
 import { readReferencedThread } from "./threadToolRuntime.ts";
+import { projectProviderInput } from "../orchestration/threadReferenceGrants.ts";
 
 const layer = it.layer(
   Layer.mergeAll(
@@ -154,15 +161,21 @@ layer("thread_read", (it) => {
     }),
   );
 
-  it.effect("authorizes workflow stages for references in the human request", () =>
+  it.effect("authorizes the source only when the workflow includes its explicit reference", () =>
     Effect.gen(function* () {
       const model = baseModel();
-      const t = yield* setup({
+      const copy = transferredContext({
+        request: normalizeReferenceMaterial("[Source](f5://thread/source)").text,
+        kind: "conversation",
+        omitted: [],
+        result: normalizeReferenceMaterial("[foreign](f5-dev://thread/foreign)").text,
+      });
+      const workflowModel = (requirementPrompt: string): OrchestrationReadModel => ({
         ...model,
         planningWorkflows: [
           {
             deletedAt: null,
-            requirementPrompt: "Plan from [Source](f5://thread/source)",
+            requirementPrompt,
             branchA: { authorThreadId: "stage", reviews: [] },
             branchB: { authorThreadId: null, reviews: [] },
             merge: { threadId: null },
@@ -170,14 +183,85 @@ layer("thread_read", (it) => {
             implementation: null,
           } as unknown as PlanningWorkflow,
         ],
-      } as OrchestrationReadModel);
-      const result = yield* t.read({ threadId: "source" }, ThreadId.makeUnsafe("stage"));
+      });
+      const stage = ThreadId.makeUnsafe("stage");
+      const t = yield* setup(workflowModel("Plan\n\n" + copy));
+      assert.deepInclude(yield* t.read({ threadId: "source" }, stage), {
+        reason: "not_referenced",
+      });
+      const reference = formatThreadReference({ threadId: SOURCE, title: "Source thread" });
+      t.setModel(workflowModel("Plan\n\n" + reference + "\n\n" + copy));
+      assert.deepInclude(yield* t.read({ threadId: "foreign" }, stage), {
+        reason: "not_referenced",
+      });
+      const result = yield* t.read({ threadId: "source" }, stage);
       assert.deepInclude(result, {
         ok: true,
         threadId: ThreadId.makeUnsafe("source"),
         title: "Source thread",
       });
     }),
+  );
+
+  it.effect(
+    "scopes continued review and investigation grants to their destination instructions",
+    () =>
+      Effect.gen(function* () {
+        const reference = formatThreadReference({ threadId: SOURCE, title: "Source thread" });
+        const copy = transferredContext({
+          request: "See [other](f5://thread/foreign)",
+          kind: "conversation",
+          omitted: [],
+          result: "A complete reply",
+        });
+        const model = (prompt: string): OrchestrationReadModel => ({
+          ...baseModel(),
+          codeReviewWorkflows: [
+            {
+              deletedAt: null,
+              reviewPrompt: prompt,
+              reviewerA: { threadId: "review" },
+              reviewerB: { threadId: "review-b" },
+              consolidation: { threadId: "merge" },
+            },
+          ] as unknown as OrchestrationReadModel["codeReviewWorkflows"],
+          investigationWorkflows: [
+            {
+              deletedAt: null,
+              problemPrompt: prompt,
+              investigatorA: { investigationThreadId: "investigate", crossReviewThreadId: "cross" },
+              investigatorB: { investigationThreadId: "investigate-b" },
+              synthesis: { threadId: "synthesis" },
+            },
+          ] as unknown as OrchestrationReadModel["investigationWorkflows"],
+        });
+        const continued = continuedWorkflowPrompt(reference, copy);
+        const t = yield* setup(model(copy));
+        for (const id of ["review", "merge", "investigate", "cross", "synthesis"]) {
+          const caller = ThreadId.makeUnsafe(id);
+          for (const prompt of [
+            reference,
+            copy,
+            continued,
+            "Review pull request https://github.com/acme/app/pull/42\n\n" + continued,
+          ]) {
+            const current = model(prompt);
+            t.setModel(current);
+            const granted = prompt === continued;
+            const providerInput = projectProviderInput({
+              text: "Stage instructions",
+              readModel: current,
+              threadId: id,
+              submissionSource: "automation",
+            });
+            assert.equal(providerInput.includes('thread_read({"threadId":"source"})'), granted);
+            assert.equal((yield* t.read({ threadId: "source" }, caller)).ok, granted);
+            assert.deepInclude(yield* t.read({ threadId: "foreign" }, caller), {
+              reason: "not_referenced",
+            });
+          }
+        }
+      }),
   );
 
   it.effect("reads a granted thread in another project, and a plan-only source", () =>

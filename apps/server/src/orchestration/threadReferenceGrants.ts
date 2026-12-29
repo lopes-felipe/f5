@@ -5,14 +5,21 @@ import {
   referencedThreadIds,
   THREAD_REFERENCE_CONTEXT_MAX_CHARS,
 } from "@t3tools/shared/threadReferences";
-import { threadIdsForPlanningWorkflow } from "@t3tools/shared/workflowThreads";
+import { continuationInstructions } from "@t3tools/shared/workflowContinuation";
+import {
+  threadIdsForCodeReviewWorkflow,
+  threadIdsForInvestigationWorkflow,
+  threadIdsForPlanningWorkflow,
+} from "@t3tools/shared/workflowThreads";
 import { Effect } from "effect";
 import { responseContextsForProvider } from "@t3tools/shared/assistantResponseContext";
 import type * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { escapeRuntimeContextLine } from "../provider/attachmentRuntimeContext.ts";
 
-type ReferenceReadModel = Pick<OrchestrationReadModel, "threads" | "planningWorkflows">;
+type WorkflowRequests = Pick<OrchestrationReadModel, "planningWorkflows"> &
+  Partial<Pick<OrchestrationReadModel, "codeReviewWorkflows" | "investigationWorkflows">>;
+type ReferenceReadModel = Pick<OrchestrationReadModel, "threads"> & WorkflowRequests;
 
 /**
  * True when a person sent `threadId` a message that references `targetThreadId` and that message
@@ -28,12 +35,11 @@ export const hasHumanThreadReferenceGrant = (
     LIMIT 1`.pipe(Effect.map((rows) => rows.length > 0));
 
 /**
- * The threads the request of the planning or document workflow running `threadId` references.
- * A person typed that request, so every stage may read them. Review, investigation and plan
- * artifacts never grant.
+ * Only the workflow request can grant reads to its stages. For continued reviews and
+ * investigations, inspect only the explicit destination prefix, never copied artifacts.
  */
 export function workflowRequirementReferences(
-  readModel: Pick<OrchestrationReadModel, "planningWorkflows">,
+  readModel: WorkflowRequests,
   threadId: string,
 ): string[] {
   for (const workflow of readModel.planningWorkflows ?? []) {
@@ -41,19 +47,39 @@ export function workflowRequirementReferences(
     if (!threadIdsForPlanningWorkflow(workflow).includes(threadId as ThreadId)) continue;
     return referencedThreadIds([workflow.requirementPrompt], { exclude: threadId });
   }
+  for (const workflow of readModel.codeReviewWorkflows ?? []) {
+    if (
+      workflow.deletedAt !== null ||
+      !threadIdsForCodeReviewWorkflow(workflow).includes(threadId as ThreadId)
+    )
+      continue;
+    return referencedThreadIds([continuationInstructions(workflow.reviewPrompt) ?? ""], {
+      exclude: threadId,
+    });
+  }
+  for (const workflow of readModel.investigationWorkflows ?? []) {
+    if (
+      workflow.deletedAt !== null ||
+      !threadIdsForInvestigationWorkflow(workflow).includes(threadId as ThreadId)
+    )
+      continue;
+    return referencedThreadIds([continuationInstructions(workflow.problemPrompt) ?? ""], {
+      exclude: threadId,
+    });
+  }
   return [];
 }
 
 /**
  * The threads the receiving agent may read and is told about for one message. Everything a
- * person references in it is authorized. Every turn of a planning or document workflow stage
+ * person references in it is authorized. Every turn of a workflow stage
  * also carries the references in the workflow's human-entered request, whether or not the
  * stage's own (generated) prompt repeats them. Automation text never adds references.
  */
 export function authorizedReferencesForDispatch(input: {
   readonly text: string;
   readonly submissionSource: "human" | "automation" | undefined;
-  readonly readModel: Pick<OrchestrationReadModel, "planningWorkflows">;
+  readonly readModel: WorkflowRequests;
   readonly threadId: string;
 }): string[] {
   const own =

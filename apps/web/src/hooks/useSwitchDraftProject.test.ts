@@ -296,6 +296,26 @@ describe("switchDraftProject", () => {
     expect(deps.navigateToThread).toHaveBeenCalledWith(TARGET_THREAD);
   });
 
+  it.each(["before", "during"])(
+    "keeps a draft that starts sending %s the project switch",
+    async (when) => {
+      const store = useComposerDraftStore.getState();
+      const startSend = () => store.setDraftThreadContext(SOURCE_THREAD, { promoting: true });
+      if (when === "before") startSend();
+      const deps = makeDeps({
+        createDraftThread: vi.fn(async (projectId: ProjectId) => {
+          if (when === "during") startSend();
+          return openTargetDraft(projectId);
+        }),
+      });
+      expect(await switchDraftProject(SOURCE_THREAD, toTarget, deps)).toBe("unchanged");
+      expect(deps.createDraftThread).toHaveBeenCalledTimes(when === "before" ? 0 : 1);
+      expect(draftThreadOf(SOURCE_THREAD)?.promoting).toBe(true);
+      expect(draftThreadOf(TARGET_THREAD)).toBeNull();
+      expect(deps.navigateToThread).not.toHaveBeenCalled();
+    },
+  );
+
   it("does not move a draft that was sent while the target was opening", async () => {
     useComposerDraftStore.getState().setPrompt(SOURCE_THREAD, "Sent already");
     const deps = makeDeps({

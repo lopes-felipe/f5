@@ -223,7 +223,8 @@ export function makeTurnCompletedSessionSetCommand(input: {
 }): Extract<OrchestrationCommand, { type: "thread.session.set" }> {
   const { event, thread } = input;
   const createdAt = input.createdAt ?? event.createdAt;
-  const failed = runtimeTurnState(event) === "failed";
+  const outcome = runtimeTurnState(event);
+  const failed = outcome === "failed";
   const status = failed ? "error" : "ready";
   const lastError = failed
     ? (runtimeTurnErrorMessage(event) ?? thread.session?.lastError ?? "Turn failed")
@@ -247,7 +248,12 @@ export function makeTurnCompletedSessionSetCommand(input: {
     commandId: providerCommandId(event, "thread-session-set"),
     threadId: thread.id,
     ...(event.turnId !== undefined
-      ? { settledTurnId: TurnId.makeUnsafe(String(event.turnId)) }
+      ? {
+          settledTurnId: TurnId.makeUnsafe(String(event.turnId)),
+          ...(outcome === "cancelled" || outcome === "interrupted"
+            ? { settledTurnOutcome: "interrupted" as const }
+            : {}),
+        }
       : {}),
     session: {
       threadId: thread.id,

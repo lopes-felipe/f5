@@ -1,3 +1,4 @@
+import { stoppedWorkflowTurn } from "../testUtils/stoppedWorkflowTurn.ts";
 import { createHash } from "node:crypto";
 import { WorkflowCompletionRuntime } from "./WorkflowCompletionRuntime.ts";
 import { OrchestrationCommandInvariantError } from "../Errors.ts";
@@ -968,6 +969,163 @@ async function createHarness(
 
 describe("WorkflowService", () => {
   let harness: Awaited<ReturnType<typeof createHarness>> | null = null;
+
+  const stages = ["authoring", "revising", "review", "merge", "reader", "polish"] as const;
+  function runningStage(stage: (typeof stages)[number]) {
+    const base = makeWorkflow();
+    const readerThreadId = ThreadId.makeUnsafe("reader");
+    const reviewId = ThreadId.makeUnsafe("review");
+    let workflow = base;
+    let target = base.branchA.authorThreadId;
+    if (stage === "reader" || stage === "polish") {
+      const draft = markReaderRunning(
+        markDocumentMergeDrafted(documentWorkflow(), {
+          turnId: "merge",
+          draftPlanId: "plan-merge",
+          readerThreadId,
+          updatedAt: NOW,
+        }),
+        NOW,
+      );
+      workflow =
+        stage === "reader"
+          ? draft
+          : markPolishRequested(
+              markReaderSaved(draft, {
+                turnId: "reader",
+                messageId: "message-reader",
+                updatedAt: NOW,
+              }),
+              NOW,
+            );
+      target = stage === "reader" ? readerThreadId : base.merge.threadId!;
+    } else if (stage === "merge") {
+      workflow = makeWorkflow({ merge: { ...base.merge, status: "in_progress" } });
+      target = base.merge.threadId!;
+    } else if (stage === "review") {
+      workflow = makeWorkflow({
+        branchA: {
+          ...base.branchA,
+          status: "reviews_requested",
+          reviews: [
+            {
+              slot: "cross",
+              threadId: reviewId,
+              status: "running",
+              outputFilePath: null,
+              error: null,
+              retryCount: 0,
+              lastRetryAt: null,
+              updatedAt: NOW,
+            },
+          ],
+        },
+      });
+      target = reviewId;
+    } else workflow = makeWorkflow({ branchA: { ...base.branchA, status: stage } });
+    const stageError = (current: PlanningWorkflow) => {
+      if (stage === "reader" || stage === "polish") return current.readerPass?.error;
+      if (stage === "merge") return current.merge.error;
+      if (stage === "review") return current.branchA.reviews[0]?.error;
+      return current.branchA.error;
+    };
+    return { workflow, target, stageError };
+  }
+
+  it.each(stages)("ignores a delayed Stop after a replacement %s dispatch", async (stage) => {
+    const { workflow, target, stageError } = runningStage(stage);
+    const { thread, payload } = stoppedWorkflowTurn(target, NOW);
+    const getLatestDelivery = vi.fn(() =>
+      Effect.succeed(makeProviderTurnDelivery(target, "pending")),
+    );
+    harness = await createHarness(makeReadModel({}), { getLatestDelivery });
+    await harness.start();
+    harness.setSnapshot(makeReadModel({ workflow, threads: [makeThread(thread)] }));
+    await harness.emit(makeEvent("thread.session-set", payload));
+    await waitFor(() => getLatestDelivery.mock.calls.length > 0);
+    expect(harness.getSnapshot().planningWorkflows[0]).toEqual(workflow);
+
+    // A Stop for the replacement itself must still make the step retryable.
+    const replacement = TurnId.makeUnsafe("replacement");
+    getLatestDelivery.mockReturnValue(
+      Effect.succeed({
+        ...makeProviderTurnDelivery(target, "accepted"),
+        providerTurnId: replacement,
+      }),
+    );
+    harness.setSnapshot(
+      makeReadModel({
+        workflow,
+        threads: [
+          makeThread({ ...thread, latestTurn: { ...thread.latestTurn, turnId: replacement } }),
+        ],
+      }),
+    );
+    await harness.emit(makeEvent("thread.session-set", { ...payload, settledTurnId: replacement }));
+    await waitFor(() => lastWorkflowUpsert(harness!.dispatched) !== null);
+    expect(stageError(harness.getSnapshot().planningWorkflows[0]!)).toContain("interrupted");
+    expect(
+      harness.dispatched.filter((command) => command.type === "project.workflow.upsert"),
+    ).toHaveLength(1);
+  });
+
+  it.each(stages)("recovers interrupted %s on startup without restarting it", async (stage) => {
+    const { workflow, target, stageError } = runningStage(stage);
+    const { thread } = stoppedWorkflowTurn(target, NOW);
+    const delivery = {
+      ...makeProviderTurnDelivery(target, "accepted"),
+      providerTurnId: thread.latestTurn.turnId,
+    };
+    harness = await createHarness(makeReadModel({ workflow, threads: [makeThread(thread)] }), {
+      latestDelivery: delivery,
+      recheckDelivery: () => Effect.succeed(delivery),
+    });
+    await harness.start();
+    const current = harness.getSnapshot().planningWorkflows[0]!;
+    expect(stageError(current)).toContain("interrupted");
+    expect(turnStartsForThread(harness.dispatched, target)).toHaveLength(0);
+    if (stage === "authoring") {
+      await Effect.runPromise(harness.service.retryWorkflow({ workflowId: workflow.id }));
+      expect(turnStartsForThread(harness.dispatched, target)).toHaveLength(1);
+    }
+  });
+
+  it("leaves a replacement author delivery alone when the previous turn was stopped", async () => {
+    const base = makeWorkflow();
+    const workflow = makeWorkflow({ branchA: { ...base.branchA, status: "authoring" } });
+    const target = workflow.branchA.authorThreadId;
+    const { thread } = stoppedWorkflowTurn(target, NOW);
+    harness = await createHarness(makeReadModel({ workflow, threads: [makeThread(thread)] }), {
+      latestDelivery: {
+        ...makeProviderTurnDelivery(target, "accepted"),
+        providerTurnId: TurnId.makeUnsafe("replacement"),
+        preSendTurnIds: [thread.latestTurn.turnId],
+      },
+    });
+    await harness.start();
+    expect(harness.getSnapshot().planningWorkflows[0]?.branchA.status).toBe("authoring");
+    expect(turnStartsForThread(harness.dispatched, target)).toHaveLength(0);
+  });
+
+  it.each(["Feature", "Document"])(
+    "makes a stopped %s author retryable without consuming partial output",
+    async (type) => {
+      harness = await createHarness(makeReadModel({}));
+      await harness.start();
+      const base = type === "Document" ? documentWorkflow() : makeWorkflow();
+      const workflow = makeWorkflow({
+        ...base,
+        branchA: { ...base.branchA, status: "authoring" },
+        merge: { ...base.merge, status: "not_started", threadId: null },
+      });
+      const { thread, payload } = stoppedWorkflowTurn(workflow.branchA.authorThreadId!, NOW);
+      harness.setSnapshot(makeReadModel({ workflow, threads: [makeThread(thread)] }));
+      const current = () => harness!.getSnapshot().planningWorkflows[0]!.branchA;
+      await harness.emit(makeEvent("thread.session-set", payload));
+      await waitFor(() => current().status === "error");
+      expect(current().error).toContain("interrupted");
+    },
+  );
 
   afterEach(async () => {
     vi.useRealTimers();
@@ -2584,7 +2742,13 @@ describe("WorkflowService", () => {
     expect(reviewFeedbackForPinnedTurn(thread, "missing-turn", null)).toBeNull();
   });
   it("creates document authors read-only with a distinct default reader and no worktree", async () => {
-    harness = await createHarness(makeReadModel({}));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    harness = await createHarness(makeReadModel({}), {
+      dispatchDefect: (command) => {
+        if (command.type === "thread.turn.start") vi.setSystemTime(Date.now() + 1000);
+        return null;
+      },
+    });
     const base = makeWorkflow();
     await Effect.runPromise(
       harness.service.createWorkflow({
@@ -2600,6 +2764,9 @@ describe("WorkflowService", () => {
     );
     const turns = harness.dispatched.filter((entry) => entry.type === "thread.turn.start");
     expect(turns).toHaveLength(2);
+    const workflow = lastWorkflowUpsert(harness.dispatched)!.workflow;
+    expect(workflow.branchA.updatedAt).toBe(turns[0]!.createdAt);
+    expect(workflow.branchB.updatedAt).toBe(turns[1]!.createdAt);
     for (const turn of turns) {
       expect(turn.workflowExecutionProfile).toBe("attended-readonly");
       expect(turn.message.text).toContain("One-pager");
@@ -13739,6 +13906,94 @@ describe("WorkflowService", () => {
     expect(harness.getSnapshot().planningWorkflows[0]?.branchA.status).toBe("reviews_saved");
     expect(turnStartsForThread(harness.dispatched, reviewThreadId)).toHaveLength(0);
   });
+
+  it.each(["author", "plan review", "implementation review"] as const)(
+    "keeps Stop retryable after restoring an accepted Feature %s",
+    async (stage) => {
+      const base = makeWorkflow();
+      const target =
+        stage === "author" ? base.branchA.authorThreadId : ThreadId.makeUnsafe("review-a");
+      const { thread, payload } = stoppedWorkflowTurn(target, NOW);
+      const delivery = {
+        ...makeProviderTurnDelivery(target, "accepted"),
+        providerTurnId: thread.latestTurn.turnId,
+      };
+      const failed = {
+        threadId: target,
+        status: "error" as const,
+        error: "Unknown delivery",
+        retryCount: 0,
+        lastRetryAt: null,
+        updatedAt: NOW,
+      };
+      const workflow =
+        stage === "implementation review"
+          ? makeWorkflow({
+              implementation: makeImplementation({
+                status: "error",
+                implementationTurnId: "implementation-turn",
+                error: failed.error,
+                codeReviews: [
+                  { ...failed, reviewerLabel: "Author A", reviewerSlot: base.branchA.authorSlot },
+                ],
+              }),
+            })
+          : makeWorkflow({
+              branchA:
+                stage === "plan review"
+                  ? {
+                      ...base.branchA,
+                      planTurnId: "plan-a",
+                      status: "reviews_requested",
+                      reviews: [{ ...failed, slot: "cross", outputFilePath: null }],
+                    }
+                  : {
+                      ...base.branchA,
+                      status: "error",
+                      error: failed.error,
+                      errorStage: "authoring",
+                    },
+            });
+      const attempt = (run: PlanningWorkflow) =>
+        stage === "author"
+          ? run.branchA
+          : stage === "plan review"
+            ? run.branchA.reviews[0]!
+            : run.implementation!.codeReviews[0]!;
+      harness = await createHarness(makeReadModel({}), {
+        recheckDelivery: () => Effect.succeed(delivery),
+        getLatestDelivery: () => Effect.succeed(delivery),
+      });
+      await harness.start();
+      harness.setSnapshot(
+        makeReadModel({
+          workflow,
+          threads: [
+            makeThread({
+              id: target,
+              session: {
+                ...thread.session,
+                status: "running",
+                activeTurnId: delivery.providerTurnId,
+              },
+              latestTurn: { ...thread.latestTurn, state: "running", completedAt: null },
+            }),
+          ],
+        }),
+      );
+      await Effect.runPromise(harness.service.retryWorkflow({ workflowId: workflow.id }));
+      const restored = harness.getSnapshot().planningWorkflows[0]!;
+      expect(attempt(restored)).toMatchObject({
+        status: stage === "author" ? "authoring" : "running",
+        updatedAt: NOW,
+      });
+      expect(turnStartsForThread(harness.dispatched, target)).toHaveLength(0);
+      harness.setSnapshot(makeReadModel({ workflow: restored, threads: [makeThread(thread)] }));
+      await harness.emit(makeEvent("thread.session-set", payload));
+      await waitFor(() => attempt(harness!.getSnapshot().planningWorkflows[0]!).status === "error");
+      expect(attempt(harness.getSnapshot().planningWorkflows[0]!).error).toContain("interrupted");
+    },
+  );
 
   it("recovers completed accepted authoring instead of creating a duplicate turn", async () => {
     const authorThreadId = ThreadId.makeUnsafe("author-a");

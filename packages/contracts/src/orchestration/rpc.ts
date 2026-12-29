@@ -12,13 +12,17 @@ import { InvestigationWorkflowId } from "../investigationWorkflow";
 import { ProviderModelOptions } from "../model";
 import {
   DOCUMENT_WORKFLOW_BRIEF_MAX_CHARS,
+  PLANNING_WORKFLOW_REQUIREMENT_MAX_CHARS,
   DocumentReaderPersona,
   WorkflowDocumentType,
   PlanningWorkflowId,
   WorkflowModelSlot,
   AdditionalWorkflowModelSlots,
 } from "../planningWorkflow";
-import { CODE_REVIEW_PROMPT_MAX_CHARS } from "../workflowParticipants";
+import {
+  CODE_REVIEW_PROMPT_MAX_CHARS,
+  INVESTIGATION_PROBLEM_MAX_CHARS,
+} from "../workflowParticipants";
 import { ProviderStartOptions } from "../providerStartOptions";
 import {
   CheckpointRef,
@@ -299,7 +303,25 @@ export const OrchestrationThreadTailDetails = Schema.Struct({
 });
 export type OrchestrationThreadTailDetails = typeof OrchestrationThreadTailDetails.Type;
 
+export const CompletedReply = Schema.Union([
+  Schema.Struct({ status: Schema.Literals(["unavailable", "incomplete", "empty", "tooLarge"]) }),
+  Schema.Struct({
+    status: Schema.Literal("found"),
+    threadId: ThreadId,
+    turnId: TurnId,
+    messageId: MessageId,
+    completedAt: IsoDateTime,
+    text: Schema.String,
+    originalRequest: Schema.NullOr(Schema.String),
+    requestOmitted: Schema.Boolean,
+    hasAttachments: Schema.Boolean,
+    requestHasAttachments: Schema.optional(Schema.Boolean),
+  }),
+]);
+export type CompletedReply = typeof CompletedReply.Type;
+
 export const OrchestrationGetThreadHistoryPageInput = Schema.Struct({
+  completedReplyForProjectId: Schema.optional(ProjectId),
   threadId: ThreadId,
   anchorMessageId: Schema.optional(Schema.NullOr(MessageId)),
   anchorActivityId: Schema.optional(Schema.NullOr(EventId)),
@@ -323,6 +345,23 @@ export const OrchestrationGetThreadHistoryPageInput = Schema.Struct({
   commandExecutionLimit: Schema.optional(NonNegativeInt),
 }).check(
   Schema.makeFilter((input) => {
+    if (
+      input.completedReplyForProjectId !== undefined &&
+      [
+        input.anchorActivityId,
+        input.beforeMessageCursor,
+        input.afterMessageCursor,
+        input.afterActivityCursor,
+        input.beforeCheckpointTurnCount,
+        input.beforeCommandExecutionCursor,
+        input.activityCursor,
+        input.activityLimit,
+        input.commandExecutionLimit,
+        input.checkpointLimit,
+        input.messageLimit,
+      ].some((value) => value != null)
+    )
+      return "Completed reply selection accepts only a message anchor";
     const messageWindowSelectors = [
       input.anchorMessageId,
       input.anchorActivityId,
@@ -336,6 +375,7 @@ export type OrchestrationGetThreadHistoryPageInput =
   typeof OrchestrationGetThreadHistoryPageInput.Type;
 
 export const OrchestrationThreadHistoryPage = Schema.Struct({
+  completedReply: Schema.optional(CompletedReply),
   threadId: ThreadId,
   messages: Schema.Array(OrchestrationMessage),
   checkpoints: Schema.Array(OrchestrationCheckpointSummary),
@@ -477,7 +517,9 @@ export type OrchestrationGetThreadFileChangeResult =
 export const PlanningWorkflowCreateFields = {
   projectId: ProjectId,
   title: Schema.optional(TrimmedNonEmptyString),
-  requirementPrompt: TrimmedNonEmptyString.check(Schema.isMaxLength(80_000)),
+  requirementPrompt: TrimmedNonEmptyString.check(
+    Schema.isMaxLength(PLANNING_WORKFLOW_REQUIREMENT_MAX_CHARS),
+  ),
   titleGenerationModel: Schema.optional(TrimmedNonEmptyString),
   selfReviewEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
   branchA: WorkflowModelSlot,
@@ -552,7 +594,7 @@ export type OrchestrationCreateCodeReviewWorkflowResult =
 export const OrchestrationCreateInvestigationWorkflowInput = Schema.Struct({
   projectId: ProjectId,
   title: Schema.optional(TrimmedNonEmptyString),
-  problemPrompt: TrimmedNonEmptyString.check(Schema.isMaxLength(80_000)),
+  problemPrompt: TrimmedNonEmptyString.check(Schema.isMaxLength(INVESTIGATION_PROBLEM_MAX_CHARS)),
   templateId: Schema.optional(TrimmedNonEmptyString),
   templateVersion: Schema.optional(Schema.Int),
   titleGenerationModel: Schema.optional(TrimmedNonEmptyString),

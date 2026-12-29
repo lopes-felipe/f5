@@ -1,4 +1,6 @@
 import { ScheduledOriginBadge } from "../scheduled/ScheduledOriginBadge";
+import type { ContinuationDestination } from "../../lib/workflowContinuation";
+import { ContinueWithMenuItems } from "../workflow/ContinueWithMenu";
 import { ContextMenuIcon } from "../ContextMenuIcon";
 import { ThreadSettlementControl } from "../thread/ThreadSettlementControl";
 import { ThreadAutomationsButton } from "../scheduled/ThreadAutomationsButton";
@@ -23,6 +25,7 @@ import {
   EllipsisIcon,
   FilesIcon,
   Globe2Icon,
+  MessageSquareShareIcon,
   PanelRightIcon,
   PlayIcon,
   SettingsIcon,
@@ -103,6 +106,7 @@ interface ChatHeaderProps {
   workflowTitle?: string | undefined;
   workflowType?: WorkflowTypeValue | undefined;
   onOpenWorkflow?: (() => void) | undefined;
+  onContinue?: ((destination: ContinuationDestination) => void) | undefined;
   threadStatus?: ThreadStatusPill | null | undefined;
   /** Runtime info and details, folded in from their own row (compact chat layout). */
   runtimeControls?: ReactNode;
@@ -183,6 +187,7 @@ export const ChatHeader = memo(function ChatHeader({
   workflowTitle,
   workflowType,
   onOpenWorkflow,
+  onContinue,
   threadStatus,
   runtimeControls,
   isGitRepo,
@@ -475,7 +480,7 @@ export const ChatHeader = memo(function ChatHeader({
           </div>
         ) : null}
       </nav>
-      <div className="flex shrink-0 items-center justify-end gap-2">
+      <div className="flex shrink-0 items-center justify-end gap-px @xs/header-actions:gap-1 @sm/header-actions:gap-2">
         {activeProjectScripts && (
           <ProjectScriptsControl
             scripts={activeProjectScripts}
@@ -503,7 +508,10 @@ export const ChatHeader = memo(function ChatHeader({
           />
         )}
         {activeProjectName ? (
-          <Separator orientation="vertical" className="mx-0.5 h-4 self-center" />
+          <Separator
+            orientation="vertical"
+            className="mx-0.5 h-4 self-center @max-[18rem]/header-actions:hidden"
+          />
         ) : null}
         <div
           role="group"
@@ -513,31 +521,21 @@ export const ChatHeader = memo(function ChatHeader({
           {navigationHostRef ? (
             <span ref={navigationHostRef} className="contents" data-conversation-navigation-host />
           ) : null}
-          <Menu>
-            <Tooltip>
-              <MenuTrigger
-                render={
-                  <TooltipTrigger
-                    render={
-                      <Button
-                        type="button"
-                        size="icon-xs"
-                        variant="ghost"
-                        aria-label="Display density"
-                        className="text-muted-foreground"
-                      />
-                    }
-                  />
-                }
-              >
-                <SlidersHorizontalIcon aria-hidden="true" className="size-4" />
-              </MenuTrigger>
-              <TooltipPopup side="bottom">Display density</TooltipPopup>
-            </Tooltip>
+          <ConversationMenu label="Display density" icon={SlidersHorizontalIcon}>
             <DisplayDensityMenu />
-          </Menu>
+          </ConversationMenu>
+          {onContinue && (
+            <ConversationMenu label="Continue with…" icon={MessageSquareShareIcon}>
+              <MenuPopup side="bottom" align="end">
+                <ContinueWithMenuItems onSelect={onContinue} />
+              </MenuPopup>
+            </ConversationMenu>
+          )}
         </div>
-        <Separator orientation="vertical" className="mx-0.5 h-4 self-center" />
+        <Separator
+          orientation="vertical"
+          className="mx-0.5 h-4 self-center @max-[18rem]/header-actions:hidden"
+        />
         <div className="hidden items-center gap-2 @xl/header-actions:flex">
           <div
             role="group"
@@ -634,6 +632,42 @@ export const ChatHeader = memo(function ChatHeader({
     </div>
   );
 });
+
+function ConversationMenu({
+  label,
+  icon: Icon,
+  children,
+}: {
+  label: string;
+  icon: ComponentType<{ className?: string }>;
+  children: ReactNode;
+}) {
+  return (
+    <Menu>
+      <Tooltip>
+        <MenuTrigger
+          render={
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label={label}
+                  className="text-muted-foreground"
+                />
+              }
+            />
+          }
+        >
+          <Icon aria-hidden="true" className="size-4" />
+        </MenuTrigger>
+        <TooltipPopup side="bottom">{label}</TooltipPopup>
+      </Tooltip>
+      {children}
+    </Menu>
+  );
+}
 
 function DisplayDensityMenu() {
   const profile = useAppSettingsSelector(getDisplayProfile);

@@ -274,6 +274,10 @@
       "types": "./src/slashCommands.ts",
       "import": "./src/slashCommands.ts"
     },
+    "./workflowContinuation": {
+      "types": "./src/workflowContinuation.ts",
+      "import": "./src/workflowContinuation.ts"
+    },
     "./workflowArchive": {
       "types": "./src/workflowArchive.ts",
       "import": "./src/workflowArchive.ts"

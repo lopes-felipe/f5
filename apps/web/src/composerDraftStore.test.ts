@@ -14,11 +14,16 @@ vi.mock("./lib/attachmentUploadQueue", () => ({
 }));
 vi.mock("./lib/serverHttpOrigin", () => ({ getServerHttpOrigin: () => "http://localhost" }));
 import { resetProtocolStateForTests, setServerBootstrap } from "./protocolState";
+import { useContinuationLinks } from "./continuationLinks";
 import { attachmentSources } from "./lib/attachmentUploadQueue";
 import { findSnapshotContext } from "./lib/snapshotClipboard";
 import { createComposerMention } from "./composer-editor-mentions";
 import { serverBootstrapFixture } from "./test/serverBootstrap";
 import { ProjectId, ProviderDriverKind, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import {
+  exceedsThreadReferenceLimit,
+  THREAD_REFERENCE_MAX_PER_MESSAGE,
+} from "@t3tools/shared/threadReferences";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -876,6 +881,29 @@ describe("composerDraftStore prompt stash", () => {
     });
   });
 
+  it.each([true, false])(
+    "detaches a stashed source only after a successful save (fail: %s)",
+    async (fail) => {
+      const store = useComposerDraftStore.getState();
+      const threadId = destinationThreadId;
+      const origin = { scope: "local", threadId: sourceThreadId };
+      const reference = "[Source thread](f5://thread/" + sourceThreadId + ")";
+      store.setProjectDraftThreadId(projectId, threadId);
+      store.setPrompt(threadId, reference);
+      store.setDraftThreadContext(threadId, { continuedFrom: origin });
+      if (fail)
+        baseStorage.setItem.mockImplementation(() => {
+          throw new Error("quota exceeded");
+        });
+      const result = await store.stashPromptDraft({ threadId, projectId, workspaceRoot: "/repo" });
+      expect(result.status).toBe(fail ? "failed" : "stored");
+      expect(store.getDraftThread(threadId)?.continuedFrom).toEqual(fail ? origin : undefined);
+      expect(useComposerDraftStore.getState().draftsByThreadId[threadId]?.prompt ?? "").toBe(
+        fail ? reference : "",
+      );
+    },
+  );
+
   it("rolls back the composer if durable stash persistence fails", async () => {
     useComposerDraftStore.getState().setPrompt(sourceThreadId, "Never lose this");
     baseStorage.setItem.mockImplementation(() => {
@@ -1280,11 +1308,135 @@ describe("composerDraftStore project draft thread mapping", () => {
     );
   });
 
+  it("keeps the source chip beyond the send limit while the user edits the draft", () => {
+    const store = useComposerDraftStore.getState();
+    const origin = { scope: "local", threadId: otherThreadId };
+    const source = "[Source](f5://thread/" + otherThreadId + ")";
+    const extra = Array.from(
+      { length: THREAD_REFERENCE_MAX_PER_MESSAGE },
+      (_, index) => "[Extra](f5://thread/extra-" + index + ")",
+    );
+    const oversized = [...extra, source].join(" ");
+    store.setProjectDraftThreadId(projectId, threadId);
+    store.setPrompt(threadId, source);
+    store.setDraftThreadContext(threadId, { continuedFrom: origin });
+    store.setPrompt(threadId, oversized);
+    expect(exceedsThreadReferenceLimit(oversized)).toBe(true);
+    expect(store.getDraftThread(threadId)?.continuedFrom).toEqual(origin);
+    store.setPrompt(threadId, source);
+    expect(store.getDraftThread(threadId)?.continuedFrom).toEqual(origin);
+    store.setPrompt(threadId, extra.join(" "));
+    expect(store.getDraftThread(threadId)?.continuedFrom).toBeUndefined();
+  });
+
+  it.each([true, false])("rechecks the source chip on stash restore (keep: %s)", async (keep) => {
+    const store = useComposerDraftStore.getState();
+    const origin = { scope: "local", threadId: otherThreadId };
+    const reference = "[Source thread](f5://thread/" + otherThreadId + ")";
+    store.setProjectDraftThreadId(projectId, threadId);
+    store.setPrompt(threadId, keep ? reference : "Unrelated request");
+    await store.stashPromptDraft({ threadId, projectId, workspaceRoot: "/repo" });
+    store.setPrompt(threadId, reference);
+    store.setDraftThreadContext(threadId, { continuedFrom: origin });
+    const result = await store.restorePromptStash({
+      stashId: useComposerDraftStore.getState().promptStashes[0]!.id,
+      threadId,
+      projectId,
+      workspaceRoots: ["/repo"],
+      replaceNonEmpty: true,
+    });
+    expect(result.status).toBe("restored");
+    expect(
+      useComposerDraftStore.getState().draftThreadsByThreadId[threadId]?.continuedFrom,
+    ).toEqual(keep ? origin : undefined);
+  });
+
+  it.each([true, false])(
+    "uses the final prompt after a failed first send (restore: %s)",
+    (restore) => {
+      const store = useComposerDraftStore.getState();
+      const origin = { scope: "local", threadId: otherThreadId };
+      const reference = "[Source thread](f5://thread/" + otherThreadId + ")";
+      store.setProjectDraftThreadId(projectId, threadId);
+      store.setPrompt(threadId, reference);
+      store.setDraftThreadContext(threadId, { continuedFrom: origin, promoting: true });
+      store.setPrompt(threadId, "");
+      store.setPrompt(threadId, restore ? reference : "Another task");
+      expect(store.getDraftThread(threadId)?.continuedFrom).toEqual(origin);
+      settleDraftThreadPromotion(threadId, "restored");
+      expect(store.getDraftThread(threadId)?.continuedFrom).toEqual(restore ? origin : undefined);
+    },
+  );
+
+  it.each([true, false])(
+    "promotes a continued draft only when its chip remains (keep: %s)",
+    (keep) => {
+      const store = useComposerDraftStore.getState();
+      const origin = { scope: "local", threadId: otherThreadId };
+      const reference = "[Source thread](f5://thread/" + otherThreadId + ")";
+      store.setProjectDraftThreadId(projectId, threadId);
+      store.setPrompt(threadId, reference);
+      store.setDraftThreadContext(threadId, { continuedFrom: origin });
+      store.setPrompt(threadId, (keep ? reference : "") + " test");
+      store.setDraftThreadContext(threadId, { promoting: true });
+      settleDraftThreadPromotion(threadId, "restored");
+      expect(useContinuationLinks.getState().links).toEqual([]);
+      const retry = ThreadId.make("rekeyed");
+      store.rekeyDraftThread(threadId, retry);
+      store.setDraftThreadContext(retry, { promoting: true });
+      settleDraftThreadPromotion(retry, "accepted", true);
+      expect(useContinuationLinks.getState().links).toEqual(
+        keep ? [{ ...origin, child: "thread:" + retry }] : [],
+      );
+      useContinuationLinks.setState({ links: [] });
+    },
+  );
+
+  const shell = { id: threadId, projectId, latestTurn: null, messages: [] };
+
+  it.each(["snapshot", "event"])(
+    "recovers an admitted continuation after reload only once the server confirms a send via %s",
+    async (confirmation) => {
+      const storage = createMockStorage();
+      setComposerDraftBaseStorageForTesting(storage);
+      try {
+        const store = useComposerDraftStore.getState();
+        const origin = { scope: "local", threadId: otherThreadId };
+        store.setProjectDraftThreadId(projectId, threadId);
+        store.setPrompt(threadId, "[Source thread](f5://thread/" + otherThreadId + ")");
+        store.setDraftThreadContext(threadId, { continuedFrom: origin, promoting: true });
+        store.clearComposerContent(threadId);
+        store.setProjectDraftThreadId(projectId, ThreadId.make("other-draft"));
+        flushComposerDraftPersistence();
+        await useComposerDraftStore.persist.rehydrate();
+        pruneOrphanedDraftThreads(new Set([projectId]), [shell]);
+        expect(store.getDraftThread(threadId)?.promoting).toBeUndefined();
+        const admitted = { ...shell, messages: [{ role: "user" }] };
+        clearPromotedDraftThreads([{ ...admitted, projectId: otherProjectId }]);
+        clearPromotedDraftThreads([shell]);
+        expect(store.getDraftThread(threadId)?.continuedFrom).toEqual(origin);
+        expect(useContinuationLinks.getState().links).toEqual([]);
+        if (confirmation === "snapshot") clearPromotedDraftThreads([admitted]);
+        else clearPromotedDraftThreads([shell], threadId);
+        expect(store.getDraftThread(threadId)).toBeNull();
+        expect(useContinuationLinks.getState().links).toEqual([
+          { ...origin, child: "thread:" + threadId },
+        ]);
+        useContinuationLinks.getState().unlink(origin.scope, "thread:" + threadId);
+        clearPromotedDraftThreads([admitted]);
+        expect(useContinuationLinks.getState().links).toEqual([]);
+      } finally {
+        resetComposerDraftBaseStorageForTesting();
+        useContinuationLinks.setState({ links: [] });
+      }
+    },
+  );
+
   it("preserves an unresolved bootstrap across server sync so rollback can rekey it", () => {
     const store = useComposerDraftStore.getState();
     store.setProjectDraftThreadId(projectId, threadId);
     store.setDraftThreadContext(threadId, { promoting: true });
-    clearPromotedDraftThreads(new Set([threadId]));
+    clearPromotedDraftThreads([shell]);
     expect(store.getDraftThread(threadId)?.promoting).toBe(true);
     store.setProjectDraftThreadId(projectId, otherThreadId);
     store.setPrompt(threadId, "retry after bootstrap rollback");
@@ -1306,12 +1458,12 @@ describe("composerDraftStore project draft thread mapping", () => {
       const store = useComposerDraftStore.getState();
       store.setProjectDraftThreadId(projectId, threadId);
       store.setDraftThreadContext(threadId, { promoting: true });
-      if (serverSeen) clearPromotedDraftThreads(new Set([threadId]));
+      if (serverSeen) clearPromotedDraftThreads([shell]);
       settleDraftThreadPromotion(threadId, "accepted", serverSeen);
       expect(store.getDraftThreadByProjectId(projectId)).toBeNull();
       if (!serverSeen) {
         expect(store.getDraftThread(threadId)?.promoting).toBe("accepted");
-        clearPromotedDraftThreads(new Set([threadId]));
+        clearPromotedDraftThreads([shell]);
       }
       expect(store.getDraftThread(threadId)).toBeNull();
     },

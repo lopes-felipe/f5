@@ -10,6 +10,8 @@ import type { AppState } from "../store";
 export interface ThreadDetailCoverage {
   readonly tailSequence: number;
   readonly latestMutation: number;
+  /** A stale tail cannot replay a turn settlement that changed message eligibility. */
+  readonly outcomeSequence?: number;
   readonly entities: ReadonlyMap<string, number>;
 }
 
@@ -78,6 +80,7 @@ export function withHistoryCoverage(
   if (entities.size === (current?.entities.size ?? 0)) return state;
   const coverage = new Map(state.detailCoverageByThreadId);
   coverage.set(threadId, {
+    ...current,
     tailSequence: current?.tailSequence ?? 0,
     latestMutation: current?.latestMutation ?? 0,
     entities,
@@ -110,7 +113,8 @@ export function canHydrateThreadTail(
   if (overflowSequence !== undefined && details.detailSequence < overflowSequence) return false;
   const coverage = state.detailCoverageByThreadId?.get(threadId);
   if (!coverage) return true;
-  if (details.detailSequence < coverage.tailSequence) return false;
+  if (details.detailSequence < Math.max(coverage.tailSequence, coverage.outcomeSequence ?? 0))
+    return false;
   if (
     details.detailSequence < coverage.latestMutation &&
     !state.detailEventBufferByThreadId.has(threadId)

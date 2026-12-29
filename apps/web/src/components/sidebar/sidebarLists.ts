@@ -148,6 +148,12 @@ export function workflowEntryKey(entry: SidebarWorkflowEntry): string {
   return `${entry.type}:${entry.workflow.id}`;
 }
 
+export function workflowEntryThreadIds(entry: SidebarWorkflowEntry): ThreadId[] {
+  if (entry.type === "planning") return threadIdsForWorkflow(entry.workflow);
+  if (entry.type === "codeReview") return threadIdsForCodeReviewWorkflow(entry.workflow);
+  return threadIdsForInvestigationWorkflow(entry.workflow);
+}
+
 export function buildProjectSidebarLists<T extends ThreadListItem>(input: {
   project: Project;
   threads: ReadonlyArray<T>;
@@ -235,24 +241,12 @@ export function buildProjectSidebarLists<T extends ThreadListItem>(input: {
     ]),
   );
 
-  const threadsOfWorkflow = (entry: SidebarWorkflowEntry) =>
-    threads.filter((thread) => {
-      if (thread.projectId !== project.id) {
-        return false;
-      }
-      if (entry.type === "planning") {
-        return threadIdsForWorkflow(entry.workflow).includes(thread.id);
-      }
-      if (entry.type === "codeReview") {
-        return threadIdsForCodeReviewWorkflow(entry.workflow).includes(thread.id);
-      }
-      return threadIdsForInvestigationWorkflow(entry.workflow).includes(thread.id);
-    });
   const workflowThreadsByKey = new Map<string, T[]>();
   const workflowSnoozedThreadIdsByKey = new Map<string, ReadonlySet<ThreadId>>();
   for (const entry of unsortedProjectWorkflows) {
     const key = workflowEntryKey(entry);
-    const own = threadsOfWorkflow(entry);
+    const ids = new Set(workflowEntryThreadIds(entry));
+    const own = threads.filter((thread) => thread.projectId === project.id && ids.has(thread.id));
     workflowThreadsByKey.set(
       key,
       orderThreadsByPipeline(

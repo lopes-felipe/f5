@@ -7,6 +7,10 @@ import {
 import { serializeAssistantResponseContext } from "@t3tools/shared/assistantResponseContext";
 import { THREAD_REFERENCE_CONTEXT_MAX_CHARS } from "@t3tools/shared/threadReferences";
 import { describe, expect, it } from "vitest";
+import {
+  normalizeReferenceMaterial,
+  transferredContext,
+} from "@t3tools/shared/workflowContinuation";
 
 import { project, thread } from "../agentBridge/testing/fakeHost.ts";
 import {
@@ -44,6 +48,25 @@ const readModel = (
 });
 
 describe("authorizedReferencesForDispatch", () => {
+  it("delivers inline material without granting its embedded references", () => {
+    const result = normalizeReferenceMaterial("evidence " + ref("other")).text;
+    const text =
+      ref("source") +
+      "\n\n" +
+      transferredContext({ kind: "investigation", request: null, result, omitted: [] });
+    const input = {
+      text,
+      submissionSource: "automation" as const,
+      threadId: "caller",
+      readModel: readModel({
+        planningWorkflows: [
+          planningWorkflow({ requirementPrompt: text, authorThreadId: "caller" }),
+        ],
+      }),
+    };
+    expect(authorizedReferencesForDispatch(input)).toEqual(["source"]);
+    expect(projectProviderInput(input)).toContain("evidence other");
+  });
   it("projects response context without granting embedded thread references", () => {
     const text =
       serializeAssistantResponseContext({

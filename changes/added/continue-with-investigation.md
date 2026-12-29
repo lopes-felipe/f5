@@ -1,0 +1,1 @@
+- Reference a completed investigation’s synthesis thread in a new chat or copy the pinned synthesis into a Feature or Document workflow.

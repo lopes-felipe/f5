@@ -29,6 +29,7 @@ export const ProjectionThreadMessage = Schema.Struct({
   role: OrchestrationMessageRole,
   text: Schema.String,
   authorship: OrchestrationMessage.fields.authorship,
+  unsuccessfulTurn: OrchestrationMessage.fields.unsuccessfulTurn,
   reasoningText: Schema.optional(Schema.String),
   reasoningTokens: Schema.optional(NonNegativeInt),
   reasoningTokensEstimated: Schema.optional(Schema.Boolean),

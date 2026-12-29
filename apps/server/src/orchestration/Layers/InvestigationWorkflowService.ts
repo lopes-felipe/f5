@@ -98,6 +98,8 @@ import {
   makeWorkflowStageDispatchResolver,
   STARTUP_DISPATCH_RECHECK_TIMEOUT,
   stageDispatchAllowsTurn,
+  STAGE_INTERRUPTED,
+  isInterruptedStageSettlement,
 } from "../workflowStageDispatch.ts";
 import {
   isStageAlreadyCompletedWith,
@@ -1156,6 +1158,45 @@ export const makeInvestigationWorkflowService = Effect.gen(function* () {
   ) =>
     Effect.gen(function* () {
       const thread = snapshot.threads.find((entry) => entry.id === threadId);
+      // A Stop can settle before the dispatch is accepted. The delivery
+      // callback runs this same check again once ownership is known.
+      if (thread?.latestTurn?.state === "interrupted") {
+        const stage = runningStageDispatches(workflow).find((entry) => entry.threadId === threadId);
+        if (
+          !stageDispatchAllowsTurn(
+            yield* resolveStageDispatch(stage?.dispatchCommandId),
+            thread.latestTurn.turnId,
+          )
+        )
+          return workflow;
+        const investigation = investigationMatch(workflow, threadId);
+        const task = investigationReviewTasks(workflow).find((task) => {
+          const state = reviewTaskState(workflow, task);
+          return state.threadId === threadId && state.status === "running";
+        });
+        let failed = workflow;
+        if (investigation?.investigator.investigationStatus === "running")
+          failed = withInvestigationError({
+            workflow,
+            investigatorId: investigation.investigatorId,
+            updatedAt,
+            error: STAGE_INTERRUPTED,
+          });
+        else if (task)
+          failed = withReviewTask(
+            workflow,
+            task,
+            { status: "error", error: STAGE_INTERRUPTED },
+            updatedAt,
+          );
+        else if (
+          workflow.synthesis.threadId === threadId &&
+          workflow.synthesis.status === "running"
+        )
+          failed = withSynthesisError(workflow, STAGE_INTERRUPTED, updatedAt);
+        if (failed !== workflow) yield* upsertWorkflow(orchestrationEngine, failed, updatedAt);
+        return failed;
+      }
       const completedTurn = getFinishedConsumableLatestTurn(thread);
       if (!completedTurn) {
         return workflow;
@@ -1896,6 +1937,16 @@ export const makeInvestigationWorkflowService = Effect.gen(function* () {
             yield* upsertWorkflow(orchestrationEngine, workflow, event.occurredAt);
           }
 
+          if (isInterruptedStageSettlement(event.payload, readModel)) {
+            const next = yield* maybeAdvanceWorkflowFromCompletedThread(
+              workflow,
+              readModel,
+              event.payload.threadId,
+              event.occurredAt,
+            );
+            if (next !== workflow) yield* maybeStartReviews(next, readModel, event.occurredAt);
+            return;
+          }
           const investigation = investigationMatch(workflow, event.payload.threadId);
           if (investigation) {
             if (

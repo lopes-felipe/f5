@@ -23,3 +23,4 @@ export const WORKFLOW_MAX_ADDITIONAL_PARTICIPANTS =
  * its minimum share next to them; a server test pins that, so raise this only with it.
  */
 export const CODE_REVIEW_PROMPT_MAX_CHARS = 80_000;
+export const INVESTIGATION_PROBLEM_MAX_CHARS = 80_000;

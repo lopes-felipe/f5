@@ -55,6 +55,7 @@ export interface FanOutOutcome {
 export interface FanOutAttempt {
   readonly threadId: ThreadId;
   readonly command: ClientThreadTurnStartCommand;
+  readonly onAdmitted?: (threadId: ThreadId) => void;
 }
 
 export async function runFanOut(input: {
@@ -77,6 +78,7 @@ export async function runFanOut(input: {
     threadId: ThreadId,
   ) => Promise<ClientThreadTurnStartCommand>;
   readonly submit: (command: ClientThreadTurnStartCommand) => Promise<TurnSubmissionResult>;
+  readonly onAdmitted?: (threadId: ThreadId) => void;
   readonly concurrency?: number;
 }): Promise<FanOutOutcome> {
   const started: Array<{ target: FanOutModel; threadId: ThreadId }> = [];
@@ -98,7 +100,11 @@ export async function runFanOut(input: {
       try {
         if (!attempt) {
           const threadId = input.newThreadId();
-          attempt = { threadId, command: await input.buildCommand(target, threadId) };
+          attempt = {
+            threadId,
+            command: await input.buildCommand(target, threadId),
+            ...(input.onAdmitted ? { onAdmitted: input.onAdmitted } : {}),
+          };
           input.attempts.set(key, attempt);
         }
         let result: TurnSubmissionResult;
@@ -125,7 +131,9 @@ export async function runFanOut(input: {
           target,
           message: error instanceof Error ? error.message : "The thread was not started.",
         });
+        continue;
       }
+      attempt.onAdmitted?.(attempt.threadId);
     }
   };
   await Promise.all(

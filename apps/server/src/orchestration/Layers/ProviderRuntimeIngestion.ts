@@ -2840,8 +2840,9 @@ const make = Effect.gen(function* () {
       }
       if (
         !isProviderTerminalRuntimeEvent(event) &&
-        event.sessionGeneration !== undefined &&
+        (event.sessionGeneration !== undefined || event.type === "turn.aborted") &&
         (event.type.startsWith("session.") ||
+          event.type === "turn.aborted" ||
           event.type === "thread.started" ||
           event.type === "thread.state.changed" ||
           event.type === "thread.token-usage.updated" ||
@@ -2861,9 +2862,10 @@ const make = Effect.gen(function* () {
         const starting = providerService.getStartingSessionIdentity?.(event.threadId);
         const generation =
           starting?.generation ?? readPersistedSessionGeneration(binding?.runtimePayload);
-        const instance = starting?.instanceId ?? binding?.providerInstanceId;
+        const instance =
+          starting?.instanceId ?? binding?.providerInstanceId ?? thread.session?.providerInstanceId;
         if (
-          event.sessionGeneration !== generation ||
+          (event.sessionGeneration !== undefined && event.sessionGeneration !== generation) ||
           (event.providerInstanceId !== undefined &&
             instance != null &&
             event.providerInstanceId !== instance)
@@ -3272,6 +3274,10 @@ const make = Effect.gen(function* () {
         if (settlesProfileFailedTurn || reopensProfileFailedSession) {
           return false;
         }
+        if (event.type === "turn.aborted")
+          return (
+            activeTurnId !== null && eventTurnId !== undefined && sameId(activeTurnId, eventTurnId)
+          );
         if (!STRICT_PROVIDER_LIFECYCLE_GUARD) {
           return true;
         }
@@ -3318,7 +3324,8 @@ const make = Effect.gen(function* () {
         event.type === "session.exited" ||
         event.type === "thread.started" ||
         event.type === "turn.started" ||
-        event.type === "turn.completed"
+        event.type === "turn.completed" ||
+        event.type === "turn.aborted"
       ) {
         const pendingTurnStart = yield* projectionTurnRepository.getPendingTurnStartByThreadId({
           threadId: thread.id,
@@ -3335,6 +3342,8 @@ const make = Effect.gen(function* () {
               return "running";
             case "session.exited":
               return "stopped";
+            case "turn.aborted":
+              return "ready";
             case "turn.completed":
               return runtimeTurnState(event) === "failed" ? "error" : "ready";
             case "session.started":
@@ -3356,7 +3365,9 @@ const make = Effect.gen(function* () {
         const nextActiveTurnId =
           event.type === "turn.started"
             ? (eventTurnId ?? null)
-            : event.type === "turn.completed" || event.type === "session.exited"
+            : event.type === "turn.completed" ||
+                event.type === "turn.aborted" ||
+                event.type === "session.exited"
               ? null
               : event.type === "session.state.changed" &&
                   reportedStatus !== "starting" &&
@@ -3403,7 +3414,9 @@ const make = Effect.gen(function* () {
           // Reset the live thinking-token estimate at turn boundaries so each turn
           // starts blank and the throttle baseline restarts from 0.
           const resetThinkingTokens =
-            event.type === "turn.started" || event.type === "turn.completed";
+            event.type === "turn.started" ||
+            event.type === "turn.completed" ||
+            event.type === "turn.aborted";
           if (resetThinkingTokens) {
             yield* Cache.set(lastThinkingTokensByThread, thread.id, 0);
           }
@@ -3475,6 +3488,9 @@ const make = Effect.gen(function* () {
               type: "thread.session.set",
               commandId: providerCommandId(event, "thread-session-set"),
               threadId: thread.id,
+              ...(event.type === "turn.aborted" && activeTurnId !== null
+                ? { settledTurnId: activeTurnId, settledTurnOutcome: "interrupted" as const }
+                : {}),
               ...(event.type === "session.exited" && activeTurnId !== null
                 ? { settledTurnId: activeTurnId }
                 : {}),

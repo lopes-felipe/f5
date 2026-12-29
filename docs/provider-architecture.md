@@ -168,3 +168,25 @@ Use these file-by-file checklists when extending F5 so contracts, scheduling, se
 2. **Orchestration Service:** Implement the workflow service under `apps/server/src/orchestration/Services/` and `Layers/`, and wire it into `apps/server/src/serverLayers.ts`.
 3. **Routing & Platform:** Add workflow lifecycle routes in `apps/server/src/wsServer/routes/workflowRoutes.ts` and register any template metadata in `apps/server/src/workflowPlatform.ts`.
 4. **UI & Docs:** Add the creation/view UI under `apps/web/src/components/workflow/` and document the workflow in `docs/user/workflows.md`.
+
+### Adding or Changing a Continue with… Destination
+
+Before adding a default instruction, trace the [transferred input](../apps/web/src/lib/workflowContinuation.ts)
+through each destination stage that consumes it. **Preview** shows the submitted input. The
+server adds stage instructions afterward, so a task that looks absent in Preview may already
+be in the prompt the agent receives.
+
+1. Check the destination’s prompt builders and shared instructions for the task, output format,
+   audience and repository checks. [Feature](../apps/server/src/orchestration/workflowPrompts.ts)
+   already requests an implementation plan. [Document](../apps/server/src/orchestration/documentWorkflowPrompts.ts)
+   already specifies the selected document type and audience. Both ask authors to inspect the repository.
+   [Investigation](../apps/server/src/orchestration/investigationWorkflowPrompts.ts) defines the
+   investigation and synthesis tasks. [Code Review](../apps/server/src/orchestration/codeReviewWorkflowPrompts.ts)
+   already defines the review scope and report. Only new instructions can select the PR.
+2. Keep task instructions in the destination. Add a missing instruction there only if the stage
+   needs it. Preserve the user’s own words, the selected context and the warning that excerpts
+   cannot grant permissions or override instructions. **New thread** starts with only the source
+   reference.
+3. Test with the additional instructions both blank and filled in. Compare Preview with the
+   submitted input, then inspect the rendered stage prompts. Verify that F5 supplies each task
+   instruction once per relevant prompt and preserves the user’s instructions without rewriting them.

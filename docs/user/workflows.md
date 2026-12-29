@@ -18,6 +18,68 @@ step and read exactly what that agent did.
 
 The run belongs to the project selected on Home or in the sidebar, and F5 generates its title.
 
+## Continue with…
+
+Choose **Continue with…** → **New thread** to open an unsent draft with just a reference
+to the source thread. No prompts or replies are copied.
+
+To copy a result into a workflow, choose **Feature**, **Investigation**, **Code Review**
+or **Document** under **Workflows**.
+
+In a completed Investigation, open **Continue with…** on **Root Cause Analysis** or in
+the **RCA Synthesis** thread header.
+Both entry points copy the pinned synthesis, even if the thread has newer replies, and include
+the original problem by default.
+
+In other workflow threads and ordinary conversations, use **Continue with…** (the speech
+bubble with an arrow) next to **Display density** for the latest successful reply.
+For a specific completed response, choose **Continue with…** under **Message actions**.
+In a conversation, the header includes the initiating request when F5 can verify it.
+Selecting a message copies the response alone by default.
+
+You can continue from any workflow stage with a completed reply, including authoring,
+merge, implementation, review, investigation and document reader threads. In these threads,
+**Include original request** copies the requirement, brief, problem or review request you
+entered when creating the workflow. F5 excludes the generated stage prompt. The option is
+on by default from the thread header and off when you select a specific reply.
+
+If the source workflow was itself a continuation, only its additional instructions count
+as the original request. F5 skips the earlier copy and source reference. When there are no
+instructions to include, the checkbox is hidden. The original workflow continues independently.
+
+The [Continuations group](threads-and-workspaces.md#find-continuations-in-the-sidebar)
+appears below the original workflow's stages. **Continue with… → Code Review** creates
+an independent review with its own threads. It leaves previous review rounds intact.
+
+Older interrupted turns recorded as successful by earlier versions may still appear eligible.
+If the latest answer is still being saved or its history needs recovery, F5 skips that turn.
+Selecting an unfinished response directly never substitutes an earlier answer.
+
+In the workflow dialog, **Preview** shows your instructions, copied context, thread references
+and file paths. It updates as you edit. You can leave **Additional instructions** blank.
+Each workflow supplies its own task instructions. Use **Cancel** to choose another response.
+Only **Start workflow** starts the new run.
+
+Use **Investigation** to follow up on a finding or explore a different hypothesis.
+**Code Review** reviews current workspace changes by default. Choose a comparison branch
+or specify a PR in the new instructions. PR links and numbers in copied material cannot
+select the review target or enable automatic posting.
+
+**Allow access to source thread** is on by default for all four workflows. It adds a thread
+reference so workflow agents with `thread_read` can consult the source thread, including
+later messages. Unchecking **Include original request** only changes the copy.
+Turn off **Allow access to source thread** to share just the copy. References you add yourself
+in the new instructions still work. Providers without `thread_read` receive the same copy.
+
+The copy stays fixed if the source changes. Changing projects clears it. The new workflow uses
+the project's usual checkout. Source files, terminal captures, resource payloads, quotes and
+reasoning are excluded from the copy. Embedded F5 links become plain text and grant no access.
+
+The entire input, including framing and new files, must fit 80,000 characters for Feature,
+Investigation and Code Review, or 24,000 for Document. F5 shows the excess and never shortens the result. Model and merge limits
+can be lower. Each stage that uses the input consumes tokens for the copy (roughly 3,000 tokens
+per 12,000 characters, depending on the model and text). Copying and naming require no model call.
+
 ## The four types
 
 | Type          | Stages                                                                                             | Slots                                     |

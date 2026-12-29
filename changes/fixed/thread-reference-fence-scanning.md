@@ -1,0 +1,1 @@
+- Prevent long Markdown delimiters inside code blocks from freezing the interface while F5 checks thread references.

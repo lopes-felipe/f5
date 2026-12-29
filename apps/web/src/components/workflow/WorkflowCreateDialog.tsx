@@ -18,6 +18,7 @@ import {
   type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -84,7 +85,20 @@ import {
 } from "../../workflowCreatePreferencesStore";
 import { readNativeApi } from "../../nativeApi";
 import { normalizeLocalPath } from "../../localPathBridge";
-import { useStore } from "../../store";
+import { useStore, type AppState } from "../../store";
+import { selectThreadById } from "../../threadSelectors";
+import { useProfileState } from "../../profileState";
+import { continuationScope as sidebarScope, useContinuationLinks } from "../../continuationLinks";
+import { WorkflowContinuationCard } from "./WorkflowContinuationCard";
+import {
+  continuationDestinations,
+  continuationTitle,
+  continuationSections,
+  composeContinuation,
+  defaultIncludeRequest,
+  type WorkflowContinuation,
+  type WorkflowDestination,
+} from "../../lib/workflowContinuation";
 import {
   getWorkflowSlotDefaults,
   getWorkflowSlotDefaultsForProvider,
@@ -259,7 +273,28 @@ function savedWorkflowSetup(type: WorkflowTypeValue): WorkflowDialogSetup | null
   return setup;
 }
 
+function continuationScope(state: AppState, source: WorkflowContinuation, projectId: ProjectId) {
+  const thread = selectThreadById(state, source.threadId);
+  const project = state.projects.find((p) => p.id === source.projectId);
+  if (
+    source.projectId !== projectId ||
+    (thread &&
+      (thread.projectId !== projectId ||
+        (thread.environmentId ?? "local") !== source.environmentId))
+  )
+    return "changed";
+  if (!state.threadsHydrated || !project) return "unavailable";
+  return project.cwd === source.workspaceRoot &&
+    (project.environmentId ?? "local") === source.environmentId &&
+    !isScratchProject(project)
+    ? "ready"
+    : "changed";
+}
+
 interface WorkflowCreateDialogProps {
+  continuation?: WorkflowContinuation | null;
+  destination?: WorkflowDestination | null;
+  onRemoveContinuation?: () => void;
   open: boolean;
   projectId: ProjectId;
   onOpenChange: (open: boolean) => void;
@@ -281,6 +316,39 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
     (store) => store.projects.find((entry) => entry.id === props.projectId) ?? null,
   );
   const allProjects = useStore((store) => store.projects);
+  const source = props.continuation;
+  const profileInvalid = useProfileState(
+    (state) => !!source && (state.mismatch || (state.active?.id ?? null) !== source.profileId),
+  );
+  const generation = useStore((state) => state.backendGeneration);
+  const scope = useStore((state) =>
+    source ? continuationScope(state, source, props.projectId) : "ready",
+  );
+  // The server configuration query otherwise stays fresh indefinitely across a restart.
+  const [configuredGeneration, setConfiguredGeneration] = useState(generation);
+  const { refetch: reloadConfig } = serverConfigQuery;
+  useEffect(() => {
+    if (!source || generation === configuredGeneration || profileInvalid) return;
+    let active = true;
+    void reloadConfig().then((result) => {
+      if (active && result.isSuccess) setConfiguredGeneration(generation);
+    });
+    return () => {
+      active = false;
+    };
+  }, [source, generation, configuredGeneration, reloadConfig, profileInvalid]);
+  const [includeRequest, setIncludeRequest] = useState(
+    source ? defaultIncludeRequest(source) : false,
+  );
+  const sections = useMemo(() => (source ? continuationSections(source) : null), [source]);
+  const [allowSourceAccess, setAllowSourceAccess] = useState(true);
+  const sourceAvailable = useStore((state) =>
+    Boolean(source && sections?.sourceReference && selectThreadById(state, source.threadId)),
+  );
+  const referenceSource = allowSourceAccess && sourceAvailable;
+  const visibleTypes: readonly WorkflowTypeValue[] = source
+    ? continuationDestinations
+    : WORKFLOW_TYPE_ORDER;
   // Workflows need a real workspace, so the scratch project is not offered.
   const pickerProjects = useMemo(
     () => allProjects.filter((entry) => !isScratchProject(entry)),
@@ -323,7 +391,10 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
   // Each open starts on the last submitted type with the setup submitted for it, or with the
   // remembered A/B/merge providers when that type was never submitted.
   const initialSetup = (): WorkflowDialogSetup & { type: WorkflowTypeValue } => {
-    const type = useWorkflowCreatePreferencesStore.getState().lastWorkflowType ?? "planning";
+    const type =
+      props.destination ??
+      useWorkflowCreatePreferencesStore.getState().lastWorkflowType ??
+      "planning";
     const setup: WorkflowDialogSetup = savedWorkflowSetup(type) ?? {
       actors: [
         actorRow(
@@ -377,6 +448,7 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
   const [projectChangeNote, setProjectChangeNote] = useState<string | null>(null);
   /** Bumped on every project change so late file-tree authorizations can tell they are stale. */
   const projectGenerationRef = useRef(0);
+  const [editorRevision, setEditorRevision] = useState(0);
   /** Path-less files still uploading; the workflow cannot start until they land as paths. */
   const [pendingAttachmentCount, setPendingAttachmentCount] = useState(0);
   /** Bumped on reset, project change and close so late uploads can tell they are stale. */
@@ -536,13 +608,42 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
   const parsedMaxCostUsd = maxCostUsd.trim().length > 0 ? Number(maxCostUsd) : null;
   const validMaxCostUsd =
     parsedMaxCostUsd === null || (Number.isFinite(parsedMaxCostUsd) && parsedMaxCostUsd > 0);
-  const submittedBriefLength = appendAttachedFilesToPrompt(
-    requirementPrompt,
-    attachedFilePaths,
-  ).length;
+  const title = source
+    ? continuationTitle(
+        source,
+        workflowType === "document"
+          ? documentProfile.label
+          : WORKFLOW_TYPE_DIALOG_LABEL[workflowType],
+      )
+    : null;
+  const composed = useMemo(
+    () =>
+      sections
+        ? composeContinuation(
+            sections,
+            includeRequest,
+            workflowType,
+            requirementPrompt,
+            attachedFilePaths,
+            referenceSource,
+          )
+        : null,
+    [sections, includeRequest, workflowType, requirementPrompt, attachedFilePaths, referenceSource],
+  );
+  const submittedBriefLength =
+    composed?.prompt.length ??
+    appendAttachedFilesToPrompt(requirementPrompt, attachedFilePaths).length;
   const canSubmit =
     serverConfigQuery.data !== undefined &&
-    (requirementPrompt.trim().length > 0 || attachedFilePaths.length > 0) &&
+    (source
+      ? !!project &&
+        !profileInvalid &&
+        scope === "ready" &&
+        configuredGeneration === generation &&
+        !composed?.issue &&
+        !serverConfigQuery.isError &&
+        !serverConfigQuery.isFetching
+      : requirementPrompt.trim().length > 0 || attachedFilePaths.length > 0) &&
     pendingAttachmentCount === 0 &&
     !sameInvestigationInvestigatorModel &&
     !sameDocumentAuthors &&
@@ -601,8 +702,8 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
   const onWorkflowTypeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
 
-    const currentIndex = WORKFLOW_TYPE_ORDER.indexOf(workflowType);
-    const lastIndex = WORKFLOW_TYPE_ORDER.length - 1;
+    const currentIndex = visibleTypes.indexOf(workflowType);
+    const lastIndex = visibleTypes.length - 1;
     const nextIndex =
       event.key === "Home"
         ? 0
@@ -618,7 +719,7 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
                 : currentIndex - 1
               : null;
     if (nextIndex === null) return;
-    const nextType = WORKFLOW_TYPE_ORDER[nextIndex];
+    const nextType = visibleTypes[nextIndex];
     if (!nextType) return;
     event.preventDefault();
 
@@ -669,7 +770,7 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
   // the next type's edits or its saved setup. With neither, the rows stay and the type's
   // options start from their defaults.
   const switchWorkflowType = (next: WorkflowTypeValue) => {
-    if (next === workflowType) return;
+    if (submittingRef.current || next === workflowType || !visibleTypes.includes(next)) return;
     stashedSetupsRef.current.set(workflowType, captureSetup(workflowType));
     const setup = stashedSetupsRef.current.get(next) ?? savedWorkflowSetup(next);
     if (setup) applySetup(setup);
@@ -730,11 +831,13 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
     [],
   );
 
-  const changeProject = (projectId: ProjectId) => {
-    if (projectId === props.projectId || submittingRef.current) return;
+  const clearWorkspaceReferences = () => {
     // A file-tree drop still authorizing against the old project must not land afterwards.
     projectGenerationRef.current += 1;
+    // Drop undo history containing mentions authorized for the old checkout.
+    setEditorRevision((revision) => revision + 1);
     attachmentGenerationRef.current += 1;
+    attachmentDraftIdRef.current = null;
     // File chips, @-mentions and the review branch belong to the old project's repository.
     // A file still attaching is dropped too, so it counts toward the note.
     const dropsFiles =
@@ -749,6 +852,27 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
     }
     setAttachedFilePaths([]);
     setReviewBranch("");
+    setError(null);
+    return { dropsFiles, dropsBranch };
+  };
+
+  const invalidateWorkspace = useEffectEvent(() => {
+    const { dropsFiles } = clearWorkspaceReferences();
+    props.onRemoveContinuation?.();
+    setProjectChangeNote(
+      dropsFiles
+        ? "Transferred context and file references were removed because the workspace changed."
+        : "Transferred context was removed because its workspace changed.",
+    );
+  });
+  useEffect(() => {
+    if (profileInvalid) props.onOpenChange(false);
+    else if (scope === "changed" && !submitting) invalidateWorkspace();
+  }, [profileInvalid, scope, submitting, props.onOpenChange]);
+
+  const changeProject = (projectId: ProjectId) => {
+    if (projectId === props.projectId || submittingRef.current) return;
+    const { dropsFiles, dropsBranch } = clearWorkspaceReferences();
     // Auto-post is opted into per project, so the new project's own choice applies.
     setAutoPostReview(savedAutoPostReview(projectId));
     setProjectChangeNote(
@@ -760,7 +884,12 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
             ? "The review branch was cleared for the new project."
             : null,
     );
-    setError(null);
+    if (source)
+      setProjectChangeNote((previous) =>
+        ["Transferred context was removed for the new project.", previous]
+          .filter(Boolean)
+          .join(" "),
+      );
     props.onProjectChange?.(projectId);
   };
 
@@ -1016,6 +1145,19 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
     focusPromptEditor();
   };
 
+  const dismissed = useRef(false);
+  const dismiss = () => {
+    if (submittingRef.current) {
+      if (source) return;
+      dismissed.current = true;
+      toastManager.add({
+        type: "info",
+        title: "Workflow creation is still in progress. Check the project sidebar for the result.",
+      });
+    }
+    props.onOpenChange(false);
+  };
+
   const onSubmit = async () => {
     if (submittingRef.current) return;
     submittingRef.current = true;
@@ -1044,6 +1186,21 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
         setSubmitting(false);
         return;
       }
+      const validateScope = () => {
+        if (!source) return;
+        const state = useStore.getState();
+        const profile = useProfileState.getState();
+        if (
+          profile.mismatch ||
+          (profile.active?.id ?? null) !== source.profileId ||
+          generation !== state.backendGeneration ||
+          configuredGeneration !== generation ||
+          (referenceSource && !selectThreadById(state, source.threadId)) ||
+          continuationScope(state, source, props.projectId) !== "ready"
+        )
+          throw new Error("The workspace changed. Check the project and try again.");
+      };
+      validateScope();
       const mentionedPaths = collectComposerMentionPaths(
         requirementPrompt,
         requirementDraft.mentions,
@@ -1056,20 +1213,29 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
             relativePaths: mentionedPaths,
           });
         } catch (cause) {
-          setError(
+          throw new Error(
             cause instanceof Error
               ? `A mentioned workspace path is unavailable: ${cause.message}`
               : "A mentioned workspace path is unavailable.",
+            { cause },
           );
-          submittingRef.current = false;
-          setSubmitting(false);
-          return;
         }
       }
-      const promptForSubmission = appendAttachedFilesToPrompt(
-        requirementPrompt,
-        attachedFilePathsSnapshot,
-      );
+      validateScope();
+      const finalContext = sections
+        ? composeContinuation(
+            sections,
+            includeRequest,
+            workflowType,
+            requirementPrompt,
+            attachedFilePathsSnapshot,
+            referenceSource,
+          )
+        : null;
+      if (finalContext?.issue) throw new Error(finalContext.issue);
+      const promptForSubmission =
+        finalContext?.prompt ??
+        appendAttachedFilesToPrompt(requirementPrompt, attachedFilePathsSnapshot);
       const buildSlot = makeWorkflowSlotBuilder({
         providers: serverConfigQuery.data?.providers ?? [],
         settings,
@@ -1108,8 +1274,35 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
           ? { selfReviewEnabled: investigationSelfReviewEnabled }
           : {}),
       };
+      const openCreated = async (
+        to: "/workflow/$workflowId" | "/investigation/$workflowId",
+        workflowId: string,
+      ) => {
+        if (dismissed.current) return;
+        try {
+          await navigate({ to, params: { workflowId } });
+        } catch {
+          toastManager.add({
+            type: "warning",
+            title: "Workflow created. Open it from the project sidebar.",
+            actionProps: {
+              children: "Open workflow",
+              onClick: () => void openCreated(to, workflowId),
+            },
+          });
+        }
+      };
       // Saved only once the run exists, so a cancelled or failed start changes nothing.
       const onCreated = (workflowId: string) => {
+        if (source) {
+          useContinuationLinks.getState().link(
+            {
+              scope: sidebarScope(source.profileId, source.environmentId, source.projectId),
+              threadId: source.threadId,
+            },
+            "workflow:" + workflowId,
+          );
+        }
         const preferences = useWorkflowCreatePreferencesStore.getState();
         preferences.recordSubmitted(workflowType, submittedSetup);
         // Only a review that will actually post keeps auto-post on for this project.
@@ -1127,6 +1320,9 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
           }
         }
         props.onWorkflowCreated?.(workflowId);
+        if (dismissed.current) return;
+        reset();
+        props.onOpenChange(false);
       };
       if (workflowType === "planning") {
         const result = await api.workflowPlatform.createRun({
@@ -1135,7 +1331,7 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
           input: {
             projectId: props.projectId,
             requirementPrompt: promptForSubmission,
-            titleGenerationModel,
+            ...(title ? { title } : { titleGenerationModel }),
             plansDirectory: plansDirectory.trim() || "plans",
             selfReviewEnabled,
             branchA: branchASlot,
@@ -1152,7 +1348,7 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
           input: {
             projectId: props.projectId,
             requirementPrompt: promptForSubmission,
-            titleGenerationModel,
+            ...(title ? { title } : { titleGenerationModel }),
             documentType,
             selfReviewEnabled,
             readerReviewEnabled,
@@ -1177,7 +1373,7 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
           },
         });
         onCreated(result.workflowId);
-        await navigate({ to: "/workflow/$workflowId", params: { workflowId: result.workflowId } });
+        void openCreated("/workflow/$workflowId", result.workflowId);
       } else if (workflowType === "codeReview") {
         const result = await api.workflowPlatform.createRun({
           templateId: "builtin.code-review.dual",
@@ -1185,7 +1381,7 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
           input: {
             projectId: props.projectId,
             reviewPrompt: promptForSubmission,
-            titleGenerationModel,
+            ...(title ? { title } : { titleGenerationModel }),
             ...(reviewBranch.trim() ? { branch: reviewBranch.trim() } : {}),
             ...(autoPostReviewEffective ? { autoPost: true } : {}),
             reviewerA: branchASlot,
@@ -1212,7 +1408,7 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
           input: {
             projectId: props.projectId,
             problemPrompt: promptForSubmission,
-            titleGenerationModel,
+            ...(title ? { title } : { titleGenerationModel }),
             ...(reviewBranch.trim() ? { branch: reviewBranch.trim() } : {}),
             selfReviewEnabled: investigationSelfReviewEnabled,
             investigatorA: branchASlot,
@@ -1222,15 +1418,24 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
           },
         });
         onCreated(result.workflowId);
-        await navigate({
-          to: "/investigation/$workflowId",
-          params: { workflowId: result.workflowId },
-        });
+        void openCreated("/investigation/$workflowId", result.workflowId);
       }
-      reset();
-      props.onOpenChange(false);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      const message = cause instanceof Error ? cause.message : String(cause);
+      if (dismissed.current) {
+        toastManager.add({
+          type: "error",
+          title: "Could not confirm workflow creation",
+          description: message,
+        });
+        return;
+      }
+      setError(
+        source &&
+          /connection|timeout|timed out|disconnected|network|transport|socket/i.test(message)
+          ? message + " Check the project’s workflows before retrying."
+          : message,
+      );
       submittingRef.current = false;
       setSubmitting(false);
     }
@@ -1270,7 +1475,12 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
     .join(" · ");
 
   return (
-    <Dialog open={props.open} onOpenChange={props.onOpenChange}>
+    <Dialog
+      open={props.open}
+      onOpenChange={(open) => {
+        if (!open) dismiss();
+      }}
+    >
       <DialogPopup className="max-w-4xl" onKeyDownCapture={onDialogKeyDown}>
         <DialogHeader>
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
@@ -1290,8 +1500,9 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
             ) : null}
           </div>
           <DialogDescription>
-            Create a feature workflow, code review, root-cause investigation, or document. The title
-            will be generated from your prompt.
+            {source
+              ? "Review the copied context and configure your workflow."
+              : "Create a feature workflow, code review, root-cause investigation, or document. The title will be generated from your prompt."}
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
@@ -1299,17 +1510,18 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
             <div className="flex min-w-0 flex-col gap-4">
               <ToggleGroup
                 className="grid w-full grid-cols-2 gap-2"
+                disabled={submitting}
                 aria-label="Workflow type"
                 value={[workflowType]}
                 onKeyDown={onWorkflowTypeKeyDown}
                 onValueChange={(value) => {
                   const next = value[0];
-                  if (WORKFLOW_TYPE_ORDER.includes(next as WorkflowTypeValue)) {
+                  if (visibleTypes.includes(next as WorkflowTypeValue)) {
                     switchWorkflowType(next as WorkflowTypeValue);
                   }
                 }}
               >
-                {WORKFLOW_TYPE_ORDER.map((type) => {
+                {visibleTypes.map((type) => {
                   const TypeIcon = WORKFLOW_TYPE_ICON[type];
                   return (
                     <Toggle
@@ -1340,15 +1552,63 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
                   );
                 })}
               </ToggleGroup>
+              {source && composed && (
+                <>
+                  <WorkflowContinuationCard
+                    source={source}
+                    include={includeRequest}
+                    onInclude={setIncludeRequest}
+                    sourceAvailable={sourceAvailable}
+                    allowSourceAccess={referenceSource}
+                    onAllowSourceAccess={setAllowSourceAccess}
+                    disabled={submitting}
+                    prompt={composed.prompt}
+                  />
+                  {scope === "unavailable" && (
+                    <p role="status">Waiting for the project to reconnect.</p>
+                  )}
+                  {serverConfigQuery.isError && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        void reloadConfig().then((result) => {
+                          if (result.isSuccess) setConfiguredGeneration(generation);
+                        })
+                      }
+                    >
+                      Retry loading models
+                    </Button>
+                  )}
+                  <div className="text-2xs text-muted-foreground" aria-live="polite">
+                    {submittedBriefLength.toLocaleString()} / {composed.limit.toLocaleString()}{" "}
+                    characters · input limit
+                    {actorCount > 2 &&
+                      (workflowType === "planning" || workflowType === "document") && (
+                        <p>
+                          Additional authors can leave less room for merging. A shorter input may be
+                          required.
+                        </p>
+                      )}
+                    {composed.issue && (
+                      <p role="alert" className="text-destructive-foreground">
+                        {composed.issue}
+                      </p>
+                    )}
+                  </div>
+                </>
+              )}
               <div className="space-y-2">
                 <label className="block text-ui font-medium text-foreground">
-                  {workflowType === "document"
-                    ? "Brief"
-                    : workflowType === "planning"
-                      ? "Requirement"
-                      : workflowType === "investigation"
-                        ? "Problem to investigate"
-                        : "Review instructions"}
+                  {source
+                    ? "Additional instructions (optional)"
+                    : workflowType === "document"
+                      ? "Brief"
+                      : workflowType === "planning"
+                        ? "Requirement"
+                        : workflowType === "investigation"
+                          ? "Problem to investigate"
+                          : "Review instructions"}
                 </label>
                 <div
                   className={cn(
@@ -1399,6 +1659,7 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
                     </div>
                   ) : null}
                   <ComposerPromptEditor
+                    key={editorRevision}
                     ref={promptEditorRef}
                     className="min-h-32 text-sm"
                     value={requirementPrompt}
@@ -1412,13 +1673,17 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
                       setRequirementDraft({ text, cursor, mentions })
                     }
                     placeholder={
-                      workflowType === "document"
-                        ? documentProfile.placeholder
-                        : workflowType === "planning"
-                          ? "Describe the feature or requirement to plan."
-                          : workflowType === "investigation"
-                            ? "Describe the problem, symptoms, suspected regression, or evidence to investigate."
-                            : "Describe what the reviewers should inspect and how they should review it."
+                      source
+                        ? workflowType === "codeReview"
+                          ? "Review workspace changes or specify a pull request here."
+                          : "Add instructions for this workflow."
+                        : workflowType === "document"
+                          ? documentProfile.placeholder
+                          : workflowType === "planning"
+                            ? "Describe the feature or requirement to plan."
+                            : workflowType === "investigation"
+                              ? "Describe the problem, symptoms, suspected regression, or evidence to investigate."
+                              : "Describe what the reviewers should inspect and how they should review it."
                     }
                   />
                 </div>
@@ -1430,9 +1695,11 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
               </div>
               {workflowType === "document" ? (
                 <div className="space-y-2">
-                  <p className="text-2xs text-muted-foreground tabular-nums">
-                    {submittedBriefLength.toLocaleString()} / 24,000
-                  </p>
+                  {!source && (
+                    <p className="text-2xs text-muted-foreground tabular-nums">
+                      {submittedBriefLength.toLocaleString()} / 24,000
+                    </p>
+                  )}
                   <label className="block text-ui font-medium">
                     Document type
                     <Select
@@ -1760,14 +2027,15 @@ export function WorkflowCreateDialog(props: WorkflowCreateDialogProps) {
                 </p>
               ) : null}
               <p className="text-2xs text-muted-foreground">
-                Workflow titles are generated automatically using the thread title model.
+                {title ??
+                  "Workflow titles are generated automatically using the thread title model."}
               </p>
               {error ? <p className="text-ui text-destructive-foreground">{error}</p> : null}
             </div>
           </div>
         </DialogPanel>
         <DialogFooter>
-          <Button variant="outline" onClick={() => props.onOpenChange(false)}>
+          <Button disabled={submitting && !!source} variant="outline" onClick={dismiss}>
             Cancel
           </Button>
           <Button onClick={() => void onSubmit()} disabled={submitting || !canSubmit}>

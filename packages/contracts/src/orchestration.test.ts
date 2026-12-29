@@ -985,6 +985,14 @@ it("caps a thread peeks request", () => {
 
 it("rejects ambiguous message history window selectors", () => {
   const decode = Schema.decodeUnknownSync(OrchestrationGetThreadHistoryPageInput);
+  const selector = { threadId: "thread", completedReplyForProjectId: "project" };
+  assert.equal(decode({ ...selector, anchorMessageId: "id" }).anchorMessageId, "id");
+  for (const extra of [
+    { anchorActivityId: "activity" },
+    { beforeCheckpointTurnCount: 0 },
+    { activityLimit: 1 },
+  ])
+    assert.throws(() => decode({ ...selector, ...extra }));
   assert.throws(() =>
     decode({
       threadId: "thread-1",

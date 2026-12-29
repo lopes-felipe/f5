@@ -1,4 +1,6 @@
 import { type AutomationSurface } from "./AutomationSessionCard.logic";
+import type { ContinuationDestination } from "../../lib/workflowContinuation";
+import type { SelectedResponse } from "../../lib/continueWithWorkflow";
 import type { PromptLinkRepository } from "@t3tools/shared/promptLinks";
 import {
   type MessageId,
@@ -151,6 +153,7 @@ export type TimelineRowExternals =
       /** The last assistant message in the timeline: its code blocks never fold. */
       /** Part of the latest turn, whose code blocks never fold. */
       inLatestTurn: boolean;
+      canContinue: boolean;
       /** Set on a turn's last reply when the turn missed the prompt cache. */
       cacheMiss: TurnCacheSummary | undefined;
     }
@@ -185,6 +188,7 @@ export interface TimelineRowActions {
   >;
   startRibbon: (origin: RibbonPoint) => void;
   quoteAssistantMessage: (messageId: MessageId, text: string, reply?: boolean) => void;
+  continueMessage: (destination: ContinuationDestination, selected: SelectedResponse) => void;
 }
 
 /**

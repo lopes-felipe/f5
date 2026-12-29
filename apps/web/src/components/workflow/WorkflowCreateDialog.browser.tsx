@@ -1,4 +1,9 @@
 import { useState } from "react";
+import { ThreadId, MessageId, TurnId, InvestigationWorkflowId } from "@t3tools/contracts";
+import { captureContinuation, continuationDestinations } from "../../lib/workflowContinuation";
+import { useContinuationLinks } from "../../continuationLinks";
+import { WORKFLOW_TYPE_DIALOG_LABEL } from "../../lib/workflowType";
+import { referencedThreadIds } from "@t3tools/shared/threadReferences";
 import type { ProviderModelOptions } from "@t3tools/contracts";
 import { READ_ONLY_WORKFLOW_UNCERTIFIED_ANTIGRAVITY_MESSAGE } from "@t3tools/shared/workflowProviders";
 import {
@@ -39,6 +44,7 @@ import {
   useModelPreferencesStore,
 } from "../../modelPreferencesStore";
 import { useStore } from "../../store";
+import { useProfileState } from "../../profileState";
 import { useWorkflowCreatePreferencesStore } from "../../workflowCreatePreferencesStore";
 import { workspaceIdentityForRoot, writeFileTreeDragMention } from "../fileTreeDragMention";
 
@@ -141,12 +147,13 @@ vi.mock("../../nativeApi", () => {
   };
 });
 
+const navigateMock = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("@tanstack/react-router", async () => {
   const actual =
     await vi.importActual<typeof import("@tanstack/react-router")>("@tanstack/react-router");
   return {
     ...actual,
-    useNavigate: () => vi.fn(async () => {}),
+    useNavigate: () => navigateMock,
   };
 });
 
@@ -1883,6 +1890,514 @@ describe("WorkflowCreateDialog", () => {
     }
   });
 
+  it.each(continuationDestinations)(
+    "inspects and submits a copied synthesis to %s",
+    async (destination) => {
+      const projectId = ProjectId.make("project-1");
+      const continuation = captureContinuation({
+        kind: "investigation",
+        workflowId: InvestigationWorkflowId.make("investigation"),
+        projectId,
+        title: "Intermittent project reload failures",
+        completedAt: "2026-12-27T16:32:00Z",
+        threadId: ThreadId.make("thread"),
+        turnId: TurnId.make("turn"),
+        messageId: MessageId.make("message"),
+        profileId: null,
+        environmentId: "local",
+        workspaceRoot: "/repo/project",
+        originalRequest: "Why does the workspace disappear after reconnecting?",
+        result:
+          "The project list is cleared during reconnect. The previous subscription can deliver a stale snapshot after the new one starts.",
+      });
+      useStore.setState({
+        threads: [{ id: continuation.threadId, projectId } as import("../../types").Thread],
+        investigationWorkflows: [
+          {
+            id: InvestigationWorkflowId.make("investigation"),
+          } as import("../../types").InvestigationWorkflow,
+        ],
+      });
+      await page.viewport(destination === "planning" ? 1320 : 390, 900);
+      const screen = await renderWithQueryClient(
+        <WorkflowCreateDialog
+          open
+          projectId={projectId}
+          continuation={continuation}
+          destination={destination}
+          onOpenChange={() => {}}
+        />,
+      );
+      try {
+        await expect
+          .element(
+            page.getByRole("button", {
+              name: WORKFLOW_TYPE_DIALOG_LABEL[destination],
+              exact: true,
+            }),
+          )
+          .toHaveAttribute("aria-pressed", "true");
+        expect(document.body.textContent).not.toContain(continuation.result);
+        await page.getByRole("button", { name: "Preview", exact: true }).click();
+        const preview = page.getByLabelText("Workflow input");
+        await expect.element(preview).toHaveTextContent(continuation.result);
+        await expect.element(preview).toHaveTextContent(continuation.originalRequest!);
+        expect(nativeApiMocks.createRun).not.toHaveBeenCalled();
+        expect(useContinuationLinks.getState().links).toHaveLength(0);
+        expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+        const access = page.getByRole("checkbox", { name: /Allow access to source thread/ });
+        await expect.element(access).toBeChecked();
+        if (destination === "document") {
+          await page.getByText("Include original request").click();
+          await expect.element(access).toBeChecked();
+          await access.click();
+          await expect.element(preview).not.toHaveTextContent(continuation.originalRequest!);
+        }
+        const previewText = preview.element().textContent;
+        expect(previewText).toMatch(
+          destination !== "document" ? /\[Source thread\]\(/ : /^## Transferred context/,
+        );
+        await page.getByRole("button", { name: /Start workflow/ }).click();
+        await vi.waitFor(() => expect(nativeApiMocks.createRun).toHaveBeenCalledTimes(1));
+        const request = nativeApiMocks.createRun.mock.calls[0]![0];
+        expect(request.templateId).toBe(
+          "builtin." + (destination === "codeReview" ? "code-review" : destination) + ".dual",
+        );
+        expect(request.input.title).toContain(continuation.title);
+        expect(request.input).not.toHaveProperty("titleGenerationModel");
+        if (destination !== "document")
+          expect(request.input.title).toBe(
+            WORKFLOW_TYPE_DIALOG_LABEL[destination] + " · " + continuation.title,
+          );
+        const prompt =
+          "reviewPrompt" in request.input
+            ? request.input.reviewPrompt
+            : "problemPrompt" in request.input
+              ? request.input.problemPrompt
+              : request.input.requirementPrompt;
+        expect(prompt).toBe(previewText);
+        expect(prompt).toBeTypeOf("string");
+        expect(prompt).toContain(continuation.result);
+        expect(referencedThreadIds([String(prompt)])).toEqual(
+          destination !== "document" ? [continuation.threadId] : [],
+        );
+        if (destination !== "document") expect(prompt).toContain(continuation.originalRequest);
+        else expect(prompt).not.toContain(continuation.originalRequest);
+        const number = destination === "codeReview" ? 2 : destination === "investigation" ? 3 : 1;
+        await vi.waitFor(() =>
+          expect(useContinuationLinks.getState().links).toMatchObject([
+            { child: "workflow:workflow-" + number, threadId: continuation.threadId },
+          ]),
+        );
+      } finally {
+        useContinuationLinks.setState({ links: [] });
+        await screen.unmount();
+        await page.viewport(1280, 900);
+      }
+    },
+  );
+  it.each(["latest", "message"] as const)(
+    "keeps workflow request and stage thread access independent for %s",
+    async (selection) => {
+      const project = useStore.getState().projects[0]!;
+      const continuation = captureContinuation({
+        kind: "workflow",
+        selection,
+        threadId: ThreadId.make("implementation"),
+        messageId: MessageId.make("answer"),
+        turnId: TurnId.make("turn"),
+        projectId: project.id,
+        workspaceRoot: project.cwd,
+        environmentId: "local",
+        profileId: null,
+        title: "Implementation",
+        completedAt: "2026-12-27T16:32:00Z",
+        originalRequest: "Refresh feeds concurrently",
+        result: "Added a worker pool",
+      });
+      useStore.setState({
+        threads: [
+          { id: continuation.threadId, projectId: project.id } as import("../../types").Thread,
+        ],
+      });
+      const screen = await renderWithQueryClient(
+        <WorkflowCreateDialog
+          open
+          projectId={project.id}
+          continuation={continuation}
+          destination="codeReview"
+          onOpenChange={() => {}}
+        />,
+      );
+      try {
+        await page.getByRole("button", { name: "Preview", exact: true }).click();
+        const preview = page.getByLabelText("Workflow input");
+        const include = page.getByRole("checkbox", { name: "Include original request" });
+        const access = page.getByRole("checkbox", { name: "Allow access to source thread" });
+        await expect.element(preview).toHaveTextContent(continuation.result);
+        await expect.element(access).toBeChecked();
+        if (selection === "message") {
+          await expect.element(include).not.toBeChecked();
+          await expect.element(preview).not.toHaveTextContent(continuation.originalRequest!);
+          await include.click();
+        }
+        await expect.element(include).toBeChecked();
+        await access.click();
+        await expect.element(preview).toHaveTextContent(continuation.originalRequest!);
+        expect(referencedThreadIds([preview.element().textContent!])).toEqual([]);
+        await include.click();
+        await expect.element(preview).not.toHaveTextContent(continuation.originalRequest!);
+        await expect.element(preview).toHaveTextContent(continuation.result);
+        await expect.element(access).not.toBeChecked();
+        expect(nativeApiMocks.createRun).not.toHaveBeenCalled();
+      } finally {
+        await screen.unmount();
+      }
+    },
+  );
+  it.each(continuationDestinations)(
+    "can reference a conversation without an initiating request in %s",
+    async (destination) => {
+      const project = useStore.getState().projects[0]!;
+      const continuation = captureContinuation({
+        kind: "conversation",
+        selection: "message",
+        threadId: ThreadId.make("conversation"),
+        messageId: MessageId.make("answer"),
+        turnId: TurnId.make("turn"),
+        projectId: project.id,
+        workspaceRoot: project.cwd,
+        environmentId: "local",
+        profileId: null,
+        title: "Upload",
+        completedAt: "2026-12-27T16:32:00Z",
+        originalRequest: null,
+        result:
+          "Retry failed parts. [Other](f5://thread/other) See https://github.com/other/repo/pull/91",
+      });
+      useStore.setState({
+        threads: [
+          { id: continuation.threadId, projectId: project.id } as import("../../types").Thread,
+        ],
+      });
+      const screen = await renderWithQueryClient(
+        <WorkflowCreateDialog
+          open
+          projectId={project.id}
+          continuation={continuation}
+          destination={destination}
+          onOpenChange={() => {}}
+        />,
+      );
+      try {
+        expect(page.getByText("Include original request").elements()).toHaveLength(0);
+        const access = page.getByRole("checkbox", { name: /Allow access to source thread/ });
+        await expect.element(access).toBeChecked();
+        if (destination === "codeReview") {
+          const post = page.getByRole("checkbox", { name: /Post merged review/ });
+          await expect.element(post).toBeDisabled();
+          await typeRequirementPrompt("Review PR #42");
+          await expect.element(post).toBeEnabled();
+        }
+        if (destination !== "document") {
+          await access.click();
+          await page.getByRole("button", { name: "Document", exact: true }).click();
+          await expect.element(access).not.toBeChecked();
+          await page
+            .getByRole("button", { name: WORKFLOW_TYPE_DIALOG_LABEL[destination], exact: true })
+            .click();
+        }
+        await page.getByRole("button", { name: /Start workflow/ }).click();
+        await vi.waitFor(() => expect(nativeApiMocks.createRun).toHaveBeenCalledTimes(1));
+        const { input } = nativeApiMocks.createRun.mock.calls[0]![0];
+        const prompt =
+          "reviewPrompt" in input
+            ? input.reviewPrompt
+            : "problemPrompt" in input
+              ? input.problemPrompt
+              : input.requirementPrompt;
+        if (destination === "codeReview") expect(prompt).toContain("Review PR #42");
+        expect(prompt).toContain(continuation.result);
+        expect(referencedThreadIds([prompt])).toEqual(
+          destination === "document" ? [continuation.threadId] : [],
+        );
+      } finally {
+        await screen.unmount();
+      }
+    },
+  );
+  it.each(["latest", "message"] as const)(
+    "reviews the %s response and recovers from an oversized brief",
+    async (selection) => {
+      const projectId = ProjectId.make("project-1"),
+        threadId = ThreadId.make("source");
+      const snapshot = captureContinuation({
+        kind: "conversation",
+        selection,
+        projectId,
+        threadId,
+        messageId: MessageId.make("response"),
+        turnId: TurnId.make("turn"),
+        title: "Retrying an interrupted upload",
+        profileId: null,
+        workspaceRoot: "/repo/project",
+        environmentId: "local",
+        completedAt: "2026-12-27T16:32:00Z",
+        result: "Yes, we can proceed.",
+        originalRequest: "Should we retry the upload? " + "a".repeat(24000),
+      });
+      useStore.setState({
+        threads: [
+          { id: threadId, projectId, detailsLoaded: false } as import("../../types").Thread,
+        ],
+      });
+      const close = vi.fn();
+      await page.viewport(1250, 940);
+      const screen = await renderWithQueryClient(
+        <WorkflowCreateDialog
+          open
+          projectId={projectId}
+          destination="document"
+          continuation={snapshot}
+          onOpenChange={close}
+        />,
+      );
+      try {
+        const include = page.getByText("Include original request");
+        await vi.waitFor(() =>
+          expect(createWorkflowButton().disabled).toBe(selection === "latest"),
+        );
+        if (selection === "message") await include.click();
+        await expect.element(page.getByText(/characters over the input limit/)).toBeVisible();
+        expect(createWorkflowButton().disabled).toBe(true);
+        await include.click();
+        await vi.waitFor(() => expect(createWorkflowButton().disabled).toBe(false));
+        await page.getByRole("button", { name: "Feature", exact: true }).click();
+        await typeRequirementPrompt("Focus on resumable uploads");
+        expect(document.body.textContent).not.toContain(snapshot.result);
+        const preview = page.getByRole("button", { name: "Preview", exact: true });
+        await preview.click();
+        const input = page.getByLabelText("Workflow input");
+        await expect.element(input).toHaveTextContent(snapshot.result);
+        await expect.element(input).toHaveTextContent("Focus on resumable uploads");
+        expect(page.getByRole("button", { name: "Remove", exact: true }).elements()).toHaveLength(
+          0,
+        );
+        expect(document.body.textContent).not.toContain("Latest completed response");
+        await preview.click();
+        await vi.waitFor(() => expect(document.body.textContent).not.toContain(snapshot.result));
+        await page.getByRole("button", { name: "Cancel" }).click();
+        expect(close).toHaveBeenCalledWith(false);
+        expect(nativeApiMocks.createRun).not.toHaveBeenCalled();
+      } finally {
+        await screen.unmount();
+        await page.viewport(1280, 900);
+      }
+    },
+  );
+  it("clears mentions, saved and pending uploads when the checkout changes in place", async () => {
+    const project = useStore.getState().projects[0]!;
+    const snapshot = captureContinuation({
+      kind: "conversation",
+      selection: "latest",
+      projectId: project.id,
+      threadId: ThreadId.make("source"),
+      messageId: MessageId.make("response"),
+      turnId: TurnId.make("turn"),
+      title: "Upload",
+      profileId: null,
+      workspaceRoot: project.cwd,
+      environmentId: "local",
+      completedAt: "2026-12-27T16:32:00Z",
+      result: "Use retries.",
+      originalRequest: null,
+    });
+    function Host() {
+      const [attached, setAttached] = useState(true);
+      return (
+        <WorkflowCreateDialog
+          open
+          projectId={project.id}
+          onOpenChange={() => {}}
+          continuation={attached ? snapshot : null}
+          onRemoveContinuation={() => setAttached(false)}
+        />
+      );
+    }
+    const screen = await renderWithQueryClient(<Host />);
+    let finishUpload: (() => void) | undefined;
+    try {
+      await typeRequirementPrompt("Keep the text");
+      const transfer = new DataTransfer();
+      writeFileTreeDragMention(transfer, {
+        projectId: project.id,
+        workspaceIdentity: workspaceIdentityForRoot(project.id, project.cwd),
+        relativePath: "docs/AGENTS.md",
+      });
+      getRequirementEditorSurface().dispatchEvent(
+        new DragEvent("drop", {
+          bubbles: true,
+          cancelable: true,
+          dataTransfer: transfer,
+        }),
+      );
+      await vi.waitFor(() =>
+        expect(document.querySelector("[data-composer-mention-chip]")).toBeTruthy(),
+      );
+      const file = new File(["png"], "image.png", { type: "image/png" });
+      pasteFilesOnRequirement([file]);
+      await expect
+        .element(page.getByRole("button", { name: "Remove " + FIRST_UPLOAD_PATH }))
+        .toBeVisible();
+      const second = "00000000-0000-4000-8000-000000000002";
+      nativeApiMocks.uploadAttachment.mockImplementationOnce(async (_, threadId, next) => {
+        await new Promise<void>((resolve) => {
+          finishUpload = resolve;
+        });
+        return uploadRecord(threadId, next, second);
+      });
+      pasteFilesOnRequirement([file]);
+      await vi.waitFor(() => expect(finishUpload).toBeDefined());
+      useStore.setState({ projects: [{ ...project, cwd: "/replacement" }] });
+      await expect.element(page.getByText(/file references were removed because/)).toBeVisible();
+      expect(nativeApiMocks.discardMaterialized).toHaveBeenCalledWith({
+        uploadIds: [FIRST_UPLOAD_ID],
+      });
+      finishUpload?.();
+      await vi.waitFor(() =>
+        expect(nativeApiMocks.discardMaterialized).toHaveBeenCalledWith({ uploadIds: [second] }),
+      );
+      expect(
+        document.querySelector("[data-composer-mention-chip],[data-slot=file-chip]"),
+      ).toBeNull();
+      expect(getRequirementEditorSurface().textContent).toContain("Keep the text");
+      nativeApiMocks.authorizeEntry.mockClear();
+      createWorkflowButton().click();
+      await vi.waitFor(() => expect(nativeApiMocks.createRun).toHaveBeenCalledOnce());
+      expect(nativeApiMocks.authorizeEntry).not.toHaveBeenCalled();
+      expect(nativeApiMocks.createWorkflow.mock.calls[0]?.[0].requirementPrompt).not.toMatch(
+        /attached_files|Use retries/,
+      );
+    } finally {
+      finishUpload?.();
+      await screen.unmount();
+    }
+  });
+
+  it("lets an ordinary draft close while submission is pending without closing another draft later", async () => {
+    const close = vi.fn();
+    let finish!: (value: { workflowId: string }) => void;
+    nativeApiMocks.createWorkflow.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const screen = await renderWithQueryClient(
+      <WorkflowCreateDialog open projectId={ProjectId.make("project-1")} onOpenChange={close} />,
+    );
+    try {
+      await typeRequirementPrompt("Create once");
+      createWorkflowButton().click();
+      await vi.waitFor(() => expect(finish).toBeDefined());
+      await page.getByRole("button", { name: "Cancel", exact: true }).click();
+      expect(close).toHaveBeenCalledWith(false);
+      finish({ workflowId: "created-once" });
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      expect(close).toHaveBeenCalledOnce();
+      expect(nativeApiMocks.createRun).toHaveBeenCalledOnce();
+    } finally {
+      await screen.unmount();
+    }
+  });
+  it("blocks a stale backend, retains context on rejection and closes on profile mismatch", async () => {
+    const projectId = ProjectId.make("project-1");
+    const continuation = captureContinuation({
+      kind: "conversation",
+      selection: "latest",
+      projectId,
+      threadId: ThreadId.make("source"),
+      messageId: MessageId.make("response"),
+      turnId: TurnId.make("turn"),
+      title: "Upload",
+      profileId: null,
+      workspaceRoot: "/repo/project",
+      environmentId: "local",
+      completedAt: "2026-12-27T16:32:00Z",
+      result: "Use retries.",
+      originalRequest: null,
+    });
+    const close = vi.fn();
+    const screen = await renderWithQueryClient(
+      <WorkflowCreateDialog
+        open
+        projectId={projectId}
+        destination="planning"
+        continuation={continuation}
+        onOpenChange={close}
+      />,
+    );
+    const previous = useStore.getState().backendGeneration;
+    try {
+      useStore.setState({ threadsHydrated: false, backendGeneration: (previous ?? 0) + 1 });
+      await vi.waitFor(() => expect(createWorkflowButton().disabled).toBe(true));
+      await vi.waitFor(() => expect(nativeApiMocks.getConfig).toHaveBeenCalled());
+      useStore.setState({ threadsHydrated: true });
+      await vi.waitFor(() => expect(createWorkflowButton().disabled).toBe(false));
+      nativeApiMocks.createWorkflow.mockRejectedValueOnce(new Error("Network disconnected"));
+      const start = createWorkflowButton();
+      start.click();
+      start.click();
+      await expect.element(page.getByText(/before retrying/)).toBeVisible();
+      expect(nativeApiMocks.createRun).toHaveBeenCalledTimes(1);
+      expect(close).not.toHaveBeenCalled();
+      await expect
+        .element(page.getByRole("checkbox", { name: /Allow access to source thread/ }))
+        .toBeDisabled();
+      expect(
+        referencedThreadIds([nativeApiMocks.createWorkflow.mock.calls[0]![0].requirementPrompt]),
+      ).toEqual([]);
+      await page.getByRole("button", { name: "Preview", exact: true }).click();
+      await expect
+        .element(page.getByLabelText("Workflow input"))
+        .toHaveTextContent(continuation.result);
+      useProfileState.setState({ mismatch: true });
+      await vi.waitFor(() => expect(close).toHaveBeenCalledWith(false));
+    } finally {
+      await screen.unmount();
+      useStore.setState({ backendGeneration: previous });
+      useProfileState.setState({ mismatch: false });
+    }
+  });
+  it("finalizes creation once even if navigation fails", async () => {
+    const close = vi.fn(),
+      created = vi.fn();
+    navigateMock.mockRejectedValueOnce(new Error("navigation failed"));
+    const screen = await renderWithQueryClient(
+      <WorkflowCreateDialog
+        open
+        projectId={ProjectId.make("project-1")}
+        onOpenChange={close}
+        onWorkflowCreated={created}
+      />,
+      {},
+    );
+    try {
+      await page.viewport(1320, 900);
+      await page.getByRole("button", { name: "Document", exact: true }).click();
+      await typeRequirementPrompt("Record why we chose queues");
+      const warning = vi.spyOn(toastManager, "add");
+      await page.getByRole("button", { name: /Start workflow/ }).click();
+      await vi.waitFor(() => expect(created).toHaveBeenCalledTimes(1));
+      expect(close).toHaveBeenCalledWith(false);
+      await vi.waitFor(() =>
+        expect(warning).toHaveBeenCalledWith(expect.objectContaining({ type: "warning" })),
+      );
+      expect(nativeApiMocks.createRun).toHaveBeenCalledTimes(1);
+    } finally {
+      await screen.unmount();
+    }
+  });
   it("creates an ADR with reader review and no implementation fields", async () => {
     const host = document.createElement("div");
     document.body.append(host);
@@ -2821,66 +3336,97 @@ describe("WorkflowCreateDialog", () => {
     }
   });
 
-  it("accepts an authorized internal file drag and rechecks it on submit", async () => {
-    const host = document.createElement("div");
-    document.body.append(host);
-    const screen = await renderWithQueryClient(
-      <WorkflowCreateDialog open projectId={"project-1" as ProjectId} onOpenChange={() => {}} />,
-      { container: host },
-    );
-
-    try {
-      // Allow the controlled editor to finish mounting before the synthetic drop.
-      await new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-      );
-      const transfer = new DataTransfer();
-      writeFileTreeDragMention(transfer, {
-        projectId: "project-1",
-        workspaceIdentity: workspaceIdentityForRoot("project-1", "/repo/project"),
-        relativePath: "docs/AGENTS.md",
-      });
-      getRequirementEditorSurface().dispatchEvent(
-        new DragEvent("drop", {
-          bubbles: true,
-          cancelable: true,
-          dataTransfer: transfer,
-        }),
+  it.each([true, false])(
+    "reports mention recheck failures on submit (dismissed=%s)",
+    async (dismissed) => {
+      const host = document.createElement("div");
+      document.body.append(host);
+      const screen = await renderWithQueryClient(
+        <WorkflowCreateDialog open projectId={"project-1" as ProjectId} onOpenChange={() => {}} />,
+        { container: host },
       );
 
-      await vi.waitFor(
-        () => {
-          expect(document.querySelectorAll("[data-composer-mention-chip]")).toHaveLength(1);
-        },
-        { timeout: 5_000 },
-      );
-      expect(nativeApiMocks.authorizeEntry).toHaveBeenCalledWith({
-        cwd: "/repo/project",
-        relativePath: "docs/AGENTS.md",
-        kind: "file",
-      });
+      try {
+        // Allow the controlled editor to finish mounting before the synthetic drop.
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        );
+        const transfer = new DataTransfer();
+        writeFileTreeDragMention(transfer, {
+          projectId: "project-1",
+          workspaceIdentity: workspaceIdentityForRoot("project-1", "/repo/project"),
+          relativePath: "docs/AGENTS.md",
+        });
+        getRequirementEditorSurface().dispatchEvent(
+          new DragEvent("drop", {
+            bubbles: true,
+            cancelable: true,
+            dataTransfer: transfer,
+          }),
+        );
 
-      nativeApiMocks.authorizeEntry.mockRejectedValueOnce(
-        new Error("File not found: docs/AGENTS.md"),
-      );
-      createWorkflowButton().click();
-      await vi.waitFor(() =>
-        expect(document.body.textContent).toContain("File not found: docs/AGENTS.md"),
-      );
-      expect(nativeApiMocks.createWorkflow).not.toHaveBeenCalled();
-      expect(document.querySelectorAll("[data-composer-mention-chip]")).toHaveLength(1);
+        await vi.waitFor(
+          () => {
+            expect(document.querySelectorAll("[data-composer-mention-chip]")).toHaveLength(1);
+          },
+          { timeout: 5_000 },
+        );
+        expect(nativeApiMocks.authorizeEntry).toHaveBeenCalledWith({
+          cwd: "/repo/project",
+          relativePath: "docs/AGENTS.md",
+          kind: "file",
+        });
 
-      createWorkflowButton().click();
-      await vi.waitFor(() => expect(nativeApiMocks.createWorkflow).toHaveBeenCalledTimes(1));
-      expect(nativeApiMocks.authorizeEntry).toHaveBeenCalledWith({
-        cwd: "/repo/project",
-        relativePath: "docs/AGENTS.md",
-      });
-    } finally {
-      await screen.unmount();
-      host.remove();
-    }
-  });
+        if (dismissed) {
+          const toast = vi.spyOn(toastManager, "add");
+          try {
+            let reject!: (reason: Error) => void;
+            nativeApiMocks.authorizeEntry.mockImplementationOnce(
+              () =>
+                new Promise((_, fail) => {
+                  reject = fail;
+                }),
+            );
+            createWorkflowButton().click();
+            await vi.waitFor(() => expect(reject).toBeDefined());
+            await page.getByRole("button", { name: "Cancel", exact: true }).click();
+            reject(new Error("File not found"));
+            await vi.waitFor(() =>
+              expect(toast).toHaveBeenCalledWith(
+                expect.objectContaining({
+                  type: "error",
+                  description: expect.stringContaining("File not found"),
+                }),
+              ),
+            );
+            expect(nativeApiMocks.createRun).not.toHaveBeenCalled();
+          } finally {
+            toast.mockRestore();
+          }
+          return;
+        }
+        nativeApiMocks.authorizeEntry.mockRejectedValueOnce(
+          new Error("File not found: docs/AGENTS.md"),
+        );
+        createWorkflowButton().click();
+        await vi.waitFor(() =>
+          expect(document.body.textContent).toContain("File not found: docs/AGENTS.md"),
+        );
+        expect(nativeApiMocks.createWorkflow).not.toHaveBeenCalled();
+        expect(document.querySelectorAll("[data-composer-mention-chip]")).toHaveLength(1);
+
+        createWorkflowButton().click();
+        await vi.waitFor(() => expect(nativeApiMocks.createWorkflow).toHaveBeenCalledTimes(1));
+        expect(nativeApiMocks.authorizeEntry).toHaveBeenCalledWith({
+          cwd: "/repo/project",
+          relativePath: "docs/AGENTS.md",
+        });
+      } finally {
+        await screen.unmount();
+        host.remove();
+      }
+    },
+  );
 
   it("preserves a dropped mention when the focus frame precedes the queued React render", async () => {
     const screen = await renderWithQueryClient(

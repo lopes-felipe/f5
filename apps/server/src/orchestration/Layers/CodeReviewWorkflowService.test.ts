@@ -1,3 +1,5 @@
+import { stoppedWorkflowTurn } from "../testUtils/stoppedWorkflowTurn.ts";
+import { continuedWorkflowPrompt, transferredContext } from "@t3tools/shared/workflowContinuation";
 import { applyArchiveTestCommand } from "../workflowArchive.testUtils.ts";
 import {
   CheckpointRef,
@@ -611,6 +613,22 @@ async function createHarness(
 
 describe("CodeReviewWorkflowService", () => {
   let harness: Awaited<ReturnType<typeof createHarness>> | null = null;
+
+  it("makes a stopped reviewer retryable without consuming partial output", async () => {
+    harness = await createHarness(makeReadModel({}));
+    await harness.start();
+    const base = makeWorkflow();
+    const workflow = makeWorkflow({
+      ...base,
+      reviewerA: { ...base.reviewerA, status: "running" },
+    });
+    const { thread, payload } = stoppedWorkflowTurn(workflow.reviewerA.threadId!, NOW);
+    harness.setSnapshot(makeReadModel({ workflow, threads: [makeThread(thread)] }));
+    const current = () => harness!.getSnapshot().codeReviewWorkflows[0]!.reviewerA;
+    await harness.emit(makeEvent("thread.session-set", payload));
+    await waitFor(() => current().status === "error");
+    expect(current().error).toContain("interrupted");
+  });
 
   afterEach(async () => {
     if (harness) {
@@ -3323,6 +3341,53 @@ describe("CodeReviewWorkflowService stage dispatch correlation", () => {
     expect(consolidation?.dispatchCommandId).toBe(mergeTurn?.commandId);
   });
 
+  it("keeps an interrupted consolidation failed when delivery acceptance arrives late", async () => {
+    const threadId = ThreadId.makeUnsafe("consolidation");
+    const base = runningReviewerWorkflow();
+    const workflow = makeWorkflow({
+      ...base,
+      reviewerA: {
+        ...base.reviewerA,
+        status: "completed",
+        pinnedTurnId: "turn-a",
+        pinnedAssistantMessageId: "assistant-a",
+      },
+      consolidation: {
+        ...base.consolidation,
+        threadId,
+        status: "running",
+        dispatchCommandId: DISPATCH_A,
+      },
+    });
+    const { thread } = stoppedWorkflowTurn(threadId, NOW);
+    const outcomes = await Effect.runPromise(Queue.unbounded<ProviderTurnDeliveryOutcome>());
+    harness = await createHarness(makeReadModel({}), {
+      getDeliveryByCommandId: () =>
+        Effect.succeed(acceptedDelivery(threadId, thread.latestTurn.turnId)),
+      providerTurnDeliveryWorker: makeDeliveryWorker({ outcomes: Stream.fromQueue(outcomes) }),
+    });
+    await harness.start();
+    const snapshot = snapshotWithReviewerATurn(workflow, "a");
+    harness.setSnapshot({ ...snapshot, threads: [...snapshot.threads, makeThread(thread)] });
+    await Effect.runPromise(
+      Queue.offer(outcomes, {
+        deliveryId: DISPATCH_A,
+        commandId: DISPATCH_A,
+        threadId,
+        state: "accepted",
+        detail: null,
+      }),
+    );
+    const current = () => harness!.getSnapshot().codeReviewWorkflows[0]!.consolidation;
+    await waitFor(
+      () =>
+        current().status !== "running" ||
+        harness!.dispatched.some((c) => c.type === "thread.turn.start"),
+    );
+    expect(current().error).toContain("interrupted");
+    expect(harness.dispatched.filter((c) => c.type === "thread.turn.start")).toHaveLength(0);
+  });
+
   it("completes the stage when its delivery is accepted after the turn already finished", async () => {
     const workflow = runningReviewerWorkflow(DISPATCH_A);
     let delivery: ProviderTurnDelivery = makeProviderTurnDelivery(
@@ -4282,6 +4347,45 @@ describe("CodeReviewWorkflowService pull request posting", () => {
     expect(reviewerTurn?.message.text).toContain(
       `F5 resolved the review target to pull request ${PULL_REQUEST.url}.`,
     );
+  });
+
+  it("never uses copied PR links or numbers as review or posting targets", async () => {
+    const copy = transferredContext({
+      kind: "investigation",
+      request: "See PR #99",
+      result: "Fixed in https://github.com/other/repo/pull/91",
+      omitted: [],
+    });
+    harness = await createHarness(makeReadModel({}), {
+      originRemoteUrl: "git@github.com:acme/app.git",
+    });
+    const input = {
+      projectId: ProjectId.makeUnsafe("project-1"),
+      title: "Code Review",
+      autoPost: true,
+      ...REVIEW_SLOTS,
+    };
+    await expect(
+      Effect.runPromise(
+        harness.service.createWorkflow({
+          ...input,
+          reviewPrompt: copy,
+        }),
+      ),
+    ).rejects.toThrow("Auto-post needs a GitHub pull request");
+    await Effect.runPromise(
+      harness.service.createWorkflow({
+        ...input,
+        reviewPrompt: continuedWorkflowPrompt(
+          "Review PR #42\n\n[Source thread](f5://thread/source)",
+          copy,
+        ),
+      }),
+    );
+    expect(harness.getSnapshot().codeReviewWorkflows[0]?.pullRequest).toEqual(PULL_REQUEST);
+    const turn = harness.dispatched.find((command) => command.type === "thread.turn.start");
+    expect(turn?.message.text).toContain(copy);
+    expect(turn?.message.text).toContain("Only the new instructions");
   });
 
   it("resolves shorthand PR numbers against the GitHub origin remote", async () => {

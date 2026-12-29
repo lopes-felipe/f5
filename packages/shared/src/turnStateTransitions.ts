@@ -19,7 +19,11 @@ export function canRepairErroredTurnFromSuccessfulSettlement(
 /** Keep live push settlement identical to the authoritative read model. */
 export function projectLatestTurnSession(
   previous: OrchestrationLatestTurn | null,
-  payload: { readonly session: OrchestrationSession; readonly settledTurnId?: TurnId | undefined },
+  payload: {
+    readonly session: OrchestrationSession;
+    readonly settledTurnId?: TurnId | undefined;
+    readonly settledTurnOutcome?: "interrupted" | undefined;
+  },
 ): OrchestrationLatestTurn | null {
   const { session, settledTurnId } = payload;
   if (session.status === "running" && session.activeTurnId !== null) {
@@ -40,7 +44,7 @@ export function projectLatestTurnSession(
   if (!previous) return previous;
   const state =
     session.status === "ready"
-      ? "completed"
+      ? (settledTurnId && payload.settledTurnOutcome) || "completed"
       : session.status === "error"
         ? "error"
         : session.status === "stopped"

@@ -254,6 +254,7 @@ export {
   OrchestrationThreadActivityCursor,
   OrchestrationThreadDetails,
   OrchestrationThreadHistoryPage,
+  CompletedReply,
   OrchestrationThreadPeek,
   OrchestrationThreadPeeks,
   OrchestrationThreadTailDetails,

@@ -163,6 +163,9 @@ import { ProjectionTurnRepository } from "../../persistence/Services/ProjectionT
 import { makeOperationGate } from "../../provider/operationGate.ts";
 import {
   makeWorkflowStageDispatchResolver,
+  isInterruptedStageSettlement,
+  stageDispatchAllowsTurn,
+  STAGE_INTERRUPTED,
   STARTUP_DISPATCH_RECHECK_TIMEOUT,
 } from "../workflowStageDispatch.ts";
 import {
@@ -5360,6 +5363,33 @@ export const makeWorkflowService = Effect.gen(function* () {
     );
   });
 
+  // Stop can be projected before the workflow service persists its stage error.
+  // A reused thread may still show a previous attempt while its next delivery is pending.
+  const interruptedAttempt = (
+    thread: OrchestrationThread | null | undefined,
+    startedAt: string,
+    commandId?: CommandId | null,
+  ) =>
+    Effect.gen(function* () {
+      const turn = thread?.latestTurn;
+      if (
+        !thread ||
+        turn?.state !== "interrupted" ||
+        turn.requestedAt < startedAt ||
+        hasRunningSessionTurn(thread)
+      )
+        return false;
+      if (commandId) {
+        const dispatch = yield* resolveStageDispatch(commandId);
+        return stageDispatchAllowsTurn(dispatch, turn.turnId);
+      }
+      if (providerTurnDeliveryRepository._tag === "None") return true;
+      const delivery = yield* providerTurnDeliveryRepository.value.getLatestByThread(thread.id);
+      return (
+        !delivery || (delivery.state === "accepted" && delivery.providerTurnId === turn.turnId)
+      );
+    });
+
   const reconcileStuckWorkflow = (workflow: PlanningWorkflow, snapshot: OrchestrationReadModel) =>
     Effect.gen(function* () {
       if (isDeletedWorkflow(workflow) || isArchivedWorkflow(workflow)) {
@@ -5574,14 +5604,19 @@ export const makeWorkflowService = Effect.gen(function* () {
             (stage === "reader" ? readerPass.readerThreadId : reconciledWorkflow.merge.threadId),
         );
         // Only audit a stage that was already running when reconciliation began.
+        const startedAt =
+          stage === "reader" ? readerPass.readerStartedAt : readerPass.polishRequestedAt;
+        const interrupted = yield* interruptedAttempt(thread, startedAt ?? readerPass.updatedAt);
         if (
           workflow.readerPass?.status === readerPass.status &&
-          isSessionUnavailableForReconciliation(thread)
+          (interrupted || isSessionUnavailableForReconciliation(thread))
         ) {
           reconciledWorkflow = markReaderPassError(
             reconciledWorkflow,
             stage,
-            `${stage === "reader" ? "Reader review" : "Polish"} session is unavailable; retry the failed stage.`,
+            interrupted
+              ? STAGE_INTERRUPTED
+              : `${stage === "reader" ? "Reader review" : "Polish"} session is unavailable; retry the failed stage.`,
             updatedAt,
           );
           yield* upsertWorkflow(reconciledWorkflow);
@@ -5599,24 +5634,28 @@ export const makeWorkflowService = Effect.gen(function* () {
           dispatchedRevisions?.has(branch.authorThreadId) ||
           (baselineBranch.status !== branch.status &&
             (branch.status === "authoring" || branch.status === "revising"));
+        const auditAuthor =
+          (branch.status === "authoring" || branch.status === "revising") && !startedBranchThisPass;
+        const authorInterrupted =
+          auditAuthor && (yield* interruptedAttempt(authorThread, branch.updatedAt));
         if (
-          (branch.status === "authoring" || branch.status === "revising") &&
-          !startedBranchThisPass &&
-          isSessionUnavailableForReconciliation(authorThread)
+          auditAuthor &&
+          (authorInterrupted || isSessionUnavailableForReconciliation(authorThread))
         ) {
           reconciledWorkflow = markBranchError(reconciledWorkflow, branchId, {
-            error:
-              branch.error ??
-              (authorThread?.session?.lastError
-                ? formatSessionError(
-                    authorThread.session,
-                    branch.status === "revising"
-                      ? "Revision session was not running during reconciliation."
-                      : "Authoring session was not running during reconciliation.",
-                  )
-                : branch.status === "revising"
-                  ? "Revision session was not running during reconciliation."
-                  : "Authoring session was not running during reconciliation."),
+            error: authorInterrupted
+              ? STAGE_INTERRUPTED
+              : (branch.error ??
+                (authorThread?.session?.lastError
+                  ? formatSessionError(
+                      authorThread.session,
+                      branch.status === "revising"
+                        ? "Revision session was not running during reconciliation."
+                        : "Authoring session was not running during reconciliation.",
+                    )
+                  : branch.status === "revising"
+                    ? "Revision session was not running during reconciliation."
+                    : "Authoring session was not running during reconciliation.")),
             stage: branch.status === "revising" ? "revision" : "authoring",
             updatedAt,
           });
@@ -5639,16 +5678,19 @@ export const makeWorkflowService = Effect.gen(function* () {
           const reviewThread = latestSnapshot.threads.find(
             (thread) => thread.id === review.threadId,
           );
-          if (!startedReviewThisPass && isSessionUnavailableForReconciliation(reviewThread)) {
-            const error =
-              review.error ??
-              (reviewThread?.session?.lastError
-                ? formatSessionError(
-                    reviewThread.session,
-                    "Review session was not running during reconciliation.",
-                  )
-                : (legacyReviewErrors.get(branchId) ??
-                  "Review session was not running during reconciliation."));
+          if (startedReviewThisPass) continue;
+          const interrupted = yield* interruptedAttempt(reviewThread, review.updatedAt);
+          if (interrupted || isSessionUnavailableForReconciliation(reviewThread)) {
+            const error = interrupted
+              ? STAGE_INTERRUPTED
+              : (review.error ??
+                (reviewThread?.session?.lastError
+                  ? formatSessionError(
+                      reviewThread.session,
+                      "Review session was not running during reconciliation.",
+                    )
+                  : (legacyReviewErrors.get(branchId) ??
+                    "Review session was not running during reconciliation.")));
             reconciledWorkflow = markPlanningReviewError(
               reconciledWorkflow,
               branchId,
@@ -5675,10 +5717,16 @@ export const makeWorkflowService = Effect.gen(function* () {
         const mergeThread = reconciledWorkflow.merge.threadId
           ? latestSnapshot.threads.find((thread) => thread.id === reconciledWorkflow.merge.threadId)
           : null;
-        if (isSessionUnavailableForReconciliation(mergeThread)) {
+        const interrupted = yield* interruptedAttempt(
+          mergeThread,
+          reconciledWorkflow.merge.updatedAt,
+        );
+        if (interrupted || isSessionUnavailableForReconciliation(mergeThread)) {
           reconciledWorkflow = markMergeError(
             reconciledWorkflow,
-            "Merge session was not running during reconciliation.",
+            interrupted
+              ? STAGE_INTERRUPTED
+              : "Merge session was not running during reconciliation.",
             updatedAt,
           );
           yield* upsertWorkflow(reconciledWorkflow);
@@ -5712,16 +5760,24 @@ export const makeWorkflowService = Effect.gen(function* () {
           )).blocked
         )
           return;
+        const interrupted = yield* interruptedAttempt(
+          implementationThread,
+          reconciledWorkflow.implementation.updatedAt,
+          commandId,
+        );
         if (
           delivery?.state !== "pending" &&
           delivery?.state !== "sending" &&
-          isSessionUnavailableForReconciliation(implementationThread, {
-            allowCompletedTurn: true,
-          })
+          (interrupted ||
+            isSessionUnavailableForReconciliation(implementationThread, {
+              allowCompletedTurn: true,
+            }))
         ) {
           reconciledWorkflow = markImplementationError(
             reconciledWorkflow,
-            "Implementation session was not running during reconciliation.",
+            interrupted
+              ? STAGE_INTERRUPTED
+              : "Implementation session was not running during reconciliation.",
             updatedAt,
             "implementation",
           );
@@ -5736,7 +5792,9 @@ export const makeWorkflowService = Effect.gen(function* () {
         const codeReviewThread = latestSnapshot.threads.find(
           (thread) => thread.id === review.threadId,
         );
+        const interrupted = yield* interruptedAttempt(codeReviewThread, review.updatedAt);
         if (
+          interrupted ||
           isSessionUnavailableForReconciliation(codeReviewThread, {
             allowCompletedTurn: true,
           })
@@ -5744,7 +5802,9 @@ export const makeWorkflowService = Effect.gen(function* () {
           reconciledWorkflow = markCodeReviewError(
             reconciledWorkflow,
             review.threadId,
-            "Code review session was not running during reconciliation.",
+            interrupted
+              ? STAGE_INTERRUPTED
+              : "Code review session was not running during reconciliation.",
             updatedAt,
           );
           yield* upsertWorkflow(reconciledWorkflow);
@@ -5882,6 +5942,7 @@ export const makeWorkflowService = Effect.gen(function* () {
         ) {
           let current = document;
           if (event.type === "thread.session-set") {
+            const interrupted = isInterruptedStageSettlement(event.payload, snapshot);
             if (
               current.merge.status === "merged" ||
               current.readerPass?.readerThreadId === threadId ||
@@ -5894,11 +5955,20 @@ export const makeWorkflowService = Effect.gen(function* () {
               );
             }
             if (
-              event.payload.session.status === "error" &&
+              (event.payload.session.status === "error" || interrupted) &&
               current.merge.status === "merged" &&
               current.readerPass
             ) {
               const stage = threadId === current.readerPass.readerThreadId ? "reader" : "polish";
+              if (interrupted) {
+                const startedAt =
+                  stage === "reader"
+                    ? current.readerPass.readerStartedAt
+                    : current.readerPass.polishRequestedAt;
+                const thread = snapshot.threads.find((entry) => entry.id === threadId);
+                if (!(yield* interruptedAttempt(thread, startedAt ?? current.readerPass.updatedAt)))
+                  return;
+              }
               if (stage === "polish" && current.readerPass.status !== "polishing") return;
               if (
                 stage === "reader" &&
@@ -5908,7 +5978,9 @@ export const makeWorkflowService = Effect.gen(function* () {
               const failed = markReaderPassError(
                 current,
                 stage,
-                formatSessionError(event.payload.session, `${stage} failed.`),
+                interrupted
+                  ? STAGE_INTERRUPTED
+                  : formatSessionError(event.payload.session, `${stage} failed.`),
                 event.occurredAt,
               );
               yield* upsertWorkflow(failed);
@@ -6355,7 +6427,11 @@ export const makeWorkflowService = Effect.gen(function* () {
             event.payload.threadId,
           );
 
-          if (event.payload.session.status !== "error") {
+          const interrupted = isInterruptedStageSettlement(event.payload, readModel);
+          const stoppedThread = interrupted
+            ? readModel.threads.find((thread) => thread.id === event.payload.threadId)
+            : undefined;
+          if (!interrupted && event.payload.session.status !== "error") {
             if (
               implementationMatch?.workflow.implementation &&
               (event.payload.session.status === "ready" ||
@@ -6433,6 +6509,12 @@ export const makeWorkflowService = Effect.gen(function* () {
             const reviewThread = readModel.threads.find(
               (thread) => thread.id === event.payload.threadId,
             );
+            if (
+              interrupted &&
+              (review?.status !== "running" ||
+                !(yield* interruptedAttempt(reviewThread, review.updatedAt)))
+            )
+              return;
             const acceptedFailedTurn =
               reviewThread?.latestTurn?.state === "error" &&
               reviewThread.latestTurn.requestedAt >= (review?.updatedAt ?? event.occurredAt);
@@ -6468,7 +6550,9 @@ export const makeWorkflowService = Effect.gen(function* () {
               baseWorkflow,
               reviewMatch.branchId,
               event.payload.threadId,
-              formatSessionError(event.payload.session, "Review failed."),
+              interrupted
+                ? STAGE_INTERRUPTED
+                : formatSessionError(event.payload.session, "Review failed."),
               event.occurredAt,
             );
             yield* upsertWorkflow(failedReviewWorkflow);
@@ -6492,7 +6576,10 @@ export const makeWorkflowService = Effect.gen(function* () {
             if (branch.status !== "authoring" && branch.status !== "revising") {
               return;
             }
+            if (interrupted && !(yield* interruptedAttempt(stoppedThread, branch.updatedAt)))
+              return;
             if (
+              !interrupted &&
               branch.status === "authoring" &&
               isRetryableSessionError(event.payload.session) &&
               branch.retryCount < MAX_AUTO_RETRY_ATTEMPTS
@@ -6559,7 +6646,9 @@ export const makeWorkflowService = Effect.gen(function* () {
 
             yield* upsertWorkflow(
               markBranchError(baseWorkflow, authorMatch.branchId, {
-                error: formatSessionError(event.payload.session, "Authoring failed."),
+                error: interrupted
+                  ? STAGE_INTERRUPTED
+                  : formatSessionError(event.payload.session, "Authoring failed."),
                 stage: branch.status === "revising" ? "revision" : "authoring",
                 updatedAt: event.occurredAt,
               }),
@@ -6569,6 +6658,22 @@ export const makeWorkflowService = Effect.gen(function* () {
 
           if (implementationMatch) {
             const baseWorkflow = yield* applyTurnCost(implementationMatch.workflow);
+            if (interrupted) {
+              const implementation = baseWorkflow.implementation;
+              if (implementation?.status !== "implementing") return;
+              const dispatch = yield* resolveStageDispatch(
+                implementation.implementationDispatchCommandId,
+              );
+              if (
+                dispatch.kind === "pending" ||
+                (dispatch.kind === "turn" && dispatch.turnId !== event.payload.settledTurnId)
+              )
+                return;
+              yield* upsertWorkflow(
+                markImplementationError(baseWorkflow, STAGE_INTERRUPTED, event.occurredAt),
+              );
+              return;
+            }
             if (
               baseWorkflow.implementation &&
               baseWorkflow.implementation.status === "implementing" &&
@@ -6641,6 +6746,13 @@ export const makeWorkflowService = Effect.gen(function* () {
               (entry) => entry.threadId === event.payload.threadId,
             );
             if (
+              interrupted &&
+              (review?.status !== "running" ||
+                !(yield* interruptedAttempt(stoppedThread, review.updatedAt)))
+            )
+              return;
+            if (
+              !interrupted &&
               review?.status === "running" &&
               isRetryableSessionError(event.payload.session) &&
               review.retryCount < MAX_AUTO_RETRY_ATTEMPTS
@@ -6718,7 +6830,9 @@ export const makeWorkflowService = Effect.gen(function* () {
               markCodeReviewError(
                 baseWorkflow,
                 event.payload.threadId,
-                formatSessionError(event.payload.session, "Code review failed."),
+                interrupted
+                  ? STAGE_INTERRUPTED
+                  : formatSessionError(event.payload.session, "Code review failed."),
                 event.occurredAt,
               ),
             );
@@ -6726,10 +6840,18 @@ export const makeWorkflowService = Effect.gen(function* () {
           }
 
           if (mergeMatch) {
+            if (
+              interrupted &&
+              (mergeMatch.workflow.merge.status !== "in_progress" ||
+                !(yield* interruptedAttempt(stoppedThread, mergeMatch.workflow.merge.updatedAt)))
+            )
+              return;
             yield* upsertWorkflow(
               markMergeError(
                 yield* applyTurnCost(mergeMatch.workflow),
-                formatSessionError(event.payload.session, "Merge failed."),
+                interrupted
+                  ? STAGE_INTERRUPTED
+                  : formatSessionError(event.payload.session, "Merge failed."),
                 event.occurredAt,
               ),
             );
@@ -7015,28 +7137,28 @@ export const makeWorkflowService = Effect.gen(function* () {
       );
 
       // Authoring turns start in author order.
-      const outcomes: Array<{ ok: true } | { ok: false; error: string }> = [];
+      let workflowWithAuthoring = workflow;
       for (const branch of planningBranches(workflow)) {
-        outcomes.push(
-          yield* startAuthoringTurn({
-            orchestrationEngine,
-            workflow,
-            branch,
-            createdAt: new Date().toISOString(),
-          }).pipe(
-            Effect.match({
-              onFailure: (error) => ({ ok: false as const, error: String(error) }),
-              onSuccess: () => ({ ok: true as const }),
-            }),
-          ),
+        // Startup recovery compares the durable turn request with this attempt's start.
+        const createdAt = new Date().toISOString();
+        const outcome = yield* startAuthoringTurn({
+          orchestrationEngine,
+          workflow,
+          branch,
+          createdAt,
+        }).pipe(
+          Effect.match({
+            onFailure: (error) => ({ ok: false as const, error: String(error) }),
+            onSuccess: () => ({ ok: true as const }),
+          }),
+        );
+        workflowWithAuthoring = updateAuthoringBranch(
+          workflowWithAuthoring,
+          branch.branchId,
+          createdAt,
+          outcome,
         );
       }
-
-      const workflowWithAuthoring = planningBranches(workflow).reduce(
-        (next, branch, index) =>
-          updateAuthoringBranch(next, branch.branchId, new Date().toISOString(), outcomes[index]!),
-        workflow,
-      );
       yield* upsertWorkflow(workflowWithAuthoring);
       if (input.title === undefined) {
         yield* titleGenerationWorker.enqueue({
@@ -7481,6 +7603,16 @@ export const makeWorkflowService = Effect.gen(function* () {
       }
       for (const { threadId, delivery } of deliveries) {
         if (!delivery || delivery.state === "abandoned") continue;
+        // Acceptance confirms delivery, not success. Only a matching settled Stop
+        // permits a fresh dispatch here. Leave active and unrelated receipts alone.
+        const thread = snapshot.threads.find((entry) => entry.id === threadId);
+        if (
+          delivery.state === "accepted" &&
+          thread?.latestTurn?.state === "interrupted" &&
+          delivery.providerTurnId === thread.latestTurn.turnId &&
+          !hasRunningSessionTurn(thread)
+        )
+          continue;
         // A branch that failed while condensing already has its revision saved. An accepted
         // delivery with no turn still running is a settled attempt whose result was unusable,
         // so Retry resets the condense attempts instead of waiting on it.
@@ -7551,12 +7683,11 @@ export const makeWorkflowService = Effect.gen(function* () {
             return "fresh";
         }
       };
+      // Retry reuses this delivery. Stop still belongs to the original attempt.
       const acceptedStageRequestedAt = (threadId: ThreadId, fallback: string) =>
-        isDocumentWorkflow(workflow)
-          ? (deliveryCreatedAtByThread.get(threadId) ??
-            snapshot.threads.find((thread) => thread.id === threadId)?.latestTurn?.requestedAt ??
-            fallback)
-          : updatedAt;
+        deliveryCreatedAtByThread.get(threadId) ??
+        snapshot.threads.find((thread) => thread.id === threadId)?.latestTurn?.requestedAt ??
+        fallback;
       const markAcceptedMergeStarted = (current: PlanningWorkflow, threadId: ThreadId) => ({
         ...markMergeStarted(
           current,
@@ -7616,7 +7747,7 @@ export const makeWorkflowService = Effect.gen(function* () {
                   error: null,
                   retryCount: 0,
                   lastRetryAt: null,
-                  updatedAt,
+                  updatedAt: acceptedStageRequestedAt(threadId, review.updatedAt),
                 }
               : review,
           ),
@@ -7643,7 +7774,10 @@ export const makeWorkflowService = Effect.gen(function* () {
                 error: null,
                 retryCount: 0,
                 lastRetryAt: null,
-                updatedAt,
+                updatedAt:
+                  deliveryMode(threadId) === "accepted"
+                    ? acceptedStageRequestedAt(threadId, review.updatedAt)
+                    : updatedAt,
               }
             : review,
         );
