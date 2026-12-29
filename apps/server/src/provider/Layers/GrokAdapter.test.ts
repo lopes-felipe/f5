@@ -921,15 +921,20 @@ rootIt.live(
         "message",
       );
       // Agent output that arrives during the settle wait overtakes the notice.
-      const overtaken = yield* runTurn(
-        { T3_ACP_PROMPT_RESPONSE_TEXT: notice, F5_ACP_POST_PROMPT_WAKE_MS: "400" },
-        "agy-native-notice-overtaken",
-      );
-      assert.equal(overtaken.errors.length, 0);
-      assert.equal(
-        (overtaken.completed.at(-1)?.payload as { state?: string } | undefined)?.state,
-        "completed",
-      );
+      for (const [type, text] of [
+        ["timed", notice],
+        ["untimed", "⚠ Third-party model quota exceeded."],
+      ] as const) {
+        const overtaken = yield* runTurn(
+          { T3_ACP_PROMPT_RESPONSE_TEXT: text, F5_ACP_POST_PROMPT_WAKE_MS: "400" },
+          "agy-native-notice-overtaken-" + type,
+        );
+        assert.equal(overtaken.errors.length, 0);
+        assert.equal(
+          (overtaken.completed.at(-1)?.payload as { state?: string } | undefined)?.state,
+          "completed",
+        );
+      }
       // A typed quota stop with no reset: the terminal carries the same limit, so ingestion can
       // resolve its reset from the account afterwards.
       const typed = yield* runTurn(

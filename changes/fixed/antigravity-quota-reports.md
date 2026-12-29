@@ -1,0 +1,1 @@
+- Handle Antigravity informational quota groups without inventing a percentage, and distinguish depleted prepaid balances from temporary quota limits.

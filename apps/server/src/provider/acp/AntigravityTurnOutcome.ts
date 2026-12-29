@@ -62,8 +62,36 @@ const RESET_DELAY =
 // The agent's own notice for a quota error, the last line of the turn's text. A real notice is
 // well under this; the cap bounds the regex on arbitrary model output.
 const MAX_NOTICE_CHARS = 512;
-const QUOTA_NOTICE =
-  /^\s*⚠️?\s*([^\n]*\bquota\b[^\n]*?)\s*Resets in ((?:\d+h)?(?:\d+m)?(?:\d+(?:\.\d+)?s)?)\.?\s*$/i;
+const INDIVIDUAL_QUOTA_NOTICE =
+  /^Individual quota reached\.(?: Please upgrade your subscription to increase your limits\.)? Resets in ((?:\d+h)?(?:\d+m)?(?:\d+(?:\.\d+)?s)?)\.?$/i;
+const NAMED_QUOTA_NOTICE =
+  /^(prepaid (?:credit )?balance (?:is )?(?:exhausted|depleted|insufficient|too low)|(?:5[- ]hour (?:usage limit|quota)|third[- ]party (?:model )?quota) (?:is )?(?:exhausted|reached|exceeded))\.?(?: Resets in ([\dhms.]+?))?\.?$/i;
+const NOTICE_DURATION = /^(?:\d+h)?(?:\d+m)?(?:\d+(?:\.\d+)?s)?$/;
+function quotaFailure(message: string): AntigravityTurnFailure | undefined {
+  if (
+    /\bprepaid (?:credit )?balance (?:is )?(?:exhausted|depleted|insufficient|too low)\b/i.test(
+      message,
+    )
+  )
+    return {
+      class: "provider_error",
+      message: "Antigravity prepaid balance is insufficient.",
+      retryable: false,
+      code: "PREPAID_BALANCE",
+    };
+  if (
+    /\b(?:5[- ]hour (?:usage limit|quota)|third[- ]party (?:model )?quota) (?:is )?(?:exhausted|reached|exceeded)\b/i.test(
+      message,
+    )
+  )
+    return {
+      class: "usage_limit",
+      message: QUOTA_MESSAGE,
+      code: "QUOTA_EXHAUSTED",
+      retryable: true,
+    };
+  return undefined;
+}
 const QUOTA_MESSAGE = "You have reached your Antigravity quota for this period.";
 // The harness writes the error step around when it ends the turn; give the commit time to land.
 const NOTICE_SETTLE_POLLS = 10;
@@ -233,12 +261,18 @@ export function parseAntigravityQuotaNotice(
   receivedAt: string,
 ): AntigravityTurnFailure | undefined {
   const line = trailingNoticeLine(text);
-  const match = line === undefined ? null : QUOTA_NOTICE.exec(line);
-  const duration = match?.[2];
-  if (!duration) return undefined;
+  const warning = line && /^⚠️?[^\S\n]*([^\r\n]+)$/.exec(line.trim())?.[1];
+  if (!warning) return undefined;
+  const named = NAMED_QUOTA_NOTICE.exec(warning);
+  const failure = named?.[1] ? quotaFailure(named[1]) : undefined;
+  if (failure?.class === "provider_error") return { ...failure, evidence: "message" };
+  const duration = named ? named[2] : INDIVIDUAL_QUOTA_NOTICE.exec(warning)?.[1];
+  if (!duration || !NOTICE_DURATION.test(duration))
+    return failure ? { ...failure, evidence: "message" } : undefined;
   const receivedMs = Date.parse(receivedAt);
   const delayMs = goDurationMs(duration);
-  if (!Number.isFinite(receivedMs) || !(delayMs > 0)) return undefined;
+  if (!Number.isFinite(receivedMs) || !(delayMs > 0))
+    return failure ? { ...failure, evidence: "message" } : undefined;
   const resetMs = receivedMs + delayMs;
   return makeProviderFailure({
     class: "usage_limit",
@@ -289,6 +323,15 @@ function turnFailure(
   const bytes = payload ?? new Uint8Array();
   const text = new TextDecoder().decode(bytes);
   const apiError = apiErrorFrom(text, bytes);
+  const classified =
+    (apiError && quotaFailure(apiError.message)) ??
+    (unrecognizedErrors ? quotaFailure(text) : undefined);
+  if (classified) {
+    const failure = apiError ? { ...classified, message: apiError.message.trim() } : classified;
+    return failure.class === "usage_limit"
+      ? makeProviderFailure({ ...failure, resetAt: resetAtFrom(text, now) ?? null })
+      : failure;
+  }
   if (stopReason === "refusal" || QUOTA_EXHAUSTED.test(text)) {
     return makeProviderFailure({
       class: "usage_limit",

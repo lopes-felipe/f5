@@ -1,0 +1,1 @@
+- Antigravity now checks the file path in `edit_file` requests before automatically approving an edit and shows the edit in the tool list.
