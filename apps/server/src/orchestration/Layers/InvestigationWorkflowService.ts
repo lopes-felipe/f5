@@ -44,7 +44,6 @@ import {
   buildInvestigationPrompt,
   buildInvestigationSelfReviewPrompt,
   buildBudgetedInvestigationSynthesisPrompt,
-  buildInvestigationSynthesisPrompt,
   type InvestigationSynthesisContributionInput,
   investigationSynthesisShareAtCreation,
 } from "../investigationWorkflowPrompts.ts";
@@ -62,6 +61,7 @@ import {
   isLatestTurnFinishedAndConsumable,
   latestAssistantFeedback,
   nextWorkflowSlug,
+  reviewFeedbackForPinnedTurn,
   WORKFLOW_FAN_IN_MIN_ARTIFACT_CHARS,
   WORKFLOW_MAX_ACTIVE_REVIEW_TURNS,
   WORKFLOW_RENDERED_MESSAGE_CHAR_LIMIT,
@@ -658,7 +658,7 @@ function investigationPromptInvariant(
 }
 
 function synthesisShareMessage(investigatorCount: number, share: number): string {
-  return `${investigatorCount} investigators leave ${Math.max(0, share)} characters per report; start a new investigation with fewer investigators or a shorter problem statement.`;
+  return `${investigatorCount} investigators leave ${Math.max(0, share)} characters per report; start a new investigation with ${investigatorCount > 2 ? "fewer investigators or " : ""}a shorter problem statement.`;
 }
 
 function startInvestigationTurn(input: {
@@ -841,26 +841,18 @@ function prepareSynthesisPrompt(input: {
     retry: input.retry,
     contributions: input.contributions,
   };
-  let prompt: string;
-  if (workflowUsesMesh(input.contributions.length)) {
-    const budgeted = buildBudgetedInvestigationSynthesisPrompt({
-      ...promptInput,
-      maxRenderedChars: WORKFLOW_RENDERED_MESSAGE_CHAR_LIMIT,
-    });
-    if (
-      budgeted.smallestExcerpt !== null &&
-      budgeted.smallestExcerpt < WORKFLOW_FAN_IN_MIN_ARTIFACT_CHARS
-    ) {
-      return Effect.fail(
-        new OrchestrationCommandInvariantError({
-          commandType: "workflow.turn.start",
-          detail: synthesisShareMessage(input.contributions.length, budgeted.smallestExcerpt),
-        }),
-      );
-    }
-    prompt = budgeted.prompt;
-  } else {
-    prompt = buildInvestigationSynthesisPrompt(promptInput);
+  // A retry cannot shrink finished reports, so runs of any size excerpt them to fit.
+  const { prompt, smallestExcerpt } = buildBudgetedInvestigationSynthesisPrompt({
+    ...promptInput,
+    maxRenderedChars: WORKFLOW_RENDERED_MESSAGE_CHAR_LIMIT,
+  });
+  if (smallestExcerpt !== null && smallestExcerpt < WORKFLOW_FAN_IN_MIN_ARTIFACT_CHARS) {
+    return Effect.fail(
+      new OrchestrationCommandInvariantError({
+        commandType: "workflow.turn.start",
+        detail: synthesisShareMessage(input.contributions.length, smallestExcerpt),
+      }),
+    );
   }
   const promptError = investigationPromptInvariant(prompt, "Investigation synthesis");
   if (promptError) return Effect.fail(promptError);
@@ -897,15 +889,38 @@ function startSynthesisTurn(input: {
   });
 }
 
+/**
+ * A stage's report. An agent that submits it as a plan (for example via ExitPlanMode) often
+ * ends with a short summary, so a longer plan captured for the pinned turn wins over that
+ * message. Stages with nothing on the pinned turn fall back to the thread's latest reply.
+ */
+function stageReport(
+  thread: OrchestrationReadModel["threads"][number],
+  turnId: string | null,
+  messageId: string | null,
+  combinedReasoningHeading: string,
+): string | null {
+  const options = { combinedReasoningHeading };
+  return (
+    (
+      reviewFeedbackForPinnedTurn(thread, turnId, messageId, options) ??
+      latestAssistantFeedback(thread, messageId, options)
+    )?.text ?? null
+  );
+}
+
 function investigationReport(
   snapshot: OrchestrationReadModel,
   investigator: InvestigationInvestigator,
 ): string | null {
   const thread = snapshot.threads.find((entry) => entry.id === investigator.investigationThreadId);
   return thread
-    ? (latestAssistantFeedback(thread, investigator.investigationMessageId, {
-        combinedReasoningHeading: "Investigation reasoning",
-      })?.text ?? null)
+    ? stageReport(
+        thread,
+        investigator.investigationTurnId,
+        investigator.investigationMessageId,
+        "Investigation reasoning",
+      )
     : null;
 }
 
@@ -917,11 +932,7 @@ function crossReviewReport(
     return null;
   }
   const thread = snapshot.threads.find((entry) => entry.id === view.threadId);
-  return thread
-    ? (latestAssistantFeedback(thread, view.messageId, {
-        combinedReasoningHeading: "Cross-review reasoning",
-      })?.text ?? null)
-    : null;
+  return thread ? stageReport(thread, view.turnId, view.messageId, "Cross-review reasoning") : null;
 }
 
 function selfReviewReport(
@@ -933,9 +944,12 @@ function selfReviewReport(
   }
   const thread = snapshot.threads.find((entry) => entry.id === investigator.selfReviewThreadId);
   return thread
-    ? (latestAssistantFeedback(thread, investigator.selfReviewMessageId, {
-        combinedReasoningHeading: "Own-model review reasoning",
-      })?.text ?? null)
+    ? stageReport(
+        thread,
+        investigator.selfReviewTurnId,
+        investigator.selfReviewMessageId,
+        "Own-model review reasoning",
+      )
     : null;
 }
 

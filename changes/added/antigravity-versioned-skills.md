@@ -1,0 +1,1 @@
+- Discover Antigravity user skills, versioned skill folders and home-relative skill paths on compatible CLI versions.

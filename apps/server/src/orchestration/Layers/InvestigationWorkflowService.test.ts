@@ -9,6 +9,7 @@ import {
   InvestigationWorkflowId,
   EventId,
   MessageId,
+  OrchestrationProposedPlanId,
   ProjectId,
   ThreadId,
   TurnId,
@@ -1838,6 +1839,56 @@ describe("InvestigationWorkflowService", () => {
     expect(synthesisTurn?.message.text).toContain("Own-model review B report");
   });
 
+  it("synthesizes the full reports that agents submitted as plans", async () => {
+    const reviewed = makeFullyReviewedWorkflow();
+    const workflow: InvestigationWorkflow = {
+      ...reviewed,
+      synthesis: {
+        ...reviewed.synthesis,
+        status: "not_started",
+        pinnedTurnId: null,
+        pinnedAssistantMessageId: null,
+      },
+    };
+    const planned = new Set<string>([
+      workflow.investigatorB.investigationThreadId,
+      "cross-review-b",
+      "self-review-b",
+    ]);
+    harness = await createHarness(
+      makeReadModel({
+        workflow,
+        threads: makeFullyReviewedThreads(workflow).map((thread) => {
+          if (thread.id === "synthesis") return makeThread({ id: thread.id });
+          if (!planned.has(thread.id)) return thread;
+          return {
+            ...thread,
+            proposedPlans: [
+              {
+                id: OrchestrationProposedPlanId.makeUnsafe(`plan-${thread.id}`),
+                turnId: thread.latestTurn!.turnId,
+                planMarkdown: `Full plan of ${thread.id} with every query and its evidence`,
+                implementedAt: null,
+                implementationThreadId: null,
+                createdAt: NOW,
+                updatedAt: NOW,
+              },
+            ],
+          };
+        }),
+      }),
+    );
+
+    await harness.start();
+
+    const text = threadTurnStartCommands(harness.dispatched).find((command) =>
+      command.message.text.includes("Produce the final merged Root Cause Analysis"),
+    )?.message.text;
+    for (const threadId of planned) expect(text).toContain(`Full plan of ${threadId}`);
+    expect(text).toContain("Investigation A report");
+    expect(text).not.toContain("Investigation B report");
+  });
+
   it("self-heals cross-review output sentinels once investigation reports are available", async () => {
     const completedWorkflow = makeCompletedInvestigationWorkflow();
     const workflow = makeCompletedInvestigationWorkflow({
@@ -1974,6 +2025,47 @@ describe("InvestigationWorkflowService", () => {
     expect(reconciled.synthesis.status).toBe("running");
     expect(reconciled.synthesis.error).toBeNull();
     expect(reconciled.synthesis.threadId).toBe("synthesis");
+  });
+
+  it("excerpts long reports so a two-investigator synthesis starts within the limit", async () => {
+    const reviewed = makeFullyReviewedWorkflow();
+    const workflow: InvestigationWorkflow = {
+      ...reviewed,
+      synthesis: {
+        ...reviewed.synthesis,
+        status: "not_started",
+        pinnedTurnId: null,
+        pinnedAssistantMessageId: null,
+      },
+    };
+    const longReports: Record<string, string> = {
+      [workflow.investigatorA.investigationThreadId]: "i".repeat(42_000),
+      "cross-review-a": "c".repeat(31_000),
+      "self-review-a": "s".repeat(59_000),
+    };
+    harness = await createHarness(
+      makeReadModel({
+        workflow,
+        threads: makeFullyReviewedThreads(workflow).map((thread) => {
+          if (thread.id === "synthesis") return makeThread({ id: thread.id });
+          const text = longReports[thread.id];
+          return text
+            ? { ...thread, messages: thread.messages.map((message) => ({ ...message, text })) }
+            : thread;
+        }),
+      }),
+    );
+
+    await harness.start();
+
+    const synthesisTurn = threadTurnStartCommands(harness.dispatched).find((command) =>
+      command.message.text.includes("Produce the final merged Root Cause Analysis"),
+    );
+    expect(synthesisTurn?.message.text.length).toBeLessThanOrEqual(116_000);
+    expect(synthesisTurn?.message.text).toContain("i".repeat(10_000));
+    expect(synthesisTurn?.message.text).toContain("Investigation B report");
+    expect(synthesisTurn?.message.text).toContain("Own-model review B report");
+    expect(harness.getSnapshot().investigationWorkflows[0]!.synthesis.status).toBe("running");
   });
 
   it("records a refused synthesis prompt as an error without marking synthesis running", async () => {
