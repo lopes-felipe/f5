@@ -8,6 +8,7 @@ import {
   InvestigationWorkflowId,
   EventId,
   MessageId,
+  OrchestrationProposedPlanId,
   ProjectId,
   ThreadId,
   TurnId,
@@ -1799,6 +1800,56 @@ describe("InvestigationWorkflowService", () => {
     );
     expect(synthesisTurn?.message.text).toContain("Own-model review A report");
     expect(synthesisTurn?.message.text).toContain("Own-model review B report");
+  });
+
+  it("synthesizes the full reports that agents submitted as plans", async () => {
+    const reviewed = makeFullyReviewedWorkflow();
+    const workflow: InvestigationWorkflow = {
+      ...reviewed,
+      synthesis: {
+        ...reviewed.synthesis,
+        status: "not_started",
+        pinnedTurnId: null,
+        pinnedAssistantMessageId: null,
+      },
+    };
+    const planned = new Set<string>([
+      workflow.investigatorB.investigationThreadId,
+      "cross-review-b",
+      "self-review-b",
+    ]);
+    harness = await createHarness(
+      makeReadModel({
+        workflow,
+        threads: makeFullyReviewedThreads(workflow).map((thread) => {
+          if (thread.id === "synthesis") return makeThread({ id: thread.id });
+          if (!planned.has(thread.id)) return thread;
+          return {
+            ...thread,
+            proposedPlans: [
+              {
+                id: OrchestrationProposedPlanId.makeUnsafe(`plan-${thread.id}`),
+                turnId: thread.latestTurn!.turnId,
+                planMarkdown: `Full plan of ${thread.id} with every query and its evidence`,
+                implementedAt: null,
+                implementationThreadId: null,
+                createdAt: NOW,
+                updatedAt: NOW,
+              },
+            ],
+          };
+        }),
+      }),
+    );
+
+    await harness.start();
+
+    const text = threadTurnStartCommands(harness.dispatched).find((command) =>
+      command.message.text.includes("Produce the final merged Root Cause Analysis"),
+    )?.message.text;
+    for (const threadId of planned) expect(text).toContain(`Full plan of ${threadId}`);
+    expect(text).toContain("Investigation A report");
+    expect(text).not.toContain("Investigation B report");
   });
 
   it("self-heals cross-review output sentinels once investigation reports are available", async () => {
