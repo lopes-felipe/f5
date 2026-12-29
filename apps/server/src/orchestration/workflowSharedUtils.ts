@@ -445,6 +445,7 @@ export function reviewFeedbackForPinnedTurn(
   },
   turnId: string | null,
   messageId: string | null,
+  options?: Parameters<typeof latestAssistantFeedback>[2],
 ) {
   const pinnedMessageId =
     messageId ??
@@ -454,7 +455,7 @@ export function reviewFeedbackForPinnedTurn(
         )?.id
       : null);
   const feedback =
-    turnId && !pinnedMessageId ? null : latestAssistantFeedback(thread, pinnedMessageId);
+    turnId && !pinnedMessageId ? null : latestAssistantFeedback(thread, pinnedMessageId, options);
   const plan = turnId ? thread.proposedPlans?.find((entry) => entry.turnId === turnId) : null;
   const pinnedMessage = thread.messages.find((message) => message.id === pinnedMessageId);
   // Compare the plan with the reply alone. Reasoning is attached to whichever
@@ -465,10 +466,10 @@ export function reviewFeedbackForPinnedTurn(
       ? pinnedMessage.text.trim().length
       : (feedback?.text.length ?? 0);
   return plan && plan.planMarkdown.length > replyLength
-    ? formatAssistantFeedback({
-        text: plan.planMarkdown,
-        reasoningText: pinnedMessage?.reasoningText,
-      })
+    ? formatAssistantFeedback(
+        { text: plan.planMarkdown, reasoningText: pinnedMessage?.reasoningText },
+        options?.combinedReasoningHeading,
+      )
     : feedback;
 }
 
