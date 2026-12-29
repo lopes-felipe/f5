@@ -44,7 +44,6 @@ import {
   buildInvestigationPrompt,
   buildInvestigationSelfReviewPrompt,
   buildBudgetedInvestigationSynthesisPrompt,
-  buildInvestigationSynthesisPrompt,
   type InvestigationSynthesisContributionInput,
   investigationSynthesisShareAtCreation,
 } from "../investigationWorkflowPrompts.ts";
@@ -656,7 +655,7 @@ function investigationPromptInvariant(
 }
 
 function synthesisShareMessage(investigatorCount: number, share: number): string {
-  return `${investigatorCount} investigators leave ${Math.max(0, share)} characters per report; start a new investigation with fewer investigators or a shorter problem statement.`;
+  return `${investigatorCount} investigators leave ${Math.max(0, share)} characters per report; start a new investigation with ${investigatorCount > 2 ? "fewer investigators or " : ""}a shorter problem statement.`;
 }
 
 function startInvestigationTurn(input: {
@@ -839,26 +838,18 @@ function prepareSynthesisPrompt(input: {
     retry: input.retry,
     contributions: input.contributions,
   };
-  let prompt: string;
-  if (workflowUsesMesh(input.contributions.length)) {
-    const budgeted = buildBudgetedInvestigationSynthesisPrompt({
-      ...promptInput,
-      maxRenderedChars: WORKFLOW_RENDERED_MESSAGE_CHAR_LIMIT,
-    });
-    if (
-      budgeted.smallestExcerpt !== null &&
-      budgeted.smallestExcerpt < WORKFLOW_FAN_IN_MIN_ARTIFACT_CHARS
-    ) {
-      return Effect.fail(
-        new OrchestrationCommandInvariantError({
-          commandType: "workflow.turn.start",
-          detail: synthesisShareMessage(input.contributions.length, budgeted.smallestExcerpt),
-        }),
-      );
-    }
-    prompt = budgeted.prompt;
-  } else {
-    prompt = buildInvestigationSynthesisPrompt(promptInput);
+  // A retry cannot shrink finished reports, so runs of any size excerpt them to fit.
+  const { prompt, smallestExcerpt } = buildBudgetedInvestigationSynthesisPrompt({
+    ...promptInput,
+    maxRenderedChars: WORKFLOW_RENDERED_MESSAGE_CHAR_LIMIT,
+  });
+  if (smallestExcerpt !== null && smallestExcerpt < WORKFLOW_FAN_IN_MIN_ARTIFACT_CHARS) {
+    return Effect.fail(
+      new OrchestrationCommandInvariantError({
+        commandType: "workflow.turn.start",
+        detail: synthesisShareMessage(input.contributions.length, smallestExcerpt),
+      }),
+    );
   }
   const promptError = investigationPromptInvariant(prompt, "Investigation synthesis");
   if (promptError) return Effect.fail(promptError);

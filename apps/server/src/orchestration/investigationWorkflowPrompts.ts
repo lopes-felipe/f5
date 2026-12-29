@@ -329,10 +329,9 @@ function synthesisFixedLength(input: InvestigationSynthesisPromptInput): number 
 }
 
 /**
- * The synthesis prompt for runs with more than two investigators, kept within
- * `maxRenderedChars`: the room left after the fixed text is shared among every report with
- * `allocateArtifactCharBudget`. `smallestExcerpt` is the smallest share a cut report got
- * (`null` when all fit whole), for the caller's floor check.
+ * The synthesis prompt kept within `maxRenderedChars`: the room left after the fixed text is
+ * shared among every report with `allocateArtifactCharBudget`. `smallestExcerpt` is the smallest
+ * share a cut report got (`null` when all fit whole), for the caller's floor check.
  */
 export function buildBudgetedInvestigationSynthesisPrompt(
   input: InvestigationSynthesisPromptInput & { readonly maxRenderedChars: number },
