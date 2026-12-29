@@ -58,13 +58,17 @@ function contextBoundary(prompt: string): number {
       if (start > index + 2) break;
       if (index + 2 < end) {
         // A fence opened in instructions can close inside copied material.
-        // Never advance the authorization boundary into an open artifact.
+        // Only skip an incomplete example when another envelope opens first.
+        // Copied material has its own envelope tags escaped before composition.
         const example = prompt.slice(index, end);
         if (
           example.lastIndexOf("<workflow_upstream_artifact>") >
           example.lastIndexOf("</workflow_upstream_artifact>")
-        )
-          break;
+        ) {
+          const tag = /<\/?workflow_upstream_artifact>/g;
+          tag.lastIndex = end;
+          if (tag.exec(prompt)?.[0] !== "<workflow_upstream_artifact>") break;
+        }
         const next = prompt.indexOf(boundary, end - 1);
         if (next < 0) break;
         index = next;

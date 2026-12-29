@@ -191,7 +191,12 @@ it.each(continuationDestinations)(
     const composed = compose(example, true);
     expect(composed.issue).toBeNull();
     expect(referencedThreadIds([composed.prompt])).toEqual([threadId]);
-    if (header) expect(compose(sections.withRequest, true).issue).toContain("duplicate");
+    expect(compose(sections.withRequest, true).issue).toContain("duplicate");
+    const incomplete = example.replaceAll("</workflow_upstream_artifact>", "");
+    expect(compose(incomplete, true).issue).toBeNull();
+    expect(
+      compose("Explain\n\n" + sections.withRequest + "\nKeep this API.", false).issue,
+    ).toContain("duplicate");
   },
 );
 it.each(continuationDestinations)(

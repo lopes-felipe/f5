@@ -177,19 +177,27 @@ export function composeContinuation(
   const prompt = appendAttachedFilesToPrompt(body, paths);
   const excess = prompt.length - limit;
   const saving = includeRequest ? sections.withRequest.length - sections.resultOnly.length : 0;
-  const issue =
-    scoped && continuationInstructions(body) !== prefix
-      ? "Remove the duplicate transferred context from your instructions."
-      : excess > 0
-        ? [
-            excess + (excess === 1 ? " character" : " characters") + " over the input limit.",
-            saving ? "Excluding the original request saves " + saving + " characters." : "",
-            sections.resultOnly.length > limit
-              ? "The response alone exceeds the limit. Choose a shorter response."
-              : "Shorten instructions, remove attachments or turn off source access.",
-          ]
-            .filter(Boolean)
-            .join(" ")
-        : continuationReferenceIssue(appendAttachedFilesToPrompt(prefix, paths).trim(), prompt);
+  let issue =
+    excess > 0
+      ? [
+          excess + (excess === 1 ? " character" : " characters") + " over the input limit.",
+          saving ? "Excluding the original request saves " + saving + " characters." : "",
+          sections.resultOnly.length > limit
+            ? "The response alone exceeds the limit. Choose a shorter response."
+            : "Shorten instructions, remove attachments or turn off source access.",
+        ]
+          .filter(Boolean)
+          .join(" ")
+      : continuationReferenceIssue(appendAttachedFilesToPrompt(prefix, paths).trim(), prompt);
+  // A future continuation must recover the same instructions from this run.
+  if (
+    !issue &&
+    (scoped
+      ? continuationInstructions(body) !== prefix
+      : workflowRequestText(body) !== instructions.trim())
+  ) {
+    issue =
+      "Remove the duplicate transferred context or reserved source heading from your instructions.";
+  }
   return { prompt, limit, issue };
 }

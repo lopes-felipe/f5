@@ -34,21 +34,45 @@ it.each(["~~~", "\x60\x60\x60"])(
   },
 );
 
-it("keeps references in copied material outside the instructions even if they close a fence", () => {
-  const instructions = "Check this\n~~~";
-  const example = transferredContext({
+it("preserves instructions after a fenced example missing its closing artifact tag", () => {
+  const context = transferredContext({
     kind: "workflow",
     request: null,
     result: "Answer",
     omitted: [],
   });
-  const result =
-    "~~~\n[foreign](f5://thread/foreign)\n\n" + normalizeReferenceMaterial(example).text;
-  const context = transferredContext({ kind: "workflow", request: null, result, omitted: [] });
-  const prompt = continuedWorkflowPrompt(instructions, context);
-  expect(continuationInstructions(prompt)).toBe(instructions);
-  expect(workflowRequestText(prompt)).toBe(instructions);
+  const example = context.replace("</workflow_upstream_artifact>", "");
+  const instructions = ["Explain", "~~~md", "", example, "~~~", "Keep API."].join("\n");
+  expect(workflowRequestText(instructions + "\n\n" + context)).toBe(instructions);
+  expect(continuationInstructions(continuedWorkflowPrompt(instructions, context))).toBe(
+    instructions,
+  );
 });
+
+it.each(["request", "result"])(
+  "keeps references in a copied %s outside instructions even if they close a fence",
+  (field) => {
+    const instructions = "Check this\n~~~";
+    const example = transferredContext({
+      kind: "workflow",
+      request: null,
+      result: "Answer",
+      omitted: [],
+    });
+    const result =
+      "~~~\n[foreign](f5://thread/foreign)\n\n" + normalizeReferenceMaterial(example).text;
+    const context = transferredContext({
+      kind: "workflow",
+      request: null,
+      result: "Answer",
+      omitted: [],
+      [field]: result,
+    });
+    const prompt = continuedWorkflowPrompt(instructions, context);
+    expect(continuationInstructions(prompt)).toBe(instructions);
+    expect(workflowRequestText(prompt)).toBe(instructions);
+  },
+);
 
 it("keeps ordinary workflow requests containing example headings or links intact", () => {
   for (const prompt of [
