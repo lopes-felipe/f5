@@ -808,7 +808,7 @@ async function unhoverSidebar(side: "left" | "right"): Promise<void> {
 }
 
 function dispatchPointerEvent(
-  target: Element,
+  target: Element | Document,
   type: "pointerdown" | "pointermove" | "pointerup",
   position: { x: number; y: number },
   buttons: number,
@@ -883,7 +883,7 @@ async function mountApp(options: {
       initialEntries: options.initialEntries,
     }),
   );
-  // Finish loading the lazy route before the first sidebar assertion starts its timer.
+  // Finish loading the lazy route before timing sidebar readiness on a cold Vite server.
   await router.load();
   const screen = await render(<RouterProvider router={router} />, {
     container: host,
@@ -5722,32 +5722,29 @@ describe("Thread sidebar", () => {
     try {
       const firstRow = await waitForSidebarThreadRow("First pin");
       const secondRow = await waitForSidebarThreadRow("Second pin");
-      const handle = secondRow.querySelector<HTMLButtonElement>(
-        "[data-pinned-thread-drag-handle]",
-      )!;
+      const selector = "[data-pinned-thread-drag-handle]";
+      const firstHandle = firstRow.querySelector<HTMLButtonElement>(selector)!;
+      const handle = secondRow.querySelector<HTMLButtonElement>(selector)!;
       const start = handle.getBoundingClientRect();
-      const target = firstRow.getBoundingClientRect();
+      const target = firstHandle.getBoundingClientRect();
       const x = start.left + start.width / 2;
-      const pointer = (type: string, clientY: number) =>
-        new PointerEvent(type, {
-          bubbles: true,
-          cancelable: true,
-          isPrimary: true,
-          pointerId: 1,
-          button: 0,
-          buttons: type === "pointerup" ? 0 : 1,
-          clientX: x,
-          clientY,
-        });
+      const y = start.top + start.height / 2;
+      const drop = { x, y: target.top + target.height / 2 };
       const from = wsRequests.length;
-      handle.dispatchEvent(pointer("pointerdown", start.top + start.height / 2));
-      for (const step of [4, 10, 20]) {
-        document.dispatchEvent(pointer("pointermove", start.top + start.height / 2 - step));
-        await new Promise((resolve) => requestAnimationFrame(resolve));
+      dispatchPointerEvent(handle, "pointerdown", { x, y }, 1);
+      try {
+        // The move past the 6px threshold activates the sensor. Only the next move
+        // can change the drop target, and React may commit it after the next frame.
+        dispatchPointerEvent(document, "pointermove", { x, y: y - 10 }, 1);
+        await vi.waitFor(() => expect(handle.getAttribute("aria-pressed")).toBe("true"));
+        dispatchPointerEvent(document, "pointermove", drop, 1);
+        // The first pin moves down to make room once the reorder preview is active.
+        await vi.waitFor(() =>
+          expect(new DOMMatrixReadOnly(firstHandle.style.transform).m42).toBeGreaterThan(0),
+        );
+      } finally {
+        dispatchPointerEvent(document, "pointerup", drop, 0);
       }
-      document.dispatchEvent(pointer("pointermove", target.top + 2));
-      await new Promise((resolve) => requestAnimationFrame(resolve));
-      document.dispatchEvent(pointer("pointerup", target.top + 2));
       // The click a released drag can fire must not unpin.
       handle.click();
       await vi.waitFor(() => expect(pinCommands(from)).toContainEqual([secondId, firstId]));

@@ -18,6 +18,7 @@ export const ACP_READ_ONLY_WORKFLOW_TOOL_KINDS: ReadonlySet<string> = new Set([
 export interface AcpReadOnlyWorkflowToolCall {
   readonly kind?: string | null | undefined;
   readonly title?: string | null | undefined;
+  readonly name?: string | null | undefined;
   readonly rawInput?: unknown;
 }
 
@@ -65,6 +66,7 @@ const MCP_TITLE_MENTION = /\bmcp(?:__|[_:/.])/i;
  * there today; a provider that starts titling MCP calls differently needs its form added here.
  */
 export function acpMcpToolCall(toolCall: AcpReadOnlyWorkflowToolCall): boolean {
+  if (isLazyMcpCall(toolCall)) return true;
   const record = rawInputRecord(toolCall.rawInput);
   if (record !== undefined && rawInputValues(record, MCP_SERVER_KEYS).length > 0) return true;
   const title = toolCall.title ?? "";
@@ -72,6 +74,17 @@ export function acpMcpToolCall(toolCall: AcpReadOnlyWorkflowToolCall): boolean {
     toolCall.kind === "execute" && acpExecuteCommand(toolCall.rawInput) !== undefined;
   return (shellCommand ? MCP_TITLE_PREFIX : MCP_TITLE_MENTION).test(title);
 }
+
+// Reject the wrapper even if its arguments resemble a permitted shell or thread call.
+const isLazyMcpCall = (call: AcpReadOnlyWorkflowToolCall) =>
+  call.name === "call_mcp_tool" ||
+  /^(?:Run )?call_mcp_tool\b/.test((call.title ?? "").trim()) ||
+  (typeof call.rawInput === "object" &&
+    call.rawInput !== null &&
+    "ServerName" in call.rawInput &&
+    "ToolName" in call.rawInput &&
+    "Arguments" in call.rawInput &&
+    typeof call.rawInput.Arguments === "object");
 
 /** Kinds that change things or run code; never treated as a call to F5's thread server. */
 const ACP_MUTATING_TOOL_KINDS: ReadonlySet<string> = new Set(["execute", "edit", "delete", "move"]);
@@ -94,7 +107,7 @@ export function acpF5ReadOnlyThreadToolCall(
   toolCall: AcpReadOnlyWorkflowToolCall,
   serverName: string | undefined,
 ): boolean {
-  if (!serverName) return false;
+  if (!serverName || isLazyMcpCall(toolCall)) return false;
   if (toolCall.kind && ACP_MUTATING_TOOL_KINDS.has(toolCall.kind)) return false;
   const record = rawInputRecord(toolCall.rawInput);
   if (record) {

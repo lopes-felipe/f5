@@ -1,0 +1,1 @@
+- Keyboard focus returns to the Working label when the chat becomes too small for the ribbon.
