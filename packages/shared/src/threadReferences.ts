@@ -134,9 +134,7 @@ export function threadReferenceMatches(text: string): ThreadReferenceMatch[] {
   const matches: ThreadReferenceMatch[] = [];
   const reference = threadReferencePattern("y");
   const fences = text.includes("```") || text.includes("~~~") ? fencedBlockRanges(text) : [];
-  // A run length that found no closer has none later in that paragraph either (the later run
-  // would have closed it), so each length is scanned at most once per paragraph.
-  const unclosable = new Map<number, number>();
+  let backticks: Map<number, number[]> | undefined;
   let paragraphEnd = -1;
   let fence = 0;
   let index = 0;
@@ -174,23 +172,22 @@ export function threadReferenceMatches(text: string): ThreadReferenceMatch[] {
         paragraphEnd = next === -1 ? text.length : next;
       }
       const end = Math.min(limit, paragraphEnd);
-      if (unclosable.get(run) === end) {
-        index += run;
-        continue;
+      // Index once, even when every run has a different length. Inside a span,
+      // backslashes are literal, so escaped runs are also possible closers.
+      if (!backticks) {
+        backticks = new Map();
+        for (const match of text.matchAll(/`+/g)) {
+          const length = match[0].length;
+          const positions = backticks.get(length);
+          if (positions) positions.push(match.index);
+          else backticks.set(length, [match.index]);
+        }
+        for (const positions of backticks.values()) positions.reverse();
       }
-      let close = text.indexOf("`", index + run);
-      while (close !== -1 && close < end) {
-        let closeRun = 1;
-        while (text[close + closeRun] === "`") closeRun++;
-        if (closeRun === run) break;
-        close = text.indexOf("`", close + closeRun);
-      }
-      if (close !== -1 && close < end) {
-        index = close + run;
-      } else {
-        unclosable.set(run, end);
-        index += run;
-      }
+      const positions = backticks.get(run);
+      while (positions?.length && positions[positions.length - 1]! <= index) positions.pop();
+      const close = positions?.at(-1);
+      index = (close !== undefined && close < end ? close : index) + run;
       continue;
     }
     index++;
