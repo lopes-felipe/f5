@@ -167,14 +167,9 @@ export function parseAntigravityUsageReport(
   if (exitCode === 2) return failed("unsupported");
   const command = asRecord(report.command);
   const groups = asRecord(command?.data)?.groups;
-  if (
-    report.status !== "SUCCESS" ||
-    command?.name !== "usage" ||
-    !Array.isArray(groups) ||
-    !groups.length ||
-    !groups.some((group) => Array.isArray(asRecord(group)?.buckets))
-  )
+  if (report.status !== "SUCCESS" || command?.name !== "usage" || !Array.isArray(groups))
     return failed(signedOut ? "authentication-required" : "invalid-response");
+  let hasIdentifiedBucket = false;
   const windows = groups.flatMap((value): Array<ProviderUsageWindow> => {
     const group = asRecord(value);
     const groupName = asTrimmedString(group?.name);
@@ -183,7 +178,9 @@ export function parseAntigravityUsageReport(
       const bucket = asRecord(entry);
       const id = asTrimmedString(bucket?.id);
       const remaining = bucket?.remaining_fraction;
-      if (!id || bucket?.disabled === true || bucket?.informational === true) return [];
+      if (!id) return [];
+      hasIdentifiedBucket = true;
+      if (bucket?.disabled === true || bucket?.informational === true) return [];
       if (typeof remaining !== "number" || !Number.isFinite(remaining)) return [];
       const durationMinutes =
         bucket?.window === "weekly"
@@ -208,6 +205,8 @@ export function parseAntigravityUsageReport(
       ];
     });
   });
+  if (!hasIdentifiedBucket)
+    return failed(signedOut ? "authentication-required" : "invalid-response");
   return { kind: "windows", windows: mergeProviderUsageWindows([windows]) };
 }
 

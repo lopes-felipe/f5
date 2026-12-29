@@ -33,13 +33,31 @@ it("gates user roots, version selection and home expansion independently", async
   await fs.mkdir(NodePath.join(input.cwd, ".agents"));
   await fs.writeFile(
     NodePath.join(input.cwd, ".agents/skills.json"),
-    JSON.stringify({ entries: [{ path: "~\\custom" }] }),
+    JSON.stringify({
+      entries: [{ path: process.platform === "win32" ? "~\\custom" : "~/custom" }],
+    }),
   );
   expect(await read("1.5.15")).toEqual([]);
   expect(await read("1.5.16")).toEqual(["direct"]);
   expect(await read("1.5.21")).toEqual(["direct", "latest"]);
   await skill(NodePath.join(pkg, "stable"), "stable");
   expect(await read("1.5.30")).toEqual(["custom", "direct", "stable"]);
+});
+
+it("picks one regular prerelease from a directly configured package", async () => {
+  const input = await layout();
+  const pkg = NodePath.join(input.userHome, "pkg");
+  await skill(NodePath.join(pkg, "1.0.0-rc-1"), "older");
+  await skill(NodePath.join(pkg, "1.0.0-rc-2"), "newer");
+  await fs.mkdir(NodePath.join(pkg, "stable", "SKILL.md"), { recursive: true });
+  await fs.mkdir(NodePath.join(input.cwd, ".agents"));
+  await fs.writeFile(
+    NodePath.join(input.cwd, ".agents", "skills.json"),
+    JSON.stringify({ entries: [{ path: "~/pkg" }] }),
+  );
+  expect(
+    (await discoverAntigravitySkills({ ...input, runtimeVersion: "1.5.30" })).map((s) => s.name),
+  ).toEqual(["newer"]);
 });
 
 /** Directory links as junctions on Windows, which need no symlink privilege. */
