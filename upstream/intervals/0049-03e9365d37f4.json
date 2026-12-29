@@ -1,0 +1,3012 @@
+{
+  "baseSha": "58a4e599629d8cb5eaf8e61145ce8c790e4b1236",
+  "commits": [
+    {
+      "pr": 46705,
+      "sha": "03e9365d37f4ca3bf90e73046b50dc63bc589345",
+      "subject": "fix(client-runtime): resolve double-slash project paths from the POSIX root (#46705)",
+      "topic": "pr-46618"
+    },
+    {
+      "pr": 46706,
+      "sha": "6c0cd0b21b67aafe099aa0a6bb8cef787826b4de",
+      "subject": "fix(shared): keep backticks literal in sent file mention labels (#46706)",
+      "topic": "pr-46706"
+    },
+    {
+      "pr": 46702,
+      "sha": "8184b938cb32a756f17d1961fef1351a7b801990",
+      "subject": "fix(mobile): opening the originating thread from an issue or PR no longer stacks a duplicate (#46702)",
+      "topic": "pr-46702"
+    },
+    {
+      "pr": 46692,
+      "sha": "8eac85d87ce9d5a4c23d7ac1f02808ecf89bd110",
+      "subject": "fix(shared): preserve percent-encoded backslashes in POSIX Markdown image filenames (#46692)",
+      "topic": "pr-46692"
+    },
+    {
+      "pr": 46694,
+      "sha": "ccda2f1651e0c602edcc3323cf46b1ebe502aaaf",
+      "subject": "fix(web): modified Enter no longer restores a stashed prompt (#46694)",
+      "topic": "pr-46694"
+    },
+    {
+      "pr": 46691,
+      "sha": "2ad902fd9ac98f960a7c960f4adfd2b599f7f25f",
+      "subject": "fix(web): Mod+F on pull requests page no longer focuses search over an open menu (#46691)",
+      "topic": "pr-45375"
+    },
+    {
+      "pr": 46678,
+      "sha": "2e424655e3cdc0e0d8337807d97cd1e6de90bf53",
+      "subject": "fix(web): keep preview annotations from pages with very long titles (#46678)",
+      "topic": "pr-46612"
+    },
+    {
+      "pr": 46685,
+      "sha": "72d1b5227a06ffe1b9d1d54008df87d666f51a4a",
+      "subject": "fix(web): do not throttle Changes revalidation after a skipped read (#46685)",
+      "topic": "pr-46685"
+    },
+    {
+      "pr": 46677,
+      "sha": "eca5cb0c0f51c33faeb75d7fc7115729a7f20e28",
+      "subject": "fix(opencode): republish models when a catalog change only affects legacy flags (#46677)",
+      "topic": "pr-46677"
+    },
+    {
+      "pr": 46674,
+      "sha": "882392ab7af098190c4be4824abb60a4b58a5cd7",
+      "subject": "fix(client-runtime): highlight inline scripts after sudo prompt, host, role and type options (#46674)",
+      "topic": "pr-46580"
+    },
+    {
+      "pr": 46667,
+      "sha": "978b6ce15d21c5229db492eff0dae50f0de757ca",
+      "subject": "fix(acp): omit skipped optional text that cannot be empty (#46667)",
+      "topic": "pr-46667"
+    },
+    {
+      "pr": 46670,
+      "sha": "a2fc74de703a07bd4141b1964429c1dd6e906a0d",
+      "subject": "fix(dev): restart the server when a populated source directory is moved into place (#46670)",
+      "topic": "pr-46670"
+    },
+    {
+      "pr": 46662,
+      "sha": "dad11991316523c2f467a832c92d285217a17963",
+      "subject": "fix: the branch's pull request stays unlinked once you unlink it (#46662)",
+      "topic": "pr-46662"
+    },
+    {
+      "pr": 46671,
+      "sha": "75d3e797622afca4c65833f42f0a76e48d5ca941",
+      "subject": "fix(mobile): Android thread search no longer jumps back to an older query (#46671)",
+      "topic": "pr-46658"
+    },
+    {
+      "pr": 46652,
+      "sha": "9485d30c1920c36ac4c145cde056271a9be64ae4",
+      "subject": "fix(acp): disconnect sessions opened by an in-flight MCP initialize (#46652)",
+      "topic": "pr-46652"
+    },
+    {
+      "pr": 46658,
+      "sha": "9c5fc7276dfe7da0629f722da1d65c5678d04700",
+      "subject": "fix(mobile): render inline base64 SVGs with URL fragments (#46658)",
+      "topic": "pr-46658"
+    },
+    {
+      "pr": 46654,
+      "sha": "f174ae4e9e43deb99e9a25008d84eca69e193cd1",
+      "subject": "fix(server): delegated worktrees in multi-repo folders keep the parent's repositories and branch (#46654)",
+      "topic": "pr-46654"
+    },
+    {
+      "pr": 46649,
+      "sha": "3ed86fdbe692de3c5dc9a4b54e54fbb8eba33945",
+      "subject": "fix(source-control): preserve merge-message code fences with Unicode line separators in their info strings (#46649)",
+      "topic": "pr-46620"
+    },
+    {
+      "pr": 46657,
+      "sha": "3ff55a4e30a0f918695ddff832697c8047c767e3",
+      "subject": "fix(web): copied chat links keep literal character references in their destination (#46657)",
+      "topic": "pr-46657"
+    },
+    {
+      "pr": 46644,
+      "sha": "36983d658ea3e22270a88a1c0d566db84d40d7a7",
+      "subject": "fix(web): workflow runs open in the resizable right panel (#46644)",
+      "topic": "pr-46487"
+    },
+    {
+      "pr": 46641,
+      "sha": "a5a39fa84085ed6faa46f644f304d379a19da7e4",
+      "subject": "fix(web): inline thread details card grows with the interface font size (#46641)",
+      "topic": "pr-46641"
+    },
+    {
+      "pr": 46643,
+      "sha": "725a98df129abbdaedcfeab37abb726a16984ab8",
+      "subject": "fix(server): large OpenCode events no longer stall the server (#46643)",
+      "topic": "pr-46643"
+    },
+    {
+      "pr": 46640,
+      "sha": "b21923b3b84a2f15b9f124f7575ae7c77f69c6d2",
+      "subject": "fix(web): effort shortcut closes the nested Permissions menu in the model picker (#46640)",
+      "topic": "pr-46640"
+    },
+    {
+      "pr": 46636,
+      "sha": "14b32cce64bbe5f36ea0b6e7f66509c21e0f9d96",
+      "subject": "fix(web): clear unsaved workflow status after undo (#46636)",
+      "topic": "pr-46216"
+    },
+    {
+      "pr": 46632,
+      "sha": "eec16a099a84bd53bb58d1e9105a54c1ab4bb04d",
+      "subject": "fix(web): text generation settings skip providers turned off for the project (#46632)",
+      "topic": "pr-46632"
+    },
+    {
+      "pr": 46626,
+      "sha": "c3ceff560c20ed4cd7b4b1dfb44ac6800bfbaf8a",
+      "subject": "fix(web): ODT previews keep bold, italic, underline and strikethrough (#46626)",
+      "topic": "pr-46626"
+    },
+    {
+      "pr": 46618,
+      "sha": "4eac693d828f0637bd1fbea3864c302cfcb8cdec",
+      "subject": "fix(client-runtime): typed absolute project paths with dot segments are collapsed (#46618)",
+      "topic": "pr-46618"
+    },
+    {
+      "pr": 46612,
+      "sha": "81ddaaa0e96517bbc3545c5b00f3c748e428e7a7",
+      "subject": "fix(contracts): keep preview annotations from pages with long URLs (#46612)",
+      "topic": "pr-46612"
+    },
+    {
+      "pr": 46625,
+      "sha": "89df751cbfc0882a05eda7be6c8e8b4d84640f07",
+      "subject": "fix(web): keep both items when copying a list at the nine-digit marker limit (#46625)",
+      "topic": "pr-46625"
+    },
+    {
+      "pr": 46622,
+      "sha": "a7256d68238adb00583cd51fa66256d1f1b6e944",
+      "subject": "fix(gitlab): keep multiline issue titles in rename activity (#46622)",
+      "topic": "pr-46622"
+    },
+    {
+      "pr": 46620,
+      "sha": "0d0c744248a803a03c05fb662ced746a1c825fdd",
+      "subject": "fix(source-control): preserve mixed line endings when removing merge credits (#46620)",
+      "topic": "pr-46620"
+    },
+    {
+      "pr": 46623,
+      "sha": "cccd989557b23344c9bede302bf11af012fe921b",
+      "subject": "fix(web): Mod+S no longer stashes or restores while a dialog or context menu is open (#46623)",
+      "topic": "pr-46623"
+    },
+    {
+      "pr": 46619,
+      "sha": "99d0fc3c4adcfd12413c84cf3780cb434044ee79",
+      "subject": "fix(shared): preview Perl, awk and csh scripts labelled by Linux MIME types (#46619)",
+      "topic": "pr-46619"
+    },
+    {
+      "pr": 46598,
+      "sha": "85471b3681d842ea464be60cb2f759d34f418114",
+      "subject": "fix(server): preserve a leading question mark in webhook parameter names (#46598)",
+      "topic": "pr-46606"
+    },
+    {
+      "pr": 46610,
+      "sha": "817e7840031fe060d35a872e1f2a60debece1dd9",
+      "subject": "fix(server): long select options in the streamed browser no longer end in a broken character (#46610)",
+      "topic": "pr-46610"
+    },
+    {
+      "pr": 46606,
+      "sha": "c246a87a55bb43ed9d89f60dbaa3e76ee4f7cc20",
+      "subject": "fix(server): distinguish literal brackets from webhook filter wildcards (#46606)",
+      "topic": "pr-46606"
+    },
+    {
+      "pr": 46611,
+      "sha": "ec97f79c128d46e9aedc531a5d1e917917ae75c9",
+      "subject": "fix(server): large voice model downloads resume after connection drops (#46611)",
+      "topic": "pr-46611"
+    },
+    {
+      "pr": 46602,
+      "sha": "60c4a838fb0f96e14cc9eb1355918d0097448e5b",
+      "subject": "fix(web): holding the settle or pin shortcut no longer toggles it back (#46602)",
+      "topic": "pr-46602"
+    },
+    {
+      "pr": 46583,
+      "sha": "48440cadefb84dabb85a0f3c37d62d6b83fc3812",
+      "subject": "fix(server): preserve the pending run when saving a legacy one-minute interval (#46583)",
+      "topic": "pr-46583"
+    },
+    {
+      "pr": 46597,
+      "sha": "2bc37d97185f461d66de1aaf002cedab522cbdf8",
+      "subject": "fix(web): / and Mod+F in Settings no longer jump to search over an open context menu (#46597)",
+      "topic": "pr-46481"
+    },
+    {
+      "pr": 45961,
+      "sha": "d3293dde7efaf85cdafb48b74cb355a7e432154b",
+      "subject": "fix(preview): size a desktop-hosted tab for the client watching it (#45961)",
+      "topic": "pr-45961"
+    },
+    {
+      "pr": 46603,
+      "sha": "789784b8101519cf680ce4796bb4fbf1db9368e8",
+      "subject": "fix(web): keep the selected tab in Workflows links (#46603)",
+      "topic": "pr-46487"
+    },
+    {
+      "pr": 46571,
+      "sha": "b3a0a027ae8788299dc443cbd199fec6a9ceb1db",
+      "subject": "fix(server): keep pull request watches from waking moved threads (#46571)",
+      "topic": "pr-46571"
+    },
+    {
+      "pr": 46587,
+      "sha": "2c8b5d1b83d5a5693bc5bfe663850a89d6153a16",
+      "subject": "fix(client-runtime): highlight inline scripts after bundled sudo user options (#46587)",
+      "topic": "pr-46580"
+    },
+    {
+      "pr": 46595,
+      "sha": "a269a674183c391f2776763d73bfad4e948ede55",
+      "subject": "chore(cursor): upgrade SDK to 1.5.3 (#46595)",
+      "topic": "pr-46595"
+    },
+    {
+      "pr": 46585,
+      "sha": "010955fdcc888c60437dec5a91f3162f9ed85444",
+      "subject": "fix(web): end terminal links at CJK punctuation that follows ASCII (#46585)",
+      "topic": "pr-46585"
+    },
+    {
+      "pr": 46581,
+      "sha": "7b0d949173c3f942bf5eed5fad12fb9cfd27c18b",
+      "subject": "fix(usage): reparse a grown transcript after atomic file replacement (#46581)",
+      "topic": "pr-46581"
+    },
+    {
+      "pr": 46593,
+      "sha": "28f0c938cd23451d7a099cc7a9108be1d5f8ace7",
+      "subject": "fix(web): slash-command description tooltip closes when a modal opens over the menu (#46593)",
+      "topic": "pr-46593"
+    },
+    {
+      "pr": 46580,
+      "sha": "768e755253b977693e16e365196546d4a53bbd5d",
+      "subject": "fix(client-runtime): highlight Python inline code after the hash-based pyc option (#46580)",
+      "topic": "pr-46580"
+    },
+    {
+      "pr": 39530,
+      "sha": "d9a78c22cfc87b0822a88eca22edab86dc7e0a25",
+      "subject": "fix(mobile): SVG images open full screen on Android instead of spinning forever (#39530)",
+      "topic": "pr-39530"
+    },
+    {
+      "pr": 46577,
+      "sha": "d4489c5ae86a94eb5d395955c9bbc2c57717afc0",
+      "subject": "fix(web): keep explicit links when bare URLs end in autolink-trimmed punctuation (#46577)",
+      "topic": "pr-46513"
+    },
+    {
+      "pr": 46579,
+      "sha": "fda1c3015d4f43c7a12dcdb017d7418c1345b7cd",
+      "subject": "perf(web): resting on an issue row loads its detail, so the panel opens filled in (#46579)",
+      "topic": "pr-46579"
+    },
+    {
+      "pr": 46586,
+      "sha": "f7a9d6998c7c6a01d6e8f72a4a94ca6c11ad856a",
+      "subject": "fix(web): open schemeless local addresses with spaces in their paths (#46586)",
+      "topic": "pr-46540"
+    },
+    {
+      "pr": 46569,
+      "sha": "4861433a57bc247f824887f514237e9d493ba855",
+      "subject": "fix(contracts): accept webhook dedupe placeholders for query keys containing spaces (#46569)",
+      "topic": "pr-46567"
+    },
+    {
+      "pr": 46592,
+      "sha": "62cf1fe15b82ca142b71a762007df98c8edb4564",
+      "subject": "test(web): wait for the dialog's own focus before opening the context menu over it (#46592)",
+      "topic": "pr-46592"
+    },
+    {
+      "pr": 46570,
+      "sha": "6db544bf21514afffe9fc84f18a4bc4d527fda19",
+      "subject": "fix(client-runtime): keep literal backslashes in double-quoted heredoc delimiters (#46570)",
+      "topic": "pr-46555"
+    },
+    {
+      "pr": 46564,
+      "sha": "cb92d663946a4f18c2a9c5448cad0ea24eb7f3d1",
+      "subject": "fix(server): do not schedule a fixed-time task twice during fall-back (#46564)",
+      "topic": "pr-46564"
+    },
+    {
+      "pr": 46555,
+      "sha": "4f3c1a30ac33d4bddd36379afcaa4c28947965c0",
+      "subject": "fix(client-runtime): do not label heredoc body text as a command after a continued line (#46555)",
+      "topic": "pr-46555"
+    },
+    {
+      "pr": 46285,
+      "sha": "cd5733feec3f35b50b9913f296123e94054d830c",
+      "subject": "fix: jump directly to old thread search matches (#46285)",
+      "topic": "pr-46285"
+    },
+    {
+      "pr": 46560,
+      "sha": "3abbeba582d8c6f442a168561f6cc65bebd2c8e0",
+      "subject": "fix(source-control): route nested GitLab merge requests before GitHub prefix matches (#46560)",
+      "topic": "pr-46560"
+    },
+    {
+      "pr": 46567,
+      "sha": "8adc39c567f960c22c8852541c52982b005beb03",
+      "subject": "fix(server): parse webhook JSON by media type rather than a parameter substring (#46567)",
+      "topic": "pr-46567"
+    },
+    {
+      "pr": 46558,
+      "sha": "ae9bc1bdf0fdaf95a0bbcf20356f3d39bc642814",
+      "subject": "fix(server): imported thread titles no longer end in half a flag or joined emoji (#46558)",
+      "topic": "pr-46558"
+    },
+    {
+      "pr": 46553,
+      "sha": "9eba01ec86cd47b104298accbacffd572f289196",
+      "subject": "fix(web): issue rows show the hand cursor on hover, like pull request rows (#46553)",
+      "topic": "pr-46553"
+    },
+    {
+      "pr": 46562,
+      "sha": "9b27e5a42424447580a11e1d602fa2d14f472ca8",
+      "subject": "fix(web): second Mod+T keeps right-panel Add menu shortcuts working (#46562)",
+      "topic": "pr-46562"
+    },
+    {
+      "pr": 46563,
+      "sha": "a1181e85c77c496e2f7b0e6cc9f2a354fdbeec81",
+      "subject": "fix(shared): preview .cts files that Linux labels application/typescript (#46563)",
+      "topic": "pr-46563"
+    },
+    {
+      "pr": 46545,
+      "sha": "286cd6d7eecc4a02cf4108106ffd5abc6cb41dbf",
+      "subject": "fix(server): shortened commit text keeps a joined emoji whole (#46545)",
+      "topic": "pr-45428"
+    },
+    {
+      "pr": 46556,
+      "sha": "42f4bcf63fdfede6f4e237ee1ce6ac34100f8a35",
+      "subject": "fix(client-runtime): highlight inline scripts after bundled env unset options (#46556)",
+      "topic": "pr-46556"
+    },
+    {
+      "pr": 46552,
+      "sha": "ff548acc95e84ab990c634fffabc8bdf26bd340d",
+      "subject": "fix(projects): keep the clone folder for a file URL at the filesystem root (#46552)",
+      "topic": "pr-46552"
+    },
+    {
+      "pr": 46543,
+      "sha": "4230a155b51c20f7bf4b4370ba25041e280690e8",
+      "subject": "fix(usage): skip non-regular transcript files during usage scans (#46543)",
+      "topic": "pr-46543"
+    },
+    {
+      "pr": 46111,
+      "sha": "4bc422f01a1fc8f100e45e4cef79d5618320d81f",
+      "subject": "fix(web): imported VS Code themes color code with their own syntax colors (#46111)",
+      "topic": "pr-46111"
+    },
+    {
+      "pr": 46550,
+      "sha": "65dc8c26aaea24241f4f2a25db4055d70ce7d22c",
+      "subject": "fix(contracts): let VCS ref search find long valid branch names (#46550)",
+      "topic": "pr-45480"
+    },
+    {
+      "pr": 46533,
+      "sha": "adf6562ced8207c6becdbbf846d05339fbcaa786",
+      "subject": "fix(ssh): disconnect no longer waits on a stopped server left as a zombie (#46533)",
+      "topic": "pr-46533"
+    },
+    {
+      "pr": 46540,
+      "sha": "7bd56e0a638482303029dea6ff08468a6e61a47b",
+      "subject": "fix(web): open absolute localhost names from the Browser address bar (#46540)",
+      "topic": "pr-46540"
+    },
+    {
+      "pr": 46544,
+      "sha": "f875b27e5a0cea608918fa21bbb955471276037a",
+      "subject": "fix(web): screen readers hear pace, reset time and error reason on usage rows (#46544)",
+      "topic": "pr-46544"
+    },
+    {
+      "pr": 46538,
+      "sha": "dcd1c7ccaec646edcd3fab6e8b57f6e774cae02f",
+      "subject": "fix(server): long browser dialog messages no longer end in a broken character (#46538)",
+      "topic": "pr-46538"
+    },
+    {
+      "pr": 44079,
+      "sha": "c1014376b17b2014d52366044f4ab533646b70fa",
+      "subject": "fix(web): fold the PR diff whose header was clicked (#44079)",
+      "topic": "pr-44079"
+    },
+    {
+      "pr": 43968,
+      "sha": "a32c694d81ce8013b43a37458e1a76f5461d08e1",
+      "subject": "fix(client-runtime): the PR Author menu can replace a typed author qualifier (#43968)",
+      "topic": "pr-43968"
+    },
+    {
+      "pr": 46474,
+      "sha": "062b288826fc57361f7c30acacb47d3eae8149d1",
+      "subject": "fix(server): keep pruned issue workflow runs from repeating (#46474)",
+      "topic": "pr-46474"
+    },
+    {
+      "pr": 46532,
+      "sha": "f15a4c148081b451296e77d8b2e17e5d14de6467",
+      "subject": "fix(cli): t3 thread start titles keep flag and joined emoji whole (#46532)",
+      "topic": "pr-45165"
+    },
+    {
+      "pr": 46522,
+      "sha": "8983bb4047ef8ca51e54845d280deacde7f8cb41",
+      "subject": "fix(web): pressing Escape to close Find in Thread keeps the citation highlight (#46522)",
+      "topic": "pr-46522"
+    },
+    {
+      "pr": 46529,
+      "sha": "17d59c0dbe0c9cd7a050d7d4cd47d4706f2d9d6f",
+      "subject": "fix(shared): wildcard preview addresses stay on http after URL canonicalization (#46529)",
+      "topic": "pr-46502"
+    },
+    {
+      "pr": 46524,
+      "sha": "f44640c005393495b0148bd812f30a5e97bebf3a",
+      "subject": "fix(contracts): keep trailing spaces in listed file names (#46524)",
+      "topic": "pr-46524"
+    },
+    {
+      "pr": 46527,
+      "sha": "9790b7918dcd3baf1216970ce60ef3d960c209c4",
+      "subject": "fix(server): storage cleanup removes task-folder checkouts whose branch changed (#46527)",
+      "topic": "pr-46527"
+    },
+    {
+      "pr": 46521,
+      "sha": "a4ae535e8d4faa57b15a0077b2cca1acce876b05",
+      "subject": "fix(server): reload keybindings when the file is a symlink and its target is edited (#46521)",
+      "topic": "pr-46521"
+    },
+    {
+      "pr": 46513,
+      "sha": "395031523602faad3c9b341f45ce246d0e5001f1",
+      "subject": "fix(web): bare web URLs stay bare when copied and pasted into the composer (#46513)",
+      "topic": "pr-46513"
+    },
+    {
+      "pr": 46506,
+      "sha": "179e6c3e518662488f01df22ce6d9fbaf7941a40",
+      "subject": "fix(web): holding the stash delete shortcut removes one prompt (#46506)",
+      "topic": "pr-46506"
+    },
+    {
+      "pr": 46507,
+      "sha": "8dd95ca52af54f4adede5107699ad617096b7f03",
+      "subject": "fix(web): skip JPEG fill bytes and standalone markers when detecting Display P3 (#46507)",
+      "topic": "pr-46507"
+    },
+    {
+      "pr": 46505,
+      "sha": "565abcc722738bff5d00bc07920b24da818498cb",
+      "subject": "fix(web): Python traceback links open at the frame's line (#46505)",
+      "topic": "pr-46505"
+    },
+    {
+      "pr": 46500,
+      "sha": "d0e786c6309c9dcacc04af461198dd698407529d",
+      "subject": "fix(source-control): fetched inline comments keep filenames with leading or trailing spaces (#46500)",
+      "topic": "pr-46500"
+    },
+    {
+      "pr": 46501,
+      "sha": "2c5bbcd1ac535f1e87b5f527b0dffe86350534cc",
+      "subject": "fix(shared): reject a comma as the only JSON array or object entry (#46501)",
+      "topic": "pr-46501"
+    },
+    {
+      "pr": 46502,
+      "sha": "f0db28b47aacec23b003899309b8c15f5f27b9c4",
+      "subject": "fix(shared): single-slash http preview URLs no longer open a host named http (#46502)",
+      "topic": "pr-46502"
+    },
+    {
+      "pr": 46497,
+      "sha": "aef9eb97b459ef7b0d7b4fdba3554b0447504bbf",
+      "subject": "fix(forgejo): pull request label picker and label edits include organization labels (#46497)",
+      "topic": "pr-44924"
+    },
+    {
+      "pr": 46510,
+      "sha": "2fa9cfc810454e089378ed4c38622b12afa93091",
+      "subject": "feat(server): MCP servers can use an OAuth client you registered (#46510)",
+      "topic": "pr-46510"
+    },
+    {
+      "pr": 46499,
+      "sha": "5048c80d2ae535ef05a41a5d743da4776026a34c",
+      "subject": "fix(web): Mod+S moves an edited queued reply to the prompt stash (#46499)",
+      "topic": "pr-44881"
+    },
+    {
+      "pr": 46494,
+      "sha": "f5b0d08b54892bb8499c9d6e5cc4942138c4be34",
+      "subject": "fix(web): keep Workflows open when a pane link has a blank ID (#46494)",
+      "topic": "pr-46487"
+    },
+    {
+      "pr": 46496,
+      "sha": "b16c455ab2930501df2fcca5f1cf422fdb94c606",
+      "subject": "fix(shared): first threads stay local in POSIX project paths with backslashes (#46496)",
+      "topic": "pr-46496"
+    },
+    {
+      "pr": 46493,
+      "sha": "a8ee725f516f4341a53eb1f85878a7b88b6983f3",
+      "subject": "fix(web): holding the stash shortcut keeps the prompt saved (#46493)",
+      "topic": "pr-46493"
+    },
+    {
+      "pr": 46492,
+      "sha": "4754535fec192c1ab33dd7ae79f57f9f6d2303ad",
+      "subject": "fix(opencode): count filename globs as file searches (#46492)",
+      "topic": "pr-46066"
+    },
+    {
+      "pr": 46485,
+      "sha": "a2ba869f2aa54e397011dc5d4b87bd303a11fcfb",
+      "subject": "fix(web): keep joined emoji whole in screen-reader announcements (#46485)",
+      "topic": "pr-45174"
+    },
+    {
+      "pr": 46472,
+      "sha": "2f3a5eade73c4050c7034eaa947e3750b99008a8",
+      "subject": "fix(server): stalled preview viewers no longer wedge snapshots (#46472)",
+      "topic": "pr-46472"
+    },
+    {
+      "pr": 46487,
+      "sha": "afa3003f7dcf25460d7cf23fdd4db0628551daab",
+      "subject": "fix(web): workflows page uses the width of a wide window (#46487)",
+      "topic": "pr-46487"
+    },
+    {
+      "pr": 46495,
+      "sha": "918359656f38c7b77f05f5bf7a39c1796c39379c",
+      "subject": "fix(gitlab): preserve mode changes in reconstructed merge request patches (#46495)",
+      "topic": "pr-46495"
+    },
+    {
+      "pr": 46488,
+      "sha": "7c888d3368b5e5014e839c5fc0d07fb5ea0687e9",
+      "subject": "fix(claude): keep sleep timers with multiple durations awaited across restart (#46488)",
+      "topic": "pr-46007"
+    },
+    {
+      "pr": 46490,
+      "sha": "347f551f11f1704b0cf10a46d1760b16fd7e523f",
+      "subject": "fix(web): Escape closes an open context menu before the layer beneath it (#46490)",
+      "topic": "pr-46481"
+    },
+    {
+      "pr": 46489,
+      "sha": "6bdd71850461f7e08450ee92702eb28db1446fb6",
+      "subject": "fix(web): Enter restores the highlighted stashed prompt (#46489)",
+      "topic": "pr-45081"
+    },
+    {
+      "pr": 43991,
+      "sha": "4e8bee3c501ed60dad758bdc28f9d8a668cf6619",
+      "subject": "fix(web): stashing a prompt with a failed file upload reports the failure instead of asking to wait (#43991)",
+      "topic": "pr-43991"
+    },
+    {
+      "pr": 46223,
+      "sha": "97811c91c1d1eb8661abc977777a7192ce34d5fe",
+      "subject": "fix(bitbucket): reviewer lookup finds members past the first page of 50 (#46223)",
+      "topic": "pr-46223"
+    },
+    {
+      "pr": 46482,
+      "sha": "6cb0e70e8c84408b7b9c002851bca96023226457",
+      "subject": "fix(web): pressing Escape to dismiss Cite no longer closes Find in Thread (#46482)",
+      "topic": "pr-46482"
+    },
+    {
+      "pr": 46481,
+      "sha": "1a080490dae53c7750e229c369556219bbf2f233",
+      "subject": "fix(web): right-panel launcher keys no longer fire while a context menu is open (#46481)",
+      "topic": "pr-46481"
+    },
+    {
+      "pr": 46471,
+      "sha": "46a13b949dcd8d63842a7a7c7ae8d830ac662c0b",
+      "subject": "fix(web): reload workflow definitions after undoing all edits (#46471)",
+      "topic": "pr-46216"
+    },
+    {
+      "pr": 46466,
+      "sha": "772e3d4d694ca689c8e7e4f089358177ad4ea167",
+      "subject": "fix(server): keep Codex goals eligible to resume after a failed wake (#46466)",
+      "topic": "pr-43504"
+    },
+    {
+      "pr": 46465,
+      "sha": "4d1ac6e92bb778a6619a0bde1c51f6c43527a1cb",
+      "subject": "fix(server): enforce workflow deadlines after agent restarts (#46465)",
+      "topic": "pr-46378"
+    },
+    {
+      "pr": 46475,
+      "sha": "87e2c1b38b0c3a22a268920cfc5f8a279578e0cb",
+      "subject": "fix(client-runtime): a failed opening route no longer ends the shell subscription (#46475)",
+      "topic": "pr-46475"
+    },
+    {
+      "pr": 46476,
+      "sha": "951ac71a85ed652d2e71471ce4d5dac6051e92d2",
+      "subject": "fix(source-control): private TanStack Source PR images load (#46476)",
+      "topic": "pr-46476"
+    },
+    {
+      "pr": 46231,
+      "sha": "af284ac21fe6e511669d747da92fff074cca974d",
+      "subject": "fix(server): pull_request_create no longer reports failure after it opened or pushed (#46231)",
+      "topic": "pr-46231"
+    },
+    {
+      "pr": 46221,
+      "sha": "772bc61c01e78f4afb8cce86d74f12e89a8b8c72",
+      "subject": "fix(devices): device_open no longer hands out a device an idle thread still holds (#46221)",
+      "topic": "pr-46221"
+    },
+    {
+      "pr": 46323,
+      "sha": "1570be59ac84ee1f47ef36abebb600f7125bbeff",
+      "subject": "fix(client): reflect live remote subagent status (#46323)",
+      "topic": "pr-46323"
+    },
+    {
+      "pr": 46435,
+      "sha": "9b8873a986be48f0f5f143ca8e8fedc82cca031b",
+      "subject": "fix(web): sidebar footer notices sit closer to the icons below them (#46435)",
+      "topic": "pr-46435"
+    },
+    {
+      "pr": 46443,
+      "sha": "42444929089b550221d1a128ee82c06a855edd27",
+      "subject": "fix(web): fold a stopped turn once a newer turn has run (#46443)",
+      "topic": "pr-46443"
+    },
+    {
+      "pr": 46433,
+      "sha": "cab0426e6b4323b8e15a2b72ae754ccad9f1d5aa",
+      "subject": "fix(web): show changed image previews in the Diff panel on new threads (#46433)",
+      "topic": "pr-46433"
+    },
+    {
+      "pr": 46453,
+      "sha": "855cd2d2c4c210a502244bf52b9fa486a463889d",
+      "subject": "fix(web): keep context menu open when leaving submenu onto parent menu (#46453)",
+      "topic": "pr-46453"
+    },
+    {
+      "pr": 46450,
+      "sha": "13342c72d891ecef19c0d034b5536ad02c462fd2",
+      "subject": "fix(shared): resolve Markdown links after list code fences (#46450)",
+      "topic": "pr-43711"
+    },
+    {
+      "pr": 39158,
+      "sha": "130c545c34957b30d5f58cf46bb4aa252516c501",
+      "subject": "feat(issues): browse GitCafe issues (#39158)",
+      "topic": "pr-39158"
+    },
+    {
+      "pr": 43913,
+      "sha": "ec29fb35d5a76fc244cd50553575b4a25f83fd0e",
+      "subject": "fix(mobile): show PR filter colors for labels named constructor or __proto__ (#43913)",
+      "topic": "pr-43913"
+    },
+    {
+      "pr": 46441,
+      "sha": "8bfed053bd9b19b4edc08b749bd9b22a058f2770",
+      "subject": "test(shared): cover padded notebook erases across CSI forms (#46441)",
+      "topic": "pr-45761"
+    },
+    {
+      "pr": 46452,
+      "sha": "b09e680eeb07bc8e2b3bd399ccc5ee85776cd4da",
+      "subject": "fix(web): sidebar cards no longer show a pin button on hover (#46452)",
+      "topic": "pr-40958"
+    },
+    {
+      "pr": 46440,
+      "sha": "a5031e5e6d60cfa359a09a171831b27cee8fc0b1",
+      "subject": "fix(web): keys pressed with a context menu open no longer type into the composer (#46440)",
+      "topic": "pr-46440"
+    },
+    {
+      "pr": 46434,
+      "sha": "f03e5116b2da8cbbeb4d47a19eeca549b28e0d65",
+      "subject": "fix(web): Space and Shift+Space no longer skip rows in large file previews (#46434)",
+      "topic": "pr-46434"
+    },
+    {
+      "pr": 46439,
+      "sha": "4faed2aec0605078f6f7bf74b8c5f67a6906818a",
+      "subject": "fix(server): Antigravity skill list includes skills.json from the instance profile (#46439)",
+      "topic": "pr-46439"
+    },
+    {
+      "pr": 46412,
+      "sha": "10c0ada6eed889f03fe7b0161696d6584636eabb",
+      "subject": "fix(shared): match both Greek sigma forms in linked pull request suggestions (#46412)",
+      "topic": "pr-45908"
+    },
+    {
+      "pr": 46418,
+      "sha": "9c71170305327a8e71a42b3381b1da942454636b",
+      "subject": "feat(preview): attach saved captures to chat (#46418)",
+      "topic": "pr-46418"
+    },
+    {
+      "pr": 46421,
+      "sha": "cb97e2dc08590018172acff419aaf1b1b6e68258",
+      "subject": "fix(web): keep literal character references as text when copying chat Markdown (#46421)",
+      "topic": "pr-44888"
+    },
+    {
+      "pr": 46424,
+      "sha": "8d8409ed5ea0d9d833fbb2e3e9a5eb5e4a6a5e65",
+      "subject": "fix(mobile): bare URLs next to CJK text and full-width punctuation are tappable (#46424)",
+      "topic": "pr-46424"
+    },
+    {
+      "pr": 46417,
+      "sha": "85a49ec6ef121b15ba987e46781cb936c9ebf793",
+      "subject": "fix(web): keep search input focus when clicking content search option toggles (#46417)",
+      "topic": "pr-46417"
+    },
+    {
+      "pr": 46429,
+      "sha": "ba71e5c41ba6f17bb213ce7769b0c1926d4a4a74",
+      "subject": "test(server): keep the workflow folder-recovery test off real I/O (#46429)",
+      "topic": "pr-46429"
+    },
+    {
+      "pr": 46428,
+      "sha": "3fb0a0d4e1b7e6f7b5e6b4288d782e669eca0fa1",
+      "subject": "fix(relay): read the deletion notice address from Clerk's nested user (#46428)",
+      "topic": "pr-46428"
+    },
+    {
+      "pr": 46405,
+      "sha": "e5384f2bb165a0f8cb39ab5dd0a22ec9895d435a",
+      "subject": "fix(issues): keep unsent comments when leaving an issue (#46405)",
+      "topic": "pr-46405"
+    },
+    {
+      "pr": 46391,
+      "sha": "69934715051ceea6eb1a83891aa50635836a0793",
+      "subject": "fix(mobile): nested corners follow their container's radius (#46391)",
+      "topic": "pr-46398"
+    },
+    {
+      "pr": 46390,
+      "sha": "55d1f810cadeb4401214d87cfcb9da83d849a492",
+      "subject": "fix(server): a delegated child's run started by a sibling counts as its parent's work (#46390)",
+      "topic": "pr-46390"
+    },
+    {
+      "pr": 46363,
+      "sha": "2576936451f41cf310455d96f4efcf93c1c7e200",
+      "subject": "Replace the Grok ACP adapter with the Grok Build SDK integration (#46363)",
+      "topic": "pr-46363"
+    },
+    {
+      "pr": 46402,
+      "sha": "b8008aae5eb54c246c7f57902367f24582826d70",
+      "subject": "fix(web): clear branch picker search query after Enter selection (#46402)",
+      "topic": "pr-46402"
+    },
+    {
+      "pr": 46416,
+      "sha": "74f1a764cb20a5b65f6e31694cb1e2ba878ce588",
+      "subject": "test(server): drive the clock until a recovered workflow folder watch reloads (#46416)",
+      "topic": "pr-46416"
+    },
+    {
+      "pr": 46409,
+      "sha": "efdbdb908026cb56a91d059e4b9fbdcc88c6940a",
+      "subject": "fix(web): Enter no longer saves a queued edit left with only its reply (#46409)",
+      "topic": "pr-46409"
+    },
+    {
+      "pr": 46356,
+      "sha": "313b7a55f10ec61f60a5ca5fcc873ed2eb9a6031",
+      "subject": "fix(web): the overloaded-machine pill is as tall as the other sidebar notices (#46356)",
+      "topic": "pr-46356"
+    },
+    {
+      "pr": 46394,
+      "sha": "78743efcaec068d016a9c249f388bc3355e9bcf3",
+      "subject": "fix(web): file picker Enter opens the highlighted row (#46394)",
+      "topic": "pr-46394"
+    },
+    {
+      "pr": 46400,
+      "sha": "a213b7eccea2fde6f208b8ad9cf1fa104d410134",
+      "subject": "fix(web): Enter selects the first matching ref in Diff panel base-ref picker (#46400)",
+      "topic": "pr-46400"
+    },
+    {
+      "pr": 46393,
+      "sha": "1b3e6101d838568b326a95ad97864dccb2cab4d8",
+      "subject": "fix(web): keep the next workflow file open after deletion (#46393)",
+      "topic": "pr-46378"
+    },
+    {
+      "pr": 46398,
+      "sha": "e4134b7a6a9894eb992b9decc713917d396efb86",
+      "subject": "fix(mobile): pasting a cut file chip back into a draft keeps the file (#46398)",
+      "topic": "pr-46398"
+    },
+    {
+      "pr": 46399,
+      "sha": "00f30d532038cd23ac6972532267d9f4438d9cad",
+      "subject": "fix(server): PR watch says CI is done when a failure is first seen after the other checks finished (#46399)",
+      "topic": "pr-46399"
+    },
+    {
+      "pr": 46392,
+      "sha": "182822130e1876a1828c0804b4e495a8f2fa9e77",
+      "subject": "fix(shared): keep Malayalam conjuncts intact in project monograms (#46392)",
+      "topic": "pr-45554"
+    },
+    {
+      "pr": 46364,
+      "sha": "1b9758917ac3fb0ea2e0c828b498f468b170e16e",
+      "subject": "fix(server): preserve branch names when moving threads (#46364)",
+      "topic": "pr-46364"
+    },
+    {
+      "pr": 46376,
+      "sha": "4cb9eef7aa69447f8c73fdce8927a95adf869681",
+      "subject": "fix(server): retry workflow agent stops after cancellation (#46376)",
+      "topic": "pr-46378"
+    },
+    {
+      "pr": 46378,
+      "sha": "ca38eab688115ef3f19728f387902bd1f70a734f",
+      "subject": "fix(server): resume watching workflow definitions after errors (#46378)",
+      "topic": "pr-46378"
+    },
+    {
+      "pr": 46371,
+      "sha": "c4afcda4a5b8a605e5a3160e9b2051e3f33f6bc2",
+      "subject": "fix(web): keep stashed prompts in the stash while a question is open (#46371)",
+      "topic": "pr-46371"
+    },
+    {
+      "pr": 46375,
+      "sha": "c8b4d90391371c6da520c93c7d806a6c33fe26cf",
+      "subject": "fix(server): a symlink loop in an Antigravity skills folder no longer fails skill discovery (#46375)",
+      "topic": "pr-46375"
+    },
+    {
+      "pr": 46373,
+      "sha": "d09e11ab9e34d303a690f5d15114604a14cdca07",
+      "subject": "fix(web): invalid or blank params in Scheduled Tasks URLs no longer show a missing-task banner (#46373)",
+      "topic": "pr-46320"
+    },
+    {
+      "pr": 46368,
+      "sha": "ac7ad7c5c40824f959587d5c2ac891cf23509c51",
+      "subject": "fix(web): terminal links drop sentence punctuation before a closing bracket (#46368)",
+      "topic": "pr-46119"
+    },
+    {
+      "pr": 46365,
+      "sha": "0be7a2acfcafb8803449957ae06913dde4478c3c",
+      "subject": "fix(server): keep branch names when moving threads (#46365)",
+      "topic": "pr-46365"
+    },
+    {
+      "pr": 43722,
+      "sha": "18757dfdb244070f4037953cb08f0350fe5d31ec",
+      "subject": "fix(shared): standalone <picture> images get standalone loading and error frames (#43722)",
+      "topic": "pr-43722"
+    },
+    {
+      "pr": 46353,
+      "sha": "aea941a36ebfc51f33a9e68c1e5f8e5f4d2b6561",
+      "subject": "fix(client-runtime): unsupported GitHub search qualifiers no longer empty PR search (#46353)",
+      "topic": "pr-46212"
+    },
+    {
+      "pr": 46233,
+      "sha": "d7a0bf6323fc910bd30eac892fefc01573239350",
+      "subject": "feat(server): agents can open a PR for a branch in another worktree (#46233)",
+      "topic": "pr-46233"
+    },
+    {
+      "pr": 46350,
+      "sha": "f9ebc3ed29619dec6726d2063b6a6b246711df94",
+      "subject": "fix(server): shortened commit messages and thread titles keep two-unit vowel signs (#46350)",
+      "topic": "pr-45428"
+    },
+    {
+      "pr": 46351,
+      "sha": "0fc5af022ac2d25f2efdf45928261b2152c28f18",
+      "subject": "fix(server): use the restarted turn result in linked workflows (#46351)",
+      "topic": "pr-46351"
+    },
+    {
+      "pr": 46354,
+      "sha": "10fb3fbcaac80f4da0868396c7335fb07c94ff6d",
+      "subject": "fix(web): invalid filter, sort, and id params in Pull Requests URLs no longer leak into page state (#46354)",
+      "topic": "pr-46189"
+    },
+    {
+      "pr": 46349,
+      "sha": "fbf208c9a9cda799ef780cca1d31e0dda068a2ac",
+      "subject": "fix(server): projects using a forge-named git insteadOf shorthand are recognized again (#46349)",
+      "topic": "pr-46349"
+    },
+    {
+      "pr": 46346,
+      "sha": "390b7ee49dd61c6d08f77e500bca3ee463a33116",
+      "subject": "fix(web): AIFF previews offer Save instead of an audio player that cannot load (#46346)",
+      "topic": "pr-46346"
+    },
+    {
+      "pr": 46335,
+      "sha": "a42d8487d0d838b91710797bc9919b2d872c8382",
+      "subject": "fix(web): composer code blocks containing an indented closing fence stay intact when sent (#46335)",
+      "topic": "pr-46335"
+    },
+    {
+      "pr": 46339,
+      "sha": "e13aaa1037f393d2c7fb1baa0a23da633705f297",
+      "subject": "fix(cursor): a symlink loop in a skills folder no longer fails skill discovery (#46339)",
+      "topic": "pr-46339"
+    },
+    {
+      "pr": 46332,
+      "sha": "ae0e6bd5dbd04107a50ea83d813f42f22292c885",
+      "subject": "fix(server): ending a turn no longer reads the thread's history (#46332)",
+      "topic": "pr-46332"
+    },
+    {
+      "pr": 46320,
+      "sha": "70d6d9af3bcbc6d5f3a808357a35c8ff33ef6083",
+      "subject": "fix(web): invalid or blank scope params in Settings URLs no longer lock out scoped pages (#46320)",
+      "topic": "pr-46320"
+    },
+    {
+      "pr": 46324,
+      "sha": "d66e0a1e5297afef6d8010463893a3ebfddd98e8",
+      "subject": "fix(server): env -a and --argv0 shebangs keep the interpreter file type (#46324)",
+      "topic": "pr-45022"
+    },
+    {
+      "pr": 43858,
+      "sha": "97f10b9e56903d8d326c679ceb6843cd75b235a9",
+      "subject": "feat(relay): email people when their account deletion completes (#43858)",
+      "topic": "pr-43858"
+    },
+    {
+      "pr": 46239,
+      "sha": "0f7ae4e8aea9be49497376b6b3494519b5eb8b74",
+      "subject": "fix(client-runtime): close a removed environment's open thread (#46239)",
+      "topic": "pr-46239"
+    },
+    {
+      "pr": 46312,
+      "sha": "5c95c69845b83be3fdb0bb9a9aedaddd358df775",
+      "subject": "fix(server): long preview titles keep flag emoji whole (#46312)",
+      "topic": "pr-45485"
+    },
+    {
+      "pr": 43711,
+      "sha": "1a7fe448431f4e8ab244caa99b05880fa0588165",
+      "subject": "fix(shared): a link definition shown inside a list’s code sample no longer creates a real link (#43711)",
+      "topic": "pr-43711"
+    },
+    {
+      "pr": 46310,
+      "sha": "fa51871bc01f1fe20c24c5e6e63a93760fb3a219",
+      "subject": "fix(review-guide): preserve whitespace in saved guide filenames (#46310)",
+      "topic": "pr-46310"
+    },
+    {
+      "pr": 46327,
+      "sha": "2b06e1e872557f6ab0e814d74b0a0a3ae17a29fd",
+      "subject": "perf(mobile): install FormatJS DisplayNames and PluralRules via polyfill-force (#46327)",
+      "topic": "pr-46300"
+    },
+    {
+      "pr": 46316,
+      "sha": "8c4008f17f10cbaf7dc126a840e1ec6b46583eee",
+      "subject": "fix(client-runtime): workflow feed summary keeps glob asterisks literal (#46316)",
+      "topic": "pr-46316"
+    },
+    {
+      "pr": 46261,
+      "sha": "dcf2dee90a97af43726b7df4921179be9ba9e186",
+      "subject": "fix(issues): mark the current issue row when its link omits the public host (#46261)",
+      "topic": "pr-46261"
+    },
+    {
+      "pr": 46300,
+      "sha": "d0f29f9f6e07353fba245e00d039cc2c95316c66",
+      "subject": "perf(mobile): lift per-row scope subscriptions and defer cache writes while scrolling (#46300)",
+      "topic": "pr-46300"
+    },
+    {
+      "pr": 46295,
+      "sha": "e0864cf1d17fd72af18c5f40aa1dcaa614f84c53",
+      "subject": "perf(client-runtime,server,mobile): pipeline shell sync on opening session and avoid redundant reconnect work (#46295)",
+      "topic": "pr-46295"
+    },
+    {
+      "pr": 46296,
+      "sha": "ca59ea26292ced8d6358138fe6fc4e04f03df970",
+      "subject": "perf(i18n): fast-path plain literal messages in @generaltranslation/icu (#46296)",
+      "topic": "pr-46296"
+    },
+    {
+      "pr": 46318,
+      "sha": "08ea385f08089c1c6b7a6f27bc185f54d5a5447f",
+      "subject": "fix(web): command palette rows follow the dialog's corner radius (#46318)",
+      "topic": "pr-46318"
+    },
+    {
+      "pr": 46246,
+      "sha": "1190e52945fc57d5feede7ce4107a9385538d81a",
+      "subject": "fix(mobile): preserve file links with pipes in Markdown tables (#46246)",
+      "topic": "pr-46275"
+    },
+    {
+      "pr": 43846,
+      "sha": "d04a016b11342b135e54f95fdd143ffcfd11274e",
+      "subject": "fix(mobile): a linked thread waits for its environment instead of opening a draft (#43846)",
+      "topic": "pr-46275"
+    },
+    {
+      "pr": 46290,
+      "sha": "3085f80ccb6315d00ec5b9539c81b4d053a53827",
+      "subject": "fix(web): keep shortcut hints active until both modifier keys are released (#46290)",
+      "topic": "pr-46290"
+    },
+    {
+      "pr": 46298,
+      "sha": "e703353f11c1a11b9042b554f962d9035b4906b2",
+      "subject": "fix(web): a Settings Providers link with an invalid instance id no longer errors the page (#46298)",
+      "topic": "pr-46298"
+    },
+    {
+      "pr": 46279,
+      "sha": "218db096c6e9baeb04296cf6638bebaa7256a20a",
+      "subject": "fix(shared): keep pull request watches pending after a conversation rewind (#46279)",
+      "topic": "pr-46279"
+    },
+    {
+      "pr": 46288,
+      "sha": "179a2c6bcc8fb684d6fcb769831ae45619dbcac8",
+      "subject": "fix(web): prompt stash menu keys work after opening from timeline or badge (#46288)",
+      "topic": "pr-46288"
+    },
+    {
+      "pr": 46282,
+      "sha": "fa2a49fe94c221cde139934fbf7e414d27efdba7",
+      "subject": "fix(web): show metadata for the exact file named in a composer mention (#46282)",
+      "topic": "pr-46282"
+    },
+    {
+      "pr": 46284,
+      "sha": "efe2e14b8307941f2c7a0ddf497d4aeab9b3bec3",
+      "subject": "fix(web): a linked-thread URL with a blank id segment shows not found instead of crashing (#46284)",
+      "topic": "pr-46284"
+    },
+    {
+      "pr": 46293,
+      "sha": "102d382c006be39f89d5c6d0aa66c8b09c0ac528",
+      "subject": "fix(server): thread moves no longer replay all history on startup (#46293)",
+      "topic": "pr-46293"
+    },
+    {
+      "pr": 46283,
+      "sha": "479c0424b3f159fde8d3a2d5cbda90bda62d27d0",
+      "subject": "fix(server): resume Antigravity 404s that follow a mid-turn steer (#46283)",
+      "topic": "pr-46283"
+    },
+    {
+      "pr": 46275,
+      "sha": "21e33000a211779544b48c29b4e5b1c9fb451201",
+      "subject": "fix(mobile): size SVG images that set only a width or height with a viewBox (#46275)",
+      "topic": "pr-46275"
+    },
+    {
+      "pr": 46262,
+      "sha": "8216d720c90aa9293ef21d6302731d438fba1355",
+      "subject": "fix(shared): decode escaped spaces in Markdown file links that contain a literal percent (#46262)",
+      "topic": "pr-46262"
+    },
+    {
+      "pr": 46274,
+      "sha": "2a82bd3ec8f21694847bbbcaad4e2c44a0bc18b3",
+      "subject": "fix(mobile): pull request list search finds titles with combining marks (#46274)",
+      "topic": "pr-46274"
+    },
+    {
+      "pr": 46268,
+      "sha": "6d4a83b4fb1d415f1b560683d073b6042de4648e",
+      "subject": "fix(shared): match equivalent accent spellings in PR composer suggestions (#46268)",
+      "topic": "pr-43633"
+    },
+    {
+      "pr": 46271,
+      "sha": "77eb399f8ebd00829c06b5431d990777f85fee1a",
+      "subject": "fix(web): review guide excerpts say \"1 of 1 diff line\" for a one-line diff (#46271)",
+      "topic": "pr-46271"
+    },
+    {
+      "pr": 46287,
+      "sha": "ed1decaa868a691ced5d680b045b2b3d1bbfec5f",
+      "subject": "fix(web): open a folder project's linked pull requests in the side panel (#46287)",
+      "topic": "pr-46287"
+    },
+    {
+      "pr": 46219,
+      "sha": "19bdbf778ee63e0604e9f2e0714e7911d6acfc2b",
+      "subject": "fix(clients): do not offer to copy a prompt link that its receiver rejects (#46219)",
+      "topic": "pr-46219"
+    },
+    {
+      "pr": 46281,
+      "sha": "7bb237d65aed4defaf5a899c2665cd56e9e8caa4",
+      "subject": "fix(server): trace diagnostics no longer counts open subscriptions as slow spans (#46281)",
+      "topic": "pr-46281"
+    },
+    {
+      "pr": 46263,
+      "sha": "fb8bd606a003a2c673fe33d1a4c2311ff71b6faa",
+      "subject": "fix(web): read project actions from the selected environment when project IDs match (#46263)",
+      "topic": "pr-46263"
+    },
+    {
+      "pr": 46260,
+      "sha": "f6cba0d1d6032651a40ff3d3aaba65cb83712581",
+      "subject": "fix(shared): open SHA-like GitHub PR heading links in the summary (#46260)",
+      "topic": "pr-46260"
+    },
+    {
+      "pr": 46217,
+      "sha": "41f93784057a33a2219513adee5031e91d8113a3",
+      "subject": "fix(mobile): removing a file's chip in a queued edit no longer resends the file (#46217)",
+      "topic": "pr-46255"
+    },
+    {
+      "pr": 46255,
+      "sha": "ec072c0cc209f8fcedff9fcf3683c52641abf121",
+      "subject": "fix(mobile): a thread deleted elsewhere no longer replaces the screen on top of it (#46255)",
+      "topic": "pr-46255"
+    },
+    {
+      "pr": 46245,
+      "sha": "4ea0b373066252d5b06447ffb9baec6b241ba70e",
+      "subject": "fix(server): ConnectReachability skips missing tailscale CLI and unused probes (#46245)",
+      "topic": "pr-46245"
+    },
+    {
+      "pr": 46291,
+      "sha": "0cb5a2987ff81f54555240364ed789779912d469",
+      "subject": "test(server): channel-close kill test no longer fails while the killed command is still exiting (#46291)",
+      "topic": "pr-46291"
+    },
+    {
+      "pr": 46253,
+      "sha": "df49b4e9d663649f9c0f91939a5c013bd572d146",
+      "subject": "fix(contracts): let Files open and save deeply nested workspace files (#46253)",
+      "topic": "pr-46253"
+    },
+    {
+      "pr": 46257,
+      "sha": "fa44980f6060f38eb5464ad907a32b55377b4f58",
+      "subject": "fix(contracts): keep literal backslashes in POSIX clone names (#46257)",
+      "topic": "pr-46257"
+    },
+    {
+      "pr": 46267,
+      "sha": "d2d4a5623ebab9350ffc33211ffa55fef6e7df85",
+      "subject": "fix(server): no CPU overload warning while most CPUs are idle and only a capped job waits (#46267)",
+      "topic": "pr-46267"
+    },
+    {
+      "pr": 40063,
+      "sha": "68cf22b5f43fa85141fa7bfe13ca654a217b5f5f",
+      "subject": "fix(mobile): fit Android monochrome icon inside adaptive safe zone (#40063)",
+      "topic": "pr-40063"
+    },
+    {
+      "pr": 43709,
+      "sha": "dddeb6a72c35d4106865c14350b8ff4874b3487b",
+      "subject": "fix(shared): resolve chunked Markdown links defined after HTML blocks (#43709)",
+      "topic": "pr-43709"
+    },
+    {
+      "pr": 46243,
+      "sha": "6ae2b5146f33156093aad661e20b9789c681afd0",
+      "subject": "fix(server): keep the folder picker working beside a whitespace-only directory (#46243)",
+      "topic": "pr-46243"
+    },
+    {
+      "pr": 46238,
+      "sha": "7e0121dccbf97da1beecff96d8dc0c7a7fc825ff",
+      "subject": "fix(server): recognize extensionless scripts with grouped env shebang options (#46238)",
+      "topic": "pr-45022"
+    },
+    {
+      "pr": 46252,
+      "sha": "604a8c963eea499569c820050aa857da6ce434cf",
+      "subject": "fix(cli): t3 update quotes the path in its Run line (#46252)",
+      "topic": "pr-46252"
+    },
+    {
+      "pr": 46237,
+      "sha": "de42051a87d4163af9376b07e830b08ce58eaf0f",
+      "subject": "fix(contracts): preserve literal filenames in browser automation uploads (#46237)",
+      "topic": "pr-46237"
+    },
+    {
+      "pr": 46258,
+      "sha": "d1914497840462624cf4982049d7bc6f4eeb23af",
+      "subject": "fix(web): only Cmd previews Steer on macOS, matching Cmd+Enter (#46258)",
+      "topic": "pr-46258"
+    },
+    {
+      "pr": 46241,
+      "sha": "49f8de130ae27b60cecd239107c470c13c45e18b",
+      "subject": "fix(shared): recognize inline Windows file paths with consecutive spaces (#46241)",
+      "topic": "pr-43492"
+    },
+    {
+      "pr": 46224,
+      "sha": "eeeb5c5c8a6d2ac6372d1a00d77e8e5050a2dffc",
+      "subject": "fix(server): pull_request_read shows the commit the agent just pushed (#46224)",
+      "topic": "pr-46224"
+    },
+    {
+      "pr": 46227,
+      "sha": "8e8519385d79920db555230afdd02f01aae3d7b2",
+      "subject": "fix(client-runtime): handle heredocs, apostrophes, and subshell comments in quoted shell expansions (#46227)",
+      "topic": "pr-46096"
+    },
+    {
+      "pr": 46196,
+      "sha": "8f3d067d13d71294fcd3daed89010602d7441b9c",
+      "subject": "perf(server): accepting a delegated completion no longer parses the whole thread (#46196)",
+      "topic": "pr-46196"
+    },
+    {
+      "pr": 46230,
+      "sha": "91ecb47e7f0cfc901deccd3d1dc0ffc7fb265d0a",
+      "subject": "fix(server): show workflow queue positions in the order resumed runs get their pools back (#46230)",
+      "topic": "pr-46230"
+    },
+    {
+      "pr": 46211,
+      "sha": "e18269f9377a07437fe77a95676a6ac6c437eae2",
+      "subject": "fix(web,mobile): say one token in Usage cost breakdowns (#46211)",
+      "topic": "pr-46211"
+    },
+    {
+      "pr": 46225,
+      "sha": "164587714c8b11d2aad27197256280447c57131b",
+      "subject": "fix(server): linked environment errors tell agents what failed and whether to retry (#46225)",
+      "topic": "pr-46225"
+    },
+    {
+      "pr": 46229,
+      "sha": "ac130f90fa3b5a8c055b4ea54bc0ac7f3bdc4b7a",
+      "subject": "fix(web): keep a floating preview above the composer when the chat canvas narrows (#46229)",
+      "topic": "pr-46229"
+    },
+    {
+      "pr": 46202,
+      "sha": "d8b9253d14f965855b58b7ab20401e836a942f18",
+      "subject": "fix(web): file pickers keep their results while a longer query loads (#46202)",
+      "topic": "pr-45614"
+    },
+    {
+      "pr": 46222,
+      "sha": "257baaafe5db87cf74baf451b337359f66e16c6e",
+      "subject": "fix(server): anonymous agent feedback says which failure it follows, once per machine a day (#46222)",
+      "topic": "pr-46222"
+    },
+    {
+      "pr": 46216,
+      "sha": "163c174803fdd44e17cd3cbc3d529d94ce28906a",
+      "subject": "fix(web): clear the workflow overwrite warning when disk returns to the editor baseline (#46216)",
+      "topic": "pr-46216"
+    },
+    {
+      "pr": 46212,
+      "sha": "462227c2daef43460b8a33a4c73ea484cba69a81",
+      "subject": "fix(client-runtime): typed is:draft and -is:draft filters apply in PR search (#46212)",
+      "topic": "pr-46212"
+    },
+    {
+      "pr": 45898,
+      "sha": "70d55ba1504736e241ce17cad5a479fcb889da56",
+      "subject": "fix(server): clean up submodule checkpoint refs after .gitmodules removal (#45898)",
+      "topic": "pr-45959"
+    },
+    {
+      "pr": 46182,
+      "sha": "38a063e5d0d6751a96013e31bacb651da25f571e",
+      "subject": "fix(web): copying an ODS preview includes offscreen rows (#46182)",
+      "topic": "pr-46182"
+    },
+    {
+      "pr": 46199,
+      "sha": "9a3126cae0309c5929ae1253eaec1a4f252a433d",
+      "subject": "fix(issues): ignore stale pages after refreshing (#46199)",
+      "topic": "pr-45084"
+    },
+    {
+      "pr": 46205,
+      "sha": "71b92458bbefb92efb904deeb764768938c9b3db",
+      "subject": "fix(git): preserve Unicode whitespace in branch names and queries (#46205)",
+      "topic": "pr-46205"
+    },
+    {
+      "pr": 46190,
+      "sha": "5abb50eb36134837e02dc35c1ded2b9b54a37ee8",
+      "subject": "fix(web): do not send a guest draft when Shift is released during held Enter (#46190)",
+      "topic": "pr-46190"
+    },
+    {
+      "pr": 46197,
+      "sha": "ed2e9d9a8fe45ebf87ab18f04722afaf60f283a4",
+      "subject": "fix(web): clicking the right panel toggle returns focus to the chat (#46197)",
+      "topic": "pr-46197"
+    },
+    {
+      "pr": 46177,
+      "sha": "65bd4737cf01a7cb933ace3ce8143c715ab08113",
+      "subject": "fix(web): T3 Connect switch shows a tunnel that started after launch (#46177)",
+      "topic": "pr-46177"
+    },
+    {
+      "pr": 46187,
+      "sha": "de850b8a738b97f2055973cf8fc0abc9a0fd650d",
+      "subject": "fix(web): treat hash and question marks in workspace filenames as literal characters (#46187)",
+      "topic": "pr-46187"
+    },
+    {
+      "pr": 46185,
+      "sha": "a0ec8059d3c9a7bc978860d29c2330e47807818c",
+      "subject": "fix(web): keep the image gallery on the active drawing (#46185)",
+      "topic": "pr-46185"
+    },
+    {
+      "pr": 46195,
+      "sha": "39f75bc90baa5e0a689b66daea44dd1ff5a6e80a",
+      "subject": "fix(web): a blank or numeric env in the Workflows URL no longer crashes the page (#46195)",
+      "topic": "pr-45862"
+    },
+    {
+      "pr": 46189,
+      "sha": "3d3b66f186f2e55c36f4994c697d9905dc326545",
+      "subject": "fix(web): a numeric repository or host in the Pull Requests URL no longer crashes the page (#46189)",
+      "topic": "pr-46189"
+    },
+    {
+      "pr": 46169,
+      "sha": "f340c517ad489d4fee8c119a9ca0fce09fed6653",
+      "subject": "fix(web): keep literal HTML tags as text when copying chat Markdown (#46169)",
+      "topic": "pr-44888"
+    },
+    {
+      "pr": 46183,
+      "sha": "5418af674908a7eec0e98dce9516ea3f5b1a51a2",
+      "subject": "fix(mobile): keep flag emoji whole in shortened Git branch labels (#46183)",
+      "topic": "pr-46087"
+    },
+    {
+      "pr": 46186,
+      "sha": "df1448ed36021c1e0bb94b6b46a559304bbf62a0",
+      "subject": "fix(web): clicking the right panel toggle to close it focuses the chat input (#46186)",
+      "topic": "pr-46186"
+    },
+    {
+      "pr": 46176,
+      "sha": "7380d2a73eebe36260fc05053d2bb97bc3b14c9e",
+      "subject": "fix(mobile): preserve standalone SVG image dimensions written in scientific notation (#46176)",
+      "topic": "pr-46087"
+    },
+    {
+      "pr": 46175,
+      "sha": "b23b6ff6fc86bea2b6eac72260b40af1035d323a",
+      "subject": "fix(shared): decode shell escapes in double-quoted folder paths (#46175)",
+      "topic": "pr-46175"
+    },
+    {
+      "pr": 46164,
+      "sha": "360ade60cbf743d01039f3a8f09d11c636fedefb",
+      "subject": "fix(web): show literal backslashes in POSIX file search result names (#46164)",
+      "topic": "pr-46164"
+    },
+    {
+      "pr": 46171,
+      "sha": "d57649b83fb4bb3fee740c5c2273971582cad079",
+      "subject": "fix(web): files named like notes.constructor attach as files (#46171)",
+      "topic": "pr-46171"
+    },
+    {
+      "pr": 46161,
+      "sha": "d30ab28bc6002554cd3fa954fd966008398fdb1f",
+      "subject": "fix(web): use the Unicode alternative in RTF previews (#46161)",
+      "topic": "pr-46161"
+    },
+    {
+      "pr": 46181,
+      "sha": "71b2abecf15d29f9a973b505652cc1c39e4771ef",
+      "subject": "fix(chat): show MCP tool output once (#46181)",
+      "topic": "pr-46181"
+    },
+    {
+      "pr": 46159,
+      "sha": "b7d20ab548f8d57d448a75596f631b40a56a42e1",
+      "subject": "fix(web): stop held digit keys from repeatedly toggling question answers (#46159)",
+      "topic": "pr-46159"
+    },
+    {
+      "pr": 46155,
+      "sha": "31ccd5b5bc81c95656b0111d7fa20c5077e6e5ce",
+      "subject": "fix(web): copying a Codex follow-up preserves closing brackets in link URLs (#46155)",
+      "topic": "pr-43471"
+    },
+    {
+      "pr": 46136,
+      "sha": "f072e60e3d7313169d2ab5bafbafc06bbc0673bb",
+      "subject": "fix(web): sidebar provider instance badges are no longer clipped (#46136)",
+      "topic": "pr-46136"
+    },
+    {
+      "pr": 46145,
+      "sha": "e74385e4c21916ed4f9649cc15c4c983b8d7d107",
+      "subject": "fix(source-control): preserve nonbreaking spaces in PR target branches (#46145)",
+      "topic": "pr-45722"
+    },
+    {
+      "pr": 46087,
+      "sha": "67dce2868bb5aa0687acbc2a31163ef438a771c7",
+      "subject": "fix(mobile): Russian browser preview shows the actual tab count at 21 (#46087)",
+      "topic": "pr-46087"
+    },
+    {
+      "pr": 46150,
+      "sha": "b845e0c96d95748dfac6a91a69b4d13877607b2c",
+      "subject": "fix(cli): quote the launcher command when another t3 shadows it (#46150)",
+      "topic": "pr-46150"
+    },
+    {
+      "pr": 46154,
+      "sha": "41b21deb2038779809789b820ae55706c1cfd64a",
+      "subject": "fix(cli): retain trace rates for spans ending nanoseconds apart (#46154)",
+      "topic": "pr-46154"
+    },
+    {
+      "pr": 46142,
+      "sha": "4a4e2822ff9474370bb1d03598f2e456e0fe91b7",
+      "subject": "fix(server): resolveBranchBase skips remote lookup outside a Git repository (#46142)",
+      "topic": "pr-46142"
+    },
+    {
+      "pr": 46138,
+      "sha": "028da988b69c39ee4d5a7f2c8d06abf7a8c7cfb2",
+      "subject": "fix(server): shortened commit and hook messages keep flag emoji whole (#46138)",
+      "topic": "pr-45428"
+    },
+    {
+      "pr": 46139,
+      "sha": "bc7396c21877d1ddeb4b3338f1223ef903b9338e",
+      "subject": "fix(web): keep a new composer list item valid after marker 999999999 (#46139)",
+      "topic": "pr-46139"
+    },
+    {
+      "pr": 46141,
+      "sha": "6c54e7d9ecc0d242ddff634b8461d887aafac540",
+      "subject": "fix(server): a background wake completes the follow-up that started the work (#46141)",
+      "topic": "pr-46141"
+    },
+    {
+      "pr": 46118,
+      "sha": "ffcd5500460d22b106a5021354e81536004d0992",
+      "subject": "fix(opencode): show the files changed by apply_patch (#46118)",
+      "topic": "pr-46118"
+    },
+    {
+      "pr": 46121,
+      "sha": "af3a93d04737878bd8e41fe2d8213e26c9cd01ea",
+      "subject": "fix(web): keep each pull request tab's active detail tab on the Pull Requests page (#46121)",
+      "topic": "pr-46121"
+    },
+    {
+      "pr": 46131,
+      "sha": "c6577e02a6247ed6b745593bbda2db2b85897e76",
+      "subject": "fix(web): preserve first-line code indentation when stashing a draft (#46131)",
+      "topic": "pr-46131"
+    },
+    {
+      "pr": 46117,
+      "sha": "c98983aba5d5c156b02c770a6687896be7487f04",
+      "subject": "fix(server): quoted image paths in visible page text no longer turn into image data or block HTML renders (#46117)",
+      "topic": "pr-46117"
+    },
+    {
+      "pr": 46108,
+      "sha": "a88fe7e5e083a417a0c1237e43bd2943dc9938f8",
+      "subject": "fix(acp): keep question items distinct across restarts (#46108)",
+      "topic": "pr-46108"
+    },
+    {
+      "pr": 46119,
+      "sha": "7a6217cce6e2271c2dbc589938f0fb50891007b8",
+      "subject": "fix(web): trim nested closing punctuation from terminal URLs (#46119)",
+      "topic": "pr-46119"
+    },
+    {
+      "pr": 46103,
+      "sha": "e1f3ff4bb8404a480bff4a2d1037f9c34b7dbfb9",
+      "subject": "fix(shared): reject shortcut key tokens containing embedded whitespace (#46103)",
+      "topic": "pr-46103"
+    },
+    {
+      "pr": 46099,
+      "sha": "ad9105d72a6887123348d83bf3252f1cfea836b6",
+      "subject": "fix(shared): palette search keeps threads matched by project and environment (#46099)",
+      "topic": "pr-46099"
+    },
+    {
+      "pr": 46100,
+      "sha": "076d2765c15c33991b756302e476afc63aaea9b8",
+      "subject": "fix(server): status poll keeps the upstream of an unborn branch (#46100)",
+      "topic": "pr-46100"
+    },
+    {
+      "pr": 46107,
+      "sha": "ac757621337fba8cabd9c463e49391607a2a3631",
+      "subject": "fix(server): thread reads match thread lists after a queued run is cancelled (#46107)",
+      "topic": "pr-46107"
+    },
+    {
+      "pr": 46098,
+      "sha": "419b8702c33f44e65c638915e2005db907fcb69d",
+      "subject": "fix(server): honor stop on settle when attaching to a terminal (#46098)",
+      "topic": "pr-46098"
+    },
+    {
+      "pr": 46105,
+      "sha": "c9bfca6bc3054ffb6cc2025cd2b1de5a0fc5a2b5",
+      "subject": "fix(tanstack-source): extract clone URLs from repo pages with an encoded owner marker (#46105)",
+      "topic": "pr-46105"
+    },
+    {
+      "pr": 43633,
+      "sha": "cb33153d0a1608c419769e93300090f7343c3943",
+      "subject": "fix(composer): chat PR search stays open for titles with combining marks (#43633)",
+      "topic": "pr-43633"
+    },
+    {
+      "pr": 46084,
+      "sha": "801da69aafe4fbd6f99c25451e00376b4782440a",
+      "subject": "fix(web): a code fence named constructor no longer crashes the composer (#46084)",
+      "topic": "pr-46084"
+    },
+    {
+      "pr": 46089,
+      "sha": "e0293342553b3dab0dcedab4236c6cc6fa66415d",
+      "subject": "fix(web): keep whole characters in stashed prompt previews (#46089)",
+      "topic": "pr-45140"
+    },
+    {
+      "pr": 46096,
+      "sha": "0ece0628447153f2af3bda7c7a03a320daad81c4",
+      "subject": "fix(client-runtime): keep nested double quotes inside shell expansions from breaking command labels (#46096)",
+      "topic": "pr-46096"
+    },
+    {
+      "pr": 46095,
+      "sha": "d82ca14349f05e62d3822a464d93f228765cc343",
+      "subject": "fix(azure-devops): recognize pasted pull request URLs with spaces in project or repo names (#46095)",
+      "topic": "pr-46095"
+    },
+    {
+      "pr": 46080,
+      "sha": "1f136b179de45796adc0b1a48e8d6bcd7ceb6441",
+      "subject": "fix(web): preserve significant spaces in collapsed plan code blocks (#46080)",
+      "topic": "pr-46080"
+    },
+    {
+      "pr": 46059,
+      "sha": "69e8247016736b9ace88f6dc4d60e3faea382e02",
+      "subject": "fix(i18n): system locale extensions no longer hide Brazilian Portuguese (#46059)",
+      "topic": "pr-46069"
+    },
+    {
+      "pr": 46060,
+      "sha": "401c6dfb163a799ddb43e8af9c4b1fcbbc6b5088",
+      "subject": "fix(desktop): System default keeps the app UI and native menus in the same language (#46060)",
+      "topic": "pr-46069"
+    },
+    {
+      "pr": 46078,
+      "sha": "b2e3df65165713c8fca2e86ce4845adc103030ff",
+      "subject": "fix(server): keep thread moves running after disconnect (#46078)",
+      "topic": "pr-44773"
+    },
+    {
+      "pr": 46082,
+      "sha": "4e2dfb925b5a61bba3d0531d80815d5ae9af1aa8",
+      "subject": "fix(server): skip non-Git project roots when listing nested orphan worktrees (#46082)",
+      "topic": "pr-46082"
+    },
+    {
+      "pr": 46075,
+      "sha": "4ddd02d1379370c25e3776de802cf301ac3636c7",
+      "subject": "fix(server): keep worktree setup stopped during thread moves (#46075)",
+      "topic": "pr-44773"
+    },
+    {
+      "pr": 46074,
+      "sha": "6a24a66bfb5131473a689449a1bb88c1342ff6f8",
+      "subject": "fix(server): question answers respect thread moves (#46074)",
+      "topic": "pr-44773"
+    },
+    {
+      "pr": 46076,
+      "sha": "902c3ccf451bed092cb93c5774e5accf6c35d28e",
+      "subject": "fix(web): keep line and column in relative MSBuild terminal links (#46076)",
+      "topic": "pr-46076"
+    },
+    {
+      "pr": 46077,
+      "sha": "2f5e1c5584f1f9ebea77101ee60e9439a26b7f42",
+      "subject": "fix(web): truncated screen-reader activity announcements no longer end with a space before \"…\" (#46077)",
+      "topic": "pr-46077"
+    },
+    {
+      "pr": 46043,
+      "sha": "f9f9dafd5aac8d654308ac27d6920b28e8de61a8",
+      "subject": "fix(web): refer to every unsaved stash image in the Russian warning (#46043)",
+      "topic": "pr-46069"
+    },
+    {
+      "pr": 46083,
+      "sha": "f5ece272674f65f150fd59eefa2689f39041d7ee",
+      "subject": "fix(web): restore the saved right-panel width when the window widens (#46083)",
+      "topic": "pr-46083"
+    },
+    {
+      "pr": 46073,
+      "sha": "c850daeb5711930f058c955594da9c4f541c5eb7",
+      "subject": "fix(mobile): the queue button announces one message correctly (#46073)",
+      "topic": "pr-46073"
+    },
+    {
+      "pr": 46051,
+      "sha": "fc55deb6009db1e2490e8a102037a9141345caa6",
+      "subject": "fix(web): make the Russian remove-project warning cover every checkout's threads (#46051)",
+      "topic": "pr-46069"
+    },
+    {
+      "pr": 43654,
+      "sha": "04a84ecd0e6e0748ccc10d3baaa0a1b29e5b03d0",
+      "subject": "fix(web): notebook previews show Markdown output when the plain-text alternative is empty (#43654)",
+      "topic": "pr-43654"
+    },
+    {
+      "pr": 46054,
+      "sha": "752b9f39cfff7d701c262812f1ef26c8a3e642eb",
+      "subject": "fix(web): ask Russian users to choose one of the available text generation models (#46054)",
+      "topic": "pr-46069"
+    },
+    {
+      "pr": 46069,
+      "sha": "b56987d2f7af30d222f93629452868983174b90c",
+      "subject": "fix(web): System default responds when browser language preferences change (#46069)",
+      "topic": "pr-46069"
+    },
+    {
+      "pr": 46042,
+      "sha": "e4c315a896942c5138ab42e01efe2f86d9e0d0d6",
+      "subject": "fix(web): unlinking from Linked items no longer scrolls the list to the top (#46042)",
+      "topic": "pr-46042"
+    },
+    {
+      "pr": 43673,
+      "sha": "d69db0f65a6b448ac579b084f34c222f464f2a11",
+      "subject": "fix(shared): chunked Markdown previews resolve links defined after equals-sign headings (#43673)",
+      "topic": "pr-44974"
+    },
+    {
+      "pr": 46071,
+      "sha": "bd58a94a34a0eb74b19256dc3b7d9378a0225006",
+      "subject": "fix(web): a cleared provider env variable row no longer blocks saves (#46071)",
+      "topic": "pr-45526"
+    },
+    {
+      "pr": 46067,
+      "sha": "ed6d6bf6dd651b090c3cc603cdc2a809fecf83ce",
+      "subject": "fix(ci): keep Vite config helpers dependency-free (#46067)",
+      "topic": "pr-45941"
+    },
+    {
+      "pr": 46066,
+      "sha": "52bd4e2e694dda92cae1323765f1daf88333513e",
+      "subject": "fix(opencode): keep colon-containing filenames intact in glob results (#46066)",
+      "topic": "pr-46066"
+    },
+    {
+      "pr": 43492,
+      "sha": "eb023250fd812bf5ff88bb0d5846ba2763000d13",
+      "subject": "fix(shared): inline file paths with GitHub line ranges open like colon-style ranges (#43492)",
+      "topic": "pr-43492"
+    },
+    {
+      "pr": 46062,
+      "sha": "12350a407b3ef272a862e94d9d1859db412da5db",
+      "subject": "fix(server): Antigravity restart check keeps the saved CLI version and slash commands (#46062)",
+      "topic": "pr-46062"
+    },
+    {
+      "pr": 46064,
+      "sha": "5dc6f2eafdca11071d5a60484b674512191acd78",
+      "subject": "fix(web): sidebar issue groups show +N so a count no longer reads as an issue number (#46064)",
+      "topic": "pr-46064"
+    },
+    {
+      "pr": 46024,
+      "sha": "64576c0a805a904e02485785d171a361950b7821",
+      "subject": "fix(server): a directory named like a command fails to spawn as it does natively on Linux (#46024)",
+      "topic": "pr-46024"
+    },
+    {
+      "pr": 46029,
+      "sha": "765cb86dc19dec949b592c9e9f8e1f78bb726526",
+      "subject": "fix(server): Claude models tagged [1m] learn the window Claude Code reports (#46029)",
+      "topic": "pr-46029"
+    },
+    {
+      "pr": 46058,
+      "sha": "bdb00689773e6045e7115319517f3ea5ea4ead6b",
+      "subject": "fix(server): ACP turns recover in a fresh session when session/load loses the agent's connection (#46058)",
+      "topic": "pr-46058"
+    },
+    {
+      "pr": 46031,
+      "sha": "49b605fba00c57eaaccd421c142466f9be69cb6e",
+      "subject": "fix(web): refer to all unlisted machines in the Russian batch-link dialog (#46031)",
+      "topic": "pr-46031"
+    },
+    {
+      "pr": 43450,
+      "sha": "ccb829ab9cd79c16332eeee164356742d31d9170",
+      "subject": "fix(shared): closed math fences with CR line endings stay recognized in markdownMathRanges (#43450)",
+      "topic": "pr-43450"
+    },
+    {
+      "pr": 45954,
+      "sha": "af4208eb0a13422ea57bb58032ba99b6670426d4",
+      "subject": "fix(chat): let thread moves choose a checkout on linked machines (#45954)",
+      "topic": "pr-44773"
+    },
+    {
+      "pr": 46057,
+      "sha": "082b7b96bf2923445bea8eaa99081de70605e20f",
+      "subject": "fix(web): sidebar draft card follows the thread card height (#46057)",
+      "topic": "pr-45609"
+    },
+    {
+      "pr": 46020,
+      "sha": "529eecdbd1173ca4cfd988c72d44cc1bd11fcf77",
+      "subject": "fix(client-runtime): connecting a switched-off SSH environment turns it back on (#46020)",
+      "topic": "pr-46020"
+    },
+    {
+      "pr": 43570,
+      "sha": "812fecef536c0ffdc5b9a3922bb1a10dd59e0c2f",
+      "subject": "fix(shared): keep # in clone folder paths for ssh:// remotes (#43570)",
+      "topic": "pr-43570"
+    },
+    {
+      "pr": 43504,
+      "sha": "a58d86f863c558f483cc2f7adefa75adede52fd1",
+      "subject": "fix(codex): preserve goal continuation while delegated work runs (#43504)",
+      "topic": "pr-43504"
+    },
+    {
+      "pr": 45981,
+      "sha": "4cc8f4c44f396ae998a9b8fc744e149e69c4920a",
+      "subject": "fix(web,mobile): show file names instead of raw links in folded agent headers (#45981)",
+      "topic": "pr-45981"
+    },
+    {
+      "pr": 43446,
+      "sha": "2e10e777792849b8962eb830f4d7b0e6867a0f0a",
+      "subject": "fix(web): saving an unchanged citation comment no longer adds an empty undo step (#43446)",
+      "topic": "pr-43446"
+    },
+    {
+      "pr": 43062,
+      "sha": "6636f3482b68c4b8ea433277a33d768247b71253",
+      "subject": "fix(server): a late session release no longer marks its replacement stopped (#43062)",
+      "topic": "pr-43062"
+    },
+    {
+      "pr": 43471,
+      "sha": "1e2b50fcae730bc37e92f52619fe675da9cffe3c",
+      "subject": "fix(web): copying an unlabeled Codex follow-up keeps the text shown in chat (#43471)",
+      "topic": "pr-43471"
+    },
+    {
+      "pr": 46007,
+      "sha": "661a9ed1a37ccfe4dbe4e666355677230dcd1293",
+      "subject": "fix(claude): keep leading-dot fractional sleep timers awaited across restart (#46007)",
+      "topic": "pr-46007"
+    },
+    {
+      "pr": 43408,
+      "sha": "5b7cf0aaa26100576daaf841120d08eea8bba584",
+      "subject": "fix(shared): preview browser launcher script uses the resolved shell instead of hardcoded /bin/sh (#43408)",
+      "topic": "pr-43408"
+    },
+    {
+      "pr": 45993,
+      "sha": "b825054e885255bd614d60f3cae6f9fe5d848370",
+      "subject": "fix(web): preserve sidebar scroll position after bottom reorders (#45993)",
+      "topic": "pr-45993"
+    },
+    {
+      "pr": 46002,
+      "sha": "c607f13fb47380d42450912ec88a568f1bf4697e",
+      "subject": "fix(shared): project settings resolve when the project default uses an instance named constructor (#46002)",
+      "topic": "pr-46002"
+    },
+    {
+      "pr": 46008,
+      "sha": "95a3ec546411b62869d36a8f45ae2eaf91ddb769",
+      "subject": "fix(web): search in files keeps its results while a longer query loads (#46008)",
+      "topic": "pr-45614"
+    },
+    {
+      "pr": 45990,
+      "sha": "ca6f24164525e92c668fc21c23999d192a1a6e03",
+      "subject": "fix(mobile): translate Linked pull requests heading in Git overview sheet (#45990)",
+      "topic": "pr-45990"
+    },
+    {
+      "pr": 45994,
+      "sha": "faad516e3c2d1f5ec09b5a84d68703b3eb687096",
+      "subject": "fix(codex): keep every file in a multi-file patch with a control character in its path (#45994)",
+      "topic": "pr-45989"
+    },
+    {
+      "pr": 43279,
+      "sha": "8b609772ef9a52822b7baed2cb32e20e848d9fd4",
+      "subject": "fix(server): reuse Git remotes whose names contain Unicode whitespace (#43279)",
+      "topic": "pr-43279"
+    },
+    {
+      "pr": 45983,
+      "sha": "522705e07c7d9ae353c1576bb54ef67b621106e7",
+      "subject": "fix(web): show the full sidebar machine warning on hover (#45983)",
+      "topic": "pr-45775"
+    },
+    {
+      "pr": 45989,
+      "sha": "e0d24d6bb9288219f27996b911ee24386ffadbb6",
+      "subject": "fix(claude): keep tabs inside filenames in tool diffs (#45989)",
+      "topic": "pr-45989"
+    },
+    {
+      "pr": 45928,
+      "sha": "a8f897e6444cf244ad4fe4ba3fb1eb041febf41f",
+      "subject": "fix(acp): keep the inactivity deadline when steering silent turns (#45928)",
+      "topic": "pr-45928"
+    },
+    {
+      "pr": 45980,
+      "sha": "61b410af08e7bc1e0a21cb9f47302c19c167e5d2",
+      "subject": "fix(web): middle truncation keeps flag emoji whole (#45980)",
+      "topic": "pr-45335"
+    },
+    {
+      "pr": 45967,
+      "sha": "32158b76a30c26a249fa4fd42e50830adc714147",
+      "subject": "fix(web): translate the Git availability switch’s accessible name (#45967)",
+      "topic": "pr-45967"
+    },
+    {
+      "pr": 45975,
+      "sha": "f58dcc2f9f13d17c65ca7ec9ddffe8f6c5dccaff",
+      "subject": "fix(web): show the empty response for whitespace-only replies (#45975)",
+      "topic": "pr-45975"
+    },
+    {
+      "pr": 45936,
+      "sha": "9c21fba6c5bcfe9db1d8a5ec34a26883e6ed35a5",
+      "subject": "fix(client-runtime): reconnect upgraded T3 Connect hosts with learned routes (#45936)",
+      "topic": "pr-45936"
+    },
+    {
+      "pr": 46016,
+      "sha": "95b3b266472bf00ec161d3d88b54553a668c247c",
+      "subject": "perf(scripts): knip check takes ~3 s instead of ~15 s once warm (#46016)",
+      "topic": "pr-46016"
+    },
+    {
+      "pr": 45972,
+      "sha": "8766e9d8436ce92dc4b47f5babb0b68966fee810",
+      "subject": "fix(client-runtime): show restored thread placement after a shell rewind (#45972)",
+      "topic": "pr-45972"
+    },
+    {
+      "pr": 45908,
+      "sha": "8c359ea727a7e2ae050494c9e47571f2b6fea3db",
+      "subject": "fix(shared): match Greek final sigma in PR composer suggestions (#45908)",
+      "topic": "pr-45908"
+    },
+    {
+      "pr": 45904,
+      "sha": "452355aa87990bd78d99dcedb2d61d1a75128fa5",
+      "subject": "perf(server): Automatically pull no longer scans up-to-date checkouts every pass (#45904)",
+      "topic": "pr-45904"
+    },
+    {
+      "pr": 45964,
+      "sha": "2c2eb09928cba8a9378ab07fff820acc54a8ec0e",
+      "subject": "fix(web): Add provider derives a fallback instance ID for non-Latin labels (#45964)",
+      "topic": "pr-45964"
+    },
+    {
+      "pr": 45919,
+      "sha": "28b572c589cf8539f8f309600c590b2d3e82e3ad",
+      "subject": "fix(client-runtime): stop waiting on silent routes once a late route answers (#45919)",
+      "topic": "pr-45919"
+    },
+    {
+      "pr": 45939,
+      "sha": "333aa7b9ddc49f65e0676e2938751e1bc36de555",
+      "subject": "fix(shared): keep Khmer subscript consonants intact in automatic project monograms (#45939)",
+      "topic": "pr-45554"
+    },
+    {
+      "pr": 46005,
+      "sha": "399e8087a02162d9c8436af704683dc1476abfb1",
+      "subject": "fix(server): an unreadable settings.json no longer turns on auto-settle (#46005)",
+      "topic": "pr-46005"
+    },
+    {
+      "pr": 45917,
+      "sha": "4dc5eac33b94ee6911071069ca36ee539fdecbc1",
+      "subject": "fix(web): reading position no longer throws when a text field sits under the probe point (#45917)",
+      "topic": "pr-45917"
+    },
+    {
+      "pr": 43274,
+      "sha": "c344a05875ca2649d10443ac5253e1ab0a2bedb2",
+      "subject": "fix(server): resend every stopped request a closed session was carrying (#43274)",
+      "topic": "pr-43274"
+    },
+    {
+      "pr": 45776,
+      "sha": "1fb3b5209023e243bb55b872b0488ebe47193828",
+      "subject": "fix(pr): keep inline video after indented examples in long descriptions (#45776)",
+      "topic": "pr-45776"
+    },
+    {
+      "pr": 45941,
+      "sha": "53bc5b5d17613583474e31b75e51f5ed0ef25c18",
+      "subject": "perf(test): single-file test runs only set up the file's own project (#45941)",
+      "topic": "pr-45941"
+    },
+    {
+      "pr": 45932,
+      "sha": "f405c9ff00d53e2fdc315290c035a518544b56e2",
+      "subject": "fix(web): distinguish usage hour rows on either side of spring DST (#45932)",
+      "topic": "pr-45932"
+    },
+    {
+      "pr": 45911,
+      "sha": "eb37934065f57f356ab66fcd4a018f24b2d9f4b7",
+      "subject": "fix(web): check the full gzip signature before opening an archive as gzip (#45911)",
+      "topic": "pr-45881"
+    },
+    {
+      "pr": 45913,
+      "sha": "2c2dca8e8325fc726924b1afe789374281e01e4f",
+      "subject": "fix(web): keep usage model details on the same window while usage reloads (#45913)",
+      "topic": "pr-45913"
+    },
+    {
+      "pr": 45940,
+      "sha": "e4c64c2a35bea59add6da1db3761e3a7e38c0257",
+      "subject": "fix(client): reload re-imported threads after reconnecting (#45940)",
+      "topic": "pr-45078"
+    },
+    {
+      "pr": 45916,
+      "sha": "59c38681cac474c9e627559c501ee8d7d59e6ed5",
+      "subject": "fix(web): keep the favicon of a host named local on its own origin after reload (#45916)",
+      "topic": "pr-45915"
+    },
+    {
+      "pr": 45867,
+      "sha": "5201069ebf632ce35bfdb3102011b721dd1c7849",
+      "subject": "fix(web): screen readers find the browser page when the right panel is a sheet (#45867)",
+      "topic": "pr-45867"
+    },
+    {
+      "pr": 45915,
+      "sha": "1af3fc7134bbaadd2512ffe2be963868a7583ac9",
+      "subject": "fix(web): keep a host named local separate from localhost in browser history (#45915)",
+      "topic": "pr-45915"
+    },
+    {
+      "pr": 45996,
+      "sha": "3807f8d47e982cea7f667536c507b3e67f7a5d38",
+      "subject": "test(server): unreferenced-command test no longer fails while the command is still starting (#45996)",
+      "topic": "pr-45996"
+    },
+    {
+      "pr": 45784,
+      "sha": "2a875b20dce5abd5c0b8d0df0ae20aec9cc58225",
+      "subject": "fix(mobile): keep the diff open when a dismissed inline draft finishes saving (#45784)",
+      "topic": "pr-45784"
+    },
+    {
+      "pr": 45800,
+      "sha": "746bf1b75336b0427d3ab68a7983d00c9366a001",
+      "subject": "fix(server): the worktree recreate banner names the task folder blocking it (#45800)",
+      "topic": "pr-45800"
+    },
+    {
+      "pr": 45912,
+      "sha": "0dfb523c70e13402a29a0cf809367f198b3c76b4",
+      "subject": "fix(web): show a failed workflow reference read instead of loading forever (#45912)",
+      "topic": "pr-45710"
+    },
+    {
+      "pr": 45896,
+      "sha": "649ada32751fbd56116c10065eb621d18c414e20",
+      "subject": "fix(server): use the account's driver for text generation fallback (#45896)",
+      "topic": "pr-45896"
+    },
+    {
+      "pr": 45986,
+      "sha": "2699c3e41e327aef2c810fb0b4507676f1e08b98",
+      "subject": "fix(github): GH_REPO naming a renamed repository's current name finds the branch's PR (#45986)",
+      "topic": "pr-45951"
+    },
+    {
+      "pr": 45694,
+      "sha": "b60cbfc74dbef152fbbef5294ed9919794d93e40",
+      "subject": "fix(acp-registry): select musl binaries on musl Linux hosts (#45694)",
+      "topic": "pr-45694"
+    },
+    {
+      "pr": 45881,
+      "sha": "687e359e3637fe7d9a65031140c33ff611a7652f",
+      "subject": "fix(web): read GNU TAR members with binary size fields (#45881)",
+      "topic": "pr-45881"
+    },
+    {
+      "pr": 45699,
+      "sha": "fb918734a04ab10a87e15a04742c4265fccd864f",
+      "subject": "fix(terminal): keep line breaks inside clipped CSI sequences (#45699)",
+      "topic": "pr-45699"
+    },
+    {
+      "pr": 45726,
+      "sha": "7f3d4a9ac2ade0774c1db5b4364c4dcb4735d0b2",
+      "subject": "fix(gitcafe): resolve HTTPS remotes with escaped repository names (#45726)",
+      "topic": "pr-45726"
+    },
+    {
+      "pr": 45979,
+      "sha": "253ea79a16730b9a39580bbb66b8385817b18b0e",
+      "subject": "fix(server): Antigravity agent shells keep the host temp folder (#45979)",
+      "topic": "pr-45979"
+    },
+    {
+      "pr": 45755,
+      "sha": "935445ce31103d138281addab70487ae04c2e396",
+      "subject": "fix(server): separate OpenDocument drawing descriptions from opening quotes (#45755)",
+      "topic": "pr-45355"
+    },
+    {
+      "pr": 45974,
+      "sha": "c3277861fd39a9abdd1f34d3e9a03502b3cd0c61",
+      "subject": "fix(server): keep agent preview recordings that reach 50 MiB (#45974)",
+      "topic": "pr-45974"
+    },
+    {
+      "pr": 45963,
+      "sha": "1891b4ecf5eac14c588da259072a72f23245f782",
+      "subject": "fix(server): deleting a thread deletes its subagent threads (#45963)",
+      "topic": "pr-45963"
+    },
+    {
+      "pr": 45965,
+      "sha": "b7635d253c9debd3280bc905fa770894edc01282",
+      "subject": "fix(server): kill launched commands when the server dies (#45965)",
+      "topic": "pr-45965"
+    },
+    {
+      "pr": 45978,
+      "sha": "c074aca3ca75c0dc301201561520bc07f120eeab",
+      "subject": "fix(claude): keep the first answer above a late-read steer (#45978)",
+      "topic": "pr-45978"
+    },
+    {
+      "pr": 45803,
+      "sha": "0e64357dbcf78b8eb678c0f51accebb2274580c1",
+      "subject": "fix(mobile): screen readers report 29% for a download at exactly 29% (#45803)",
+      "topic": "pr-45743"
+    },
+    {
+      "pr": 45824,
+      "sha": "37a319e8af53426c54664ca07bee3dfd94b07112",
+      "subject": "fix(server): Claude wake turns follow a thread's model change (#45824)",
+      "topic": "pr-45824"
+    },
+    {
+      "pr": 45716,
+      "sha": "213cf2ae3ce7058a3afbe9945638a50d168ea7a3",
+      "subject": "fix(provider-core): use singular counts in context handoff summaries (#45716)",
+      "topic": "pr-45716"
+    },
+    {
+      "pr": 45820,
+      "sha": "13bd35c7cc355e605e88f476065ef0f5146c1ae1",
+      "subject": "fix(web): announce sidebar drag cancellation on Escape (#45820)",
+      "topic": "pr-45641"
+    },
+    {
+      "pr": 45729,
+      "sha": "2edd31c381338b62e5786b2611c353360c008793",
+      "subject": "fix(mobile): read viewed state correctly for files named constructor or __proto__ (#45729)",
+      "topic": "pr-45743"
+    },
+    {
+      "pr": 45722,
+      "sha": "594e00df5a26c8401d322abd4e676ff82d8596e8",
+      "subject": "fix(azure-devops): preserve nonbreaking spaces in pull request branch names (#45722)",
+      "topic": "pr-45722"
+    },
+    {
+      "pr": 45743,
+      "sha": "3e9d7b472104d9d1432f3a5408471a8f154ee3a8",
+      "subject": "fix(mobile): preserve literal markup in review notes when creating a composer chip (#45743)",
+      "topic": "pr-45743"
+    },
+    {
+      "pr": 45761,
+      "sha": "b6d7358c05e3baa4fb6955deec36f6858a4de15f",
+      "subject": "test(shared): cover tab stops in saved line edits (#45761)",
+      "topic": "pr-45761"
+    },
+    {
+      "pr": 45966,
+      "sha": "58b6980454c1e119ecbaae5a7c64e788a74c5803",
+      "subject": "fix(shared): keep literal trailing spaces in angle-bracket file links (#45966)",
+      "topic": "pr-45966"
+    },
+    {
+      "pr": 45780,
+      "sha": "10d04d5d4a2c83b84680e621bde2b7d060b663f4",
+      "subject": "fix(server): tag Codex threads by their real source (#45780)",
+      "topic": "pr-45780"
+    },
+    {
+      "pr": 45956,
+      "sha": "ea373987539b01adba9bb258d70c6d02a31cf61a",
+      "subject": "fix(shared): html_render lines stay visible on themes with a dark accent (#45956)",
+      "topic": "pr-45956"
+    },
+    {
+      "pr": 45766,
+      "sha": "19c8ea773c5b01f073b209882c7d36673620f387",
+      "subject": "fix(projects): suggest the repository folder for SCP paths with question marks (#45766)",
+      "topic": "pr-45766"
+    },
+    {
+      "pr": 45779,
+      "sha": "5d43ad33bdaaf87fb509df8f3d3d0a4739fb514d",
+      "subject": "fix(mobile): choose an unused feature branch beyond the first 100 refs (#45779)",
+      "topic": "pr-45779"
+    },
+    {
+      "pr": 45947,
+      "sha": "431b19d94e2caab79bed59817818fc5d67127457",
+      "subject": "fix(web): keep distinct cost chart ticks from showing the same dollar amount (#45947)",
+      "topic": "pr-45947"
+    },
+    {
+      "pr": 45959,
+      "sha": "a911b267a26c9451fc2671d99e83d0f24fae6264",
+      "subject": "fix(server): skip the submodule scan when deleting checkpoint refs in repositories without submodules (#45959)",
+      "topic": "pr-45959"
+    },
+    {
+      "pr": 45663,
+      "sha": "79ffc15efeb60ebda046ed4fb81751affacb6030",
+      "subject": "fix(source-control): keep clipped CI log output valid Unicode (#45663)",
+      "topic": "pr-45663"
+    },
+    {
+      "pr": 45651,
+      "sha": "2c2748ac78178d03e55659b783818f448e810232",
+      "subject": "fix(web): preserve project names for older thread records (#45651)",
+      "topic": "pr-45651"
+    },
+    {
+      "pr": 45771,
+      "sha": "dc5aebb71791053c26bcbeaa4fe4a7bc0ef8ea2f",
+      "subject": "fix(forgejo): issue pagination keeps going when the server caps page size (#45771)",
+      "topic": "pr-45591"
+    },
+    {
+      "pr": 45759,
+      "sha": "2055ac596263558a4d487cc59c000dcac59e3615",
+      "subject": "fix(server): resolve PowerPoint notes targets with dot segments (#45759)",
+      "topic": "pr-45759"
+    },
+    {
+      "pr": 45890,
+      "sha": "79eae1a75186ee2887bd7dc56e3ef8d7115cec7b",
+      "subject": "fix(shared): read JPEG orientation after the frame header (#45890)",
+      "topic": "pr-45890"
+    },
+    {
+      "pr": 45614,
+      "sha": "3fcd749fecd6d1b7151bf8b7c1eb43f7a687dbf0",
+      "subject": "fix(web): @ file search keeps its results while a longer query loads (#45614)",
+      "topic": "pr-45614"
+    },
+    {
+      "pr": 45630,
+      "sha": "705812508093efeadd169be8ec4c462dca1e3ebf",
+      "subject": "fix(web): preserve leading U+FEFF in TAR member names (#45630)",
+      "topic": "pr-45630"
+    },
+    {
+      "pr": 45684,
+      "sha": "c37f5a0cff6ebd75ca499a61eb0f40d0aa34fd30",
+      "subject": "fix(shared): preview attached script, TSX, and MDX files on Linux (#45684)",
+      "topic": "pr-45684"
+    },
+    {
+      "pr": 45946,
+      "sha": "1002f254d241ffc1a9e6b79eb41d87da807e4ced",
+      "subject": "fix(server): keep literal dollar sequences in replay workspace paths (#45946)",
+      "topic": "pr-45946"
+    },
+    {
+      "pr": 45632,
+      "sha": "5530f28b29496939623b049e162e0ea14df7de83",
+      "subject": "fix(client-runtime): learned direct routes report the direct method and route in diagnostics (#45632)",
+      "topic": "pr-45632"
+    },
+    {
+      "pr": 45754,
+      "sha": "5c46546d9d131bf2cd122ead2dbb5198cdd0a7c8",
+      "subject": "fix(mobile): PR checkboxes can be toggled when the description starts with a byte-order mark (#45754)",
+      "topic": "pr-45754"
+    },
+    {
+      "pr": 45643,
+      "sha": "8472ae3d47633a0c395030cfa634363553f30af8",
+      "subject": "fix(web): fall back to a numbered theme copy when the filename is reserved (#45643)",
+      "topic": "pr-45643"
+    },
+    {
+      "pr": 45715,
+      "sha": "ccf42dbaf13903d49d71fb803f913666c60d7956",
+      "subject": "fix(gitcafe): keep filenames with trailing spaces distinct in pull request diffs (#45715)",
+      "topic": "pr-45715"
+    },
+    {
+      "pr": 45621,
+      "sha": "1ebd217d0d8b3048dee61f122f14819385b84100",
+      "subject": "fix(codex): a cut-off reply no longer records successful completion (#45621)",
+      "topic": "pr-45621"
+    },
+    {
+      "pr": 45688,
+      "sha": "2b74a1bfb183d2b10f5517092901ea0882264790",
+      "subject": "fix(cursor): load the right MCP config for workspaces ending in whitespace (#45688)",
+      "topic": "pr-45688"
+    },
+    {
+      "pr": 45753,
+      "sha": "2ae21f6f5b1d288eb8f59310172f432861bfad67",
+      "subject": "fix(chat): hide underlined Summary headings in proposed plans (#45753)",
+      "topic": "pr-45753"
+    },
+    {
+      "pr": 45636,
+      "sha": "c0761f30d67f5bb9ef8b8d394049426fa877a338",
+      "subject": "fix(client-runtime): tool output keeps exact decimal values (#45636)",
+      "topic": "pr-45636"
+    },
+    {
+      "pr": 45616,
+      "sha": "b2d6cf46f551ea9073bba23a49d24c8d871a5da4",
+      "subject": "fix(shared): semicolon CSV previews split into columns after a leading blank line (#45616)",
+      "topic": "pr-45008"
+    },
+    {
+      "pr": 45958,
+      "sha": "1718e351117395f667ce2fdc34711ec127d1bcd9",
+      "subject": "fix(shared): count reads of filenames that differ by trailing whitespace separately (#45958)",
+      "topic": "pr-45958"
+    },
+    {
+      "pr": 45746,
+      "sha": "5cf31f265c228b5ed9ec717daebe86225e95fee2",
+      "subject": "fix(server): omit print-only text from presentation attachments (#45746)",
+      "topic": "pr-45224"
+    },
+    {
+      "pr": 45868,
+      "sha": "bf53e68538e37512cb267324a8ea2593d380b258",
+      "subject": "fix(web): copy inline PNGs with whitespace around the media type (#45868)",
+      "topic": "pr-45546"
+    },
+    {
+      "pr": 45783,
+      "sha": "c10b6cee1b695293c3009dc9e68c77e2d0f18a0a",
+      "subject": "fix(server): scheduled runs keep explicitly selected tracked repository worktrees (#45783)",
+      "topic": "pr-45560"
+    },
+    {
+      "pr": 45641,
+      "sha": "993a5de56f39fb4868e1ff803df0976a93cf0689",
+      "subject": "fix(web): the sidebar thread rows dialog stays open after dragging a layout item (#45641)",
+      "topic": "pr-45641"
+    },
+    {
+      "pr": 45757,
+      "sha": "3655b8f9a5454c360d16db15c9f98718d142457f",
+      "subject": "test: cover joined emoji in each shortened thread title source (#45757)",
+      "topic": "pr-45086"
+    },
+    {
+      "pr": 45763,
+      "sha": "196468bc2621b311ba67b0f34f49ce06364ade42",
+      "subject": "fix(shared): keep Bengali, Gujarati, Gurmukhi and Kannada conjuncts intact in project monograms (#45763)",
+      "topic": "pr-45554"
+    },
+    {
+      "pr": 45650,
+      "sha": "301dd13d5c969cdb97ef6a462042132c5d8e64f3",
+      "subject": "fix(web): let Settings scroll over the terminal font preview (#45650)",
+      "topic": "pr-45650"
+    },
+    {
+      "pr": 45810,
+      "sha": "6e398d622affb6d178d8b64c53aa00244fa857dd",
+      "subject": "fix(shared): keep a leading BOM from corrupting Codex directive replacements (#45810)",
+      "topic": "pr-45810"
+    },
+    {
+      "pr": 45786,
+      "sha": "7f5c20ec0b3796e0532e8a33654a6dcef2a410d5",
+      "subject": "fix(shared): open explicit file URLs for extensionless files outside known roots (#45786)",
+      "topic": "pr-45786"
+    },
+    {
+      "pr": 45777,
+      "sha": "68f19b7f2038f91b15bf0afab02254be2f2b6651",
+      "subject": "fix(web): Add to another machine drops its error when the folder, machine or protocol changes (#45777)",
+      "topic": "pr-45777"
+    },
+    {
+      "pr": 45817,
+      "sha": "5fa9b7d29365ac41d277126008cf4f8f8a4a29f0",
+      "subject": "fix(web): prefer local branches when picker names collide (#45817)",
+      "topic": "pr-45817"
+    },
+    {
+      "pr": 45951,
+      "sha": "38707d11dc310644e3db3ec6a6dd955754eee144",
+      "subject": "fix(server): find a renamed repository's own PR from its old remote URL (#45951)",
+      "topic": "pr-45951"
+    },
+    {
+      "pr": 45718,
+      "sha": "2848c40b0b040a48ea62c6ecb7660d0762f64ae4",
+      "subject": "fix(tanstack-source): resolve Git remotes without an owner marker (#45718)",
+      "topic": "pr-45718"
+    },
+    {
+      "pr": 45767,
+      "sha": "d69bf932d37606c7a714cad8466dc3dcf6fb6f10",
+      "subject": "fix(markdown): keep unfinished link labels within their paragraph (#45767)",
+      "topic": "pr-45270"
+    },
+    {
+      "pr": 45628,
+      "sha": "429af775f2651b59fd887ec7bf53dd16d872a8ec",
+      "subject": "fix(web): do not name a batch-imported theme after a previously selected file (#45628)",
+      "topic": "pr-45628"
+    },
+    {
+      "pr": 45695,
+      "sha": "9cf544cd87b10f6f20bad7cae8a33ed6bbbdecf5",
+      "subject": "fix(opencode): keep retained background shell output valid Unicode (#45695)",
+      "topic": "pr-45693"
+    },
+    {
+      "pr": 45693,
+      "sha": "0302477fde959258f018bf629ced9b0d3515aeb0",
+      "subject": "fix(cursor): keep clipped shell output valid Unicode (#45693)",
+      "topic": "pr-45693"
+    },
+    {
+      "pr": 45620,
+      "sha": "bfe2f0aa592dcbaa179c71bf3c7de984e3e25e13",
+      "subject": "fix(web): enforce the theme import byte limit consistently for pasted JSON (#45620)",
+      "topic": "pr-45620"
+    },
+    {
+      "pr": 45781,
+      "sha": "074ecd92e057b42cf0fd40db4a1a5c73518ef1bf",
+      "subject": "fix(web): list a TAR member once when the archive appends a newer copy (#45781)",
+      "topic": "pr-45525"
+    },
+    {
+      "pr": 45741,
+      "sha": "6232aa1e76f751821e3246cca7bc4bd9767bb53d",
+      "subject": "fix(web): show an Issues pagination failure only under its tracker (#45741)",
+      "topic": "pr-45741"
+    },
+    {
+      "pr": 45734,
+      "sha": "a7a7ebd035a63c00e76c9ff81db67ad848ba3ab5",
+      "subject": "fix(mobile): do not move a vanished review comment anchor to the last line (#45734)",
+      "topic": "pr-45734"
+    },
+    {
+      "pr": 45953,
+      "sha": "6ea72528188b77e21dc01fd2b36398f1edb74025",
+      "subject": "fix(server): Codex threads without a selected effort run at the catalog default (#45953)",
+      "topic": "pr-45953"
+    },
+    {
+      "pr": 45701,
+      "sha": "18e70389583db606f1d15cdb34c0b0aaefcd1544",
+      "subject": "fix(opencode): keep clipped search previews valid Unicode (#45701)",
+      "topic": "pr-45701"
+    },
+    {
+      "pr": 45862,
+      "sha": "353e99f748afea40f81b22d4b824f384ab480500",
+      "subject": "fix(web): open the exact workflow definition selected in the file list (#45862)",
+      "topic": "pr-45862"
+    },
+    {
+      "pr": 45886,
+      "sha": "a2c0901b08c0936c491f6669e5b6d54622052147",
+      "subject": "fix(web): sidebar thread shortcuts wait while a confirmation dialog is open (#45886)",
+      "topic": "pr-45886"
+    },
+    {
+      "pr": 45683,
+      "sha": "a57d9eeb39dcb55223e2ab9b43e5cda8beb8d73d",
+      "subject": "fix(server): thread search skips link titles written in parentheses (#45683)",
+      "topic": "pr-45354"
+    },
+    {
+      "pr": 45814,
+      "sha": "2c5e689b69baf2732c12071eb119c14d54de597c",
+      "subject": "fix(web): one Escape closes settings after a font name saves (#45814)",
+      "topic": "pr-45521"
+    },
+    {
+      "pr": 45812,
+      "sha": "6d1604c0484fa4a3d0f34880ef2ba59d64e6aa67",
+      "subject": "fix(web): restore focus after closing Usage from the branch picker (#45812)",
+      "topic": "pr-45577"
+    },
+    {
+      "pr": 45631,
+      "sha": "29a7f18eb677109648c601f7b63d5be3ce4a457f",
+      "subject": "fix(codex): empty files in a multi-file patch no longer show a phantom blank line (#45631)",
+      "topic": "pr-45631"
+    },
+    {
+      "pr": 45710,
+      "sha": "41d873c1f16e14681c98497b16526160dc9f54ed",
+      "subject": "fix(web): open workflow reference tabs for valid long URLs (#45710)",
+      "topic": "pr-45710"
+    },
+    {
+      "pr": 45608,
+      "sha": "19c4134abe3ef06c380381056548806dd4afb5cd",
+      "subject": "fix(web): use whole-token ticks for low-volume usage charts (#45608)",
+      "topic": "pr-45608"
+    },
+    {
+      "pr": 45697,
+      "sha": "e3c87b7247e55baf521943132391064c3a651b2b",
+      "subject": "fix(provider-core): keep captured-window context when it fits the prompt budget (#45697)",
+      "topic": "pr-45697"
+    },
+    {
+      "pr": 45813,
+      "sha": "02a8562e59223cc4bf3c1bf3d56dad9f6cc5bf2f",
+      "subject": "fix(mobile): recognize the current branch when a project opens a repository subdirectory (#45813)",
+      "topic": "pr-45813"
+    },
+    {
+      "pr": 45798,
+      "sha": "8c7009452c59453a06097cb8319355c7853d7a82",
+      "subject": "fix(shared): keep a BOM-prefixed list from breaking thread search (#45798)",
+      "topic": "pr-45798"
+    },
+    {
+      "pr": 45806,
+      "sha": "d4e1724ba2555fc78c5932b0850e8ccfe331fc1b",
+      "subject": "fix(web): show loading while scheduled task branch search is pending (#45806)",
+      "topic": "pr-45806"
+    },
+    {
+      "pr": 45796,
+      "sha": "889bbe0ffe89e3e2e4cb9f1e2b7d8f539e5dfbec",
+      "subject": "fix(client-runtime): preserve escaped quotes in typed PR label filters (#45796)",
+      "topic": "pr-45796"
+    },
+    {
+      "pr": 45717,
+      "sha": "161a6f0edfd05c47bff9e68ad1f298962aa78e33",
+      "subject": "fix(azure-devops): scope CLI calls for remotes ending in a slash (#45717)",
+      "topic": "pr-45717"
+    },
+    {
+      "pr": 45638,
+      "sha": "be0f3794418a91e2f37b0414975e32d969707efb",
+      "subject": "fix(shared): ignore NUL padding inside command-output escape sequences (#45638)",
+      "topic": "pr-45638"
+    },
+    {
+      "pr": 45652,
+      "sha": "13c770aa9647927e02972f4c1a175e930ef48065",
+      "subject": "fix(client-runtime): keep nonbreaking spaces inside Bash words in command labels (#45652)",
+      "topic": "pr-45652"
+    },
+    {
+      "pr": 45857,
+      "sha": "aaad3eb474fcaaec10045d2ad55157dac0bff8f8",
+      "subject": "perf(server): find stopped delegated tasks in one pass over attempts (#45857)",
+      "topic": "pr-45857"
+    },
+    {
+      "pr": 45735,
+      "sha": "0f85bc4fd20205c7bec67901110c893e5d8468be",
+      "subject": "fix(server): distinguish infinite SQLite values from SQL null in CLI output (#45735)",
+      "topic": "pr-45735"
+    },
+    {
+      "pr": 45955,
+      "sha": "b0810512097129541c311759928bc55b7246a95d",
+      "subject": "test(web): wait for the work group to be on screen before expanding it (#45955)",
+      "topic": "pr-45955"
+    },
+    {
+      "pr": 45467,
+      "sha": "9c5dea3b06f06f9882537fff85c97566fbf15892",
+      "subject": "fix(shared): keep searching PATH for Node after skipping a standalone self-alias (#45467)",
+      "topic": "pr-45467"
+    },
+    {
+      "pr": 45705,
+      "sha": "5f420dd90860fd5d4a108b46c9649675716dfb4a",
+      "subject": "fix(codex): crash errors no longer cut an emoji in half when the stderr excerpt is clipped (#45705)",
+      "topic": "pr-45705"
+    },
+    {
+      "pr": 45888,
+      "sha": "34337ac3bb43edb82e56ccea644031d592a04573",
+      "subject": "fix(server): Claude agents and their health probe no longer fork the server on Linux (#45888)",
+      "topic": "pr-45888"
+    },
+    {
+      "pr": 45852,
+      "sha": "04289f732ab6c7bb25e92b781c88b1c366c971be",
+      "subject": "fix(shared): keep literal Codex filenames from breaking citation Markdown links (#45852)",
+      "topic": "pr-45852"
+    },
+    {
+      "pr": 45870,
+      "sha": "3ab57d0b99a116a82714c34b3d2d998743f2aee3",
+      "subject": "fix(desktop): keyboard-opened Cut/Copy/Paste menu focuses its first item (#45870)",
+      "topic": "pr-45870"
+    },
+    {
+      "pr": 45594,
+      "sha": "d9515395e23e9ec4167c8bbd0a63d38900618e2a",
+      "subject": "fix(client-runtime): keep offline snoozes when reconnect hides older settled threads (#45594)",
+      "topic": "pr-45594"
+    },
+    {
+      "pr": 45849,
+      "sha": "b65185cfb0d3931daffee6c3cb8325accdf498e0",
+      "subject": "fix(web): preserve inline word boundaries in PR comment hover previews (#45849)",
+      "topic": "pr-45849"
+    },
+    {
+      "pr": 45719,
+      "sha": "62adefa2c3223dab780dc0a950ca7b1d3050f212",
+      "subject": "fix(desktop): Windows on ARM updates no longer hang in the installer's PowerShell check (#45719)",
+      "topic": "pr-45719"
+    },
+    {
+      "pr": 45877,
+      "sha": "66cc44d75b95b76933443b6864054a5354d52c27",
+      "subject": "fix(chat): improve tool call details and previews (#45877)",
+      "topic": "pr-45877"
+    },
+    {
+      "pr": 45897,
+      "sha": "73c1866fc8ff6106457c73ac6e3c21d659e33304",
+      "subject": "fix: retry interrupted worktree setup (#45897)",
+      "topic": "pr-45897"
+    },
+    {
+      "pr": 45379,
+      "sha": "3d2fde2de1e70cbc64fe47b2bc056c5e631a8f91",
+      "subject": "fix(mobile): diff screen loads without a blank gap or ghost file header (#45379)",
+      "topic": "pr-45505"
+    },
+    {
+      "pr": 45505,
+      "sha": "d43f7db4281dd35e4bc86aca27d0e2f5dba3a514",
+      "subject": "feat(mobile): add a collapsible Favorites section at the top of the model picker (#45505)",
+      "topic": "pr-45505"
+    },
+    {
+      "pr": 45856,
+      "sha": "46f558a487060d83b64b0415d1900e8199e7dfe2",
+      "subject": "fix(web): duplicating a theme seeds the copy name in the UI language (#45856)",
+      "topic": "pr-45837"
+    },
+    {
+      "pr": 45843,
+      "sha": "40b3223f976c8f31d79888283024501293a87e7f",
+      "subject": "fix(web): open-source license search matches translated bundle labels (#45843)",
+      "topic": "pr-45837"
+    },
+    {
+      "pr": 45879,
+      "sha": "d535c8c8f6a1d1dc4abfa347dc2cd0c9874798be",
+      "subject": "fix(server): an update from the app moves the Windows t3.cmd shim to the new runtime (#45879)",
+      "topic": "pr-45879"
+    },
+    {
+      "pr": 45837,
+      "sha": "4a00bcf5bc73bc2877f819da1ff693aa14a17907",
+      "subject": "fix(web): keybindings search matches translated Custom and Project source badges (#45837)",
+      "topic": "pr-45837"
+    },
+    {
+      "pr": 45869,
+      "sha": "369c0a6e74df6836f7435b6caf4c7b1be68265b3",
+      "subject": "perf(server): seek completed compactions in long conversations (#45869)",
+      "topic": "pr-45869"
+    },
+    {
+      "pr": 45599,
+      "sha": "619d18306ec69c468da2a9b3a07578c0f3f4203a",
+      "subject": "fix(claude): stopped thinking is no longer recorded as completed (#45599)",
+      "topic": "pr-45599"
+    },
+    {
+      "pr": 45588,
+      "sha": "a23a8291c6b7251dd02553aaf6428d248bfd0d5c",
+      "subject": "fix(editors): Open in Kiro no longer passes ide to the Kiro IDE launcher on PATH (#45588)",
+      "topic": "pr-45588"
+    },
+    {
+      "pr": 45874,
+      "sha": "e90395879719784defa29499ca9c5ce9b41325cd",
+      "subject": "fix(server): agents no longer die before the jobs they detach under OOM (#45874)",
+      "topic": "pr-45874"
+    },
+    {
+      "pr": 45609,
+      "sha": "bede1303c571f486c3bb3e095d9631ca7053c574",
+      "subject": "fix(web): sidebar thread cards no longer clip at larger interface font sizes (#45609)",
+      "topic": "pr-45609"
+    },
+    {
+      "pr": 45866,
+      "sha": "4b0853e52db47dfd6ff4fcfb7d6b983f0b466850",
+      "subject": "fix(web): float button is no longer pressed after the panel reopens with the browser docked (#45866)",
+      "topic": "pr-45846"
+    },
+    {
+      "pr": 45846,
+      "sha": "35eb8eaa206827758a3357212d6043744603a69e",
+      "subject": "fix(web): float preview button no longer stays pressed after reopening the panel (#45846)",
+      "topic": "pr-45846"
+    },
+    {
+      "pr": 45839,
+      "sha": "c6ff584e924ea3115373c8ea496827b43850ee5b",
+      "subject": "fix(server): fast worktree checkout keeps submodules working when git config sets submodule.recurse (#45839)",
+      "topic": "pr-45839"
+    },
+    {
+      "pr": 44564,
+      "sha": "ee52667c69378db23cb582a55818bd0aed15c355",
+      "subject": "fix(web): linked issues show their assignees (#44564)",
+      "topic": "pr-45030"
+    },
+    {
+      "pr": 45876,
+      "sha": "628b4dc7b843e2dcf056ff76a867276479d9e838",
+      "subject": "fix(web): show citation chips in queued messages (#45876)",
+      "topic": "pr-45876"
+    },
+    {
+      "pr": 45604,
+      "sha": "d7e01c3c7007e0afa7bb8cc495f4559691d3a4dc",
+      "subject": "fix(web): multi-word PR searches keep matching loaded pull requests (#45604)",
+      "topic": "pr-45604"
+    },
+    {
+      "pr": 45827,
+      "sha": "70cb73f869d5136036931aeca103b98967fc62e7",
+      "subject": "fix(server): a successful setup script's terminal no longer stays open after a split prompt redraw (#45827)",
+      "topic": "pr-45827"
+    },
+    {
+      "pr": 45596,
+      "sha": "9aa935930ee345aee897f6d84daba6b82f2c386f",
+      "subject": "fix(client-runtime): use singular \"core\" in single-core host freeze notices (#45596)",
+      "topic": "pr-45596"
+    },
+    {
+      "pr": 45471,
+      "sha": "40e9bb30efb18afe30563bcd13fc3913a1960ec9",
+      "subject": "fix(server): skip ports already occupied on the configured loopback alias (#45471)",
+      "topic": "pr-45471"
+    },
+    {
+      "pr": 45855,
+      "sha": "69f053811e2717a398e00c8a2f103b93c9467110",
+      "subject": "fix(web): sidebar notices line up with the rows above them (#45855)",
+      "topic": "pr-45855"
+    },
+    {
+      "pr": 45601,
+      "sha": "41e6cae2ca4e27376b1a10db6e8a04d10f9fbd93",
+      "subject": "fix(mobile): stop saying no environments are connected above T3 Connect rows (#45601)",
+      "topic": "pr-45601"
+    },
+    {
+      "pr": 45030,
+      "sha": "c16ad0ce179d46c0ae335e6547e81d1cc3522fda",
+      "subject": "fix(web,mobile): the comment after a customer reply is an internal note again (#45030)",
+      "topic": "pr-45030"
+    },
+    {
+      "pr": 40547,
+      "sha": "05bd8e5cc0a330d69c5035832db294d8b06641a3",
+      "subject": "fix(antigravity): multi-select ask_question keeps Other on one step, and 10+ questions stay in order (#40547)",
+      "topic": "pr-40547"
+    },
+    {
+      "pr": 45834,
+      "sha": "a6c4d64014b1ff4f700d2e1cbebe40f47638abdb",
+      "subject": "perf(mobile): benchmark inbox scrolling on iOS and Android (#45834)",
+      "topic": "pr-45834"
+    },
+    {
+      "pr": 45832,
+      "sha": "429478e8e0b48b855330c07dfd9725c460b328a7",
+      "subject": "perf(mobile): mount inbox swipe actions on demand (#45832)",
+      "topic": "pr-45832"
+    },
+    {
+      "pr": 45835,
+      "sha": "589c443725be1e578a4aa10239708066e9fdbf82",
+      "subject": "perf(mobile): skip repeated chat message formatting (#45835)",
+      "topic": "pr-45835"
+    },
+    {
+      "pr": 45828,
+      "sha": "37474b44a7d2f1afacb9688f975e7bae0cdcc102",
+      "subject": "perf(mobile): share inbox snooze presets across rows (#45828)",
+      "topic": "pr-45789"
+    },
+    {
+      "pr": 44775,
+      "sha": "571203911c8612d9756752b45186ab7d03609001",
+      "subject": "feat(web,mobile): continue a thread on another machine from its menu (#44775)",
+      "topic": "pr-44773"
+    },
+    {
+      "pr": 44774,
+      "sha": "3f63afc1f80ff2ce5b79dbe14f891694eed41078",
+      "subject": "feat(server): hand a thread off to a linked environment (#44774)",
+      "topic": "pr-44773"
+    },
+    {
+      "pr": 44773,
+      "sha": "36ca39c5161a240f7382dd95153e5beb2e25fe84",
+      "subject": "feat(server): t3_thread_import brings a conversation from a linked environment (#44773)",
+      "topic": "pr-44773"
+    },
+    {
+      "pr": 43962,
+      "sha": "4d01919e679c3e0b8bb2be4f819b1a057d393286",
+      "subject": "fix(web): find bar text no longer starts inside the rounded left edge (#43962)",
+      "topic": "pr-43962"
+    },
+    {
+      "pr": 45533,
+      "sha": "0c0b96545ab4c1a9eb893aa380bba5e2648938b0",
+      "subject": "feat(server): pull_request_create adds labels when it opens the PR (#45533)",
+      "topic": "pr-45533"
+    },
+    {
+      "pr": 45789,
+      "sha": "50a1a6366be16361e41e1d1979cbfde99e15d960",
+      "subject": "perf(mobile): Android taps and tab switches no longer stall with several environments (#45789)",
+      "topic": "pr-45789"
+    },
+    {
+      "pr": 45637,
+      "sha": "e33bf3ed904af8c7fb684c9ba7f4e482f0fc88a7",
+      "subject": "fix(relay): a revoked host can relink while its old connector is still up (#45637)",
+      "topic": "pr-45637"
+    },
+    {
+      "pr": 45618,
+      "sha": "bf0a0cebdae9fece2f496e8b371df216a5dfbb3e",
+      "subject": "fix(server): a task folder creation that loses a branch race no longer breaks the winner's checkout (#45618)",
+      "topic": "pr-45228"
+    },
+    {
+      "pr": 45042,
+      "sha": "697639bc29a4495c5cfeb2858557d2b8e855a3ad",
+      "subject": "test(server): PR cache leak check no longer flakes on a busy runner (#45042)",
+      "topic": "pr-45042"
+    },
+    {
+      "pr": 45437,
+      "sha": "3709ef490c0a84a5a00ad8a42c468b3d43bb881a",
+      "subject": "fix(server): preserve inherited XLSX number formats (#45437)",
+      "topic": "pr-45238"
+    },
+    {
+      "pr": 42260,
+      "sha": "7438821b2c5be4210830f3c8208825b3aa5c511b",
+      "subject": "fix(server): a new worktree's index swap no longer leaves Git commands locked out (#42260)",
+      "topic": "pr-42260"
+    },
+    {
+      "pr": 45617,
+      "sha": "087ea16bc87c845a41603ae7528d5344e99ffb05",
+      "subject": "fix(ci): apt install survives a stalled Ubuntu mirror and prints its log on timeout (#45617)",
+      "topic": "pr-45617"
+    },
+    {
+      "pr": 45775,
+      "sha": "531c977e5478af59418e4557ad99d2c11dc4465a",
+      "subject": "feat(web): dismiss the overload notice from the sidebar pill (#45775)",
+      "topic": "pr-45775"
+    },
+    {
+      "pr": 45230,
+      "sha": "92ef2e3774a5efc8a27ded567adb4e2371cee471",
+      "subject": "fix(mobile): taps land and text fits in Android split screen on One UI (#45230)",
+      "topic": "pr-45230"
+    },
+    {
+      "pr": 44794,
+      "sha": "df2cbe39616c51c8b41c776edbec3bd59c3e3dea",
+      "subject": "feat(web,mobile): thread rows show earlier providers as an overlapped icon stack (#44794)",
+      "topic": "pr-42014"
+    },
+    {
+      "pr": 45692,
+      "sha": "8b82698456bbba689bb252addb57e76d3f0e0f70",
+      "subject": "feat(cli): support --github-token for preview releases in t3 update (#45692)",
+      "topic": "pr-45692"
+    },
+    {
+      "pr": 45685,
+      "sha": "8190a7f3098f12debbd20a3fcf2fa2b3dacce7be",
+      "subject": "revert: Claude threads below Full access leave the project folder untrusted (#45685)",
+      "topic": "pr-44642"
+    },
+    {
+      "pr": 45286,
+      "sha": "dc04f35af77c7a0a754e895e9be45416ec5f387b",
+      "subject": "fix(acp-registry): / menu lists commands an agent advertises after the first half second (#45286)",
+      "topic": "pr-45286"
+    },
+    {
+      "pr": 44642,
+      "sha": "7235d1b449f70e0257ef40ff22a7dc33acc48093",
+      "subject": "fix(server): Claude threads below Full access leave the project folder untrusted (#44642)",
+      "topic": "pr-44642"
+    },
+    {
+      "pr": 44799,
+      "sha": "aa5f34132c3a0cedd824aa49649f208085899be2",
+      "subject": "fix: new worktree threads in a plain folder run in the folder (#44799)",
+      "topic": "pr-44799"
+    },
+    {
+      "pr": 44741,
+      "sha": "feda7d48f3c8b714c9672583b93d68a6d9351711",
+      "subject": "fix(server): search lists every older settled thread that matches by message (#44741)",
+      "topic": "pr-44741"
+    }
+  ],
+  "count": 500,
+  "createdAt": "2026-12-04T12:26:42.881Z",
+  "digest": "a3d782b43678c8ea0e86b68f8600b9cb465be21d030e658e629022b55e04a435",
+  "interval": 49,
+  "schemaVersion": 8,
+  "selection": "first-parent",
+  "targetSha": "03e9365d37f4ca3bf90e73046b50dc63bc589345"
+}
