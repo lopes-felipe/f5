@@ -46,6 +46,46 @@ it("keeps a recovering origin across an unrelated storage event until admission"
   expect(useContinuationLinks.getState().links).toEqual([{ ...origin, child: "thread:" + id }]);
 });
 
+it.each(["send", "delete chip", "clear composer"])(
+  "reconciles an empty draft from another window after %s",
+  async (action) => {
+    const sending = action === "send";
+    const store = useComposerDraftStore.getState();
+    const id = ThreadId.make("draft");
+    const projectId = ProjectId.make("project");
+    const origin = { scope: "local", threadId: ThreadId.make("source") };
+    store.setProjectDraftThreadId(projectId, id);
+    store.setPrompt(id, "[Source](f5://thread/source)");
+    store.setDraftThreadContext(id, { continuedFrom: origin });
+    flushComposerDraftPersistence();
+    const oldValue = localStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY)!;
+
+    // Capture the sending window's actual serialized state, then reset to the other window.
+    if (sending) store.setDraftThreadContext(id, { promoting: true });
+    if (action === "delete chip") store.setPrompt(id, "");
+    else store.clearComposerContent(id);
+    flushComposerDraftPersistence();
+    const newValue = localStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY)!;
+    localStorage.setItem(COMPOSER_DRAFT_STORAGE_KEY, oldValue);
+    await useComposerDraftStore.persist.rehydrate();
+    store.setDraftThreadContext(id, { runtimeMode: "full-access" });
+    window.dispatchEvent(
+      new StorageEvent("storage", { key: COMPOSER_DRAFT_STORAGE_KEY, oldValue, newValue }),
+    );
+    expect(useComposerDraftStore.getState().draftsByThreadId[id]?.prompt ?? "").toBe("");
+    expect(store.getDraftThread(id)?.runtimeMode).toBe("full-access");
+    expect(store.getDraftThread(id)?.promoting).toBeUndefined();
+    expect(store.getDraftThread(id)?.continuedFrom).toEqual(sending ? origin : undefined);
+    expect(useContinuationLinks.getState().links).toEqual([]);
+    flushComposerDraftPersistence();
+    await useComposerDraftStore.persist.rehydrate();
+    clearPromotedDraftThreads([{ id, projectId, latestTurn: null, messages: [{ role: "user" }] }]);
+    expect(useContinuationLinks.getState().links).toEqual(
+      sending ? [{ ...origin, child: "thread:" + id }] : [],
+    );
+  },
+);
+
 it.each([
   { keep: false, promoting: false },
   { keep: true, promoting: false },

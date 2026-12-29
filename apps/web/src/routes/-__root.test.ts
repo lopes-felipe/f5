@@ -9,7 +9,12 @@ import {
 
 const { clearPromotedDraftThreads, getStoreState, pruneOrphanedDraftThreads } = vi.hoisted(() => ({
   clearPromotedDraftThreads: vi.fn(),
-  getStoreState: vi.fn<() => { projects: Array<{ id: string }> }>(() => ({ projects: [] })),
+  getStoreState: vi.fn<
+    () => {
+      projects: Array<{ id: string }>;
+      threads: Array<{ id: string; projectId: string }>;
+    }
+  >(() => ({ projects: [], threads: [] })),
   pruneOrphanedDraftThreads: vi.fn(),
 }));
 
@@ -77,7 +82,6 @@ describe("__root draft cleanup helpers", () => {
     clearPromotedDraftThreads.mockReset();
     pruneOrphanedDraftThreads.mockReset();
     getStoreState.mockReset();
-    getStoreState.mockReturnValue({ projects: [] });
   });
 
   it("reconciles startup snapshots by pruning orphaned drafts before clearing promoted ones", () => {
@@ -105,14 +109,19 @@ describe("__root draft cleanup helpers", () => {
     expect(pruneCallOrder ?? 0).toBeLessThan(clearCallOrder ?? 0);
   });
 
-  it("prunes orphaned drafts against the current store projects after project deletion", () => {
+  it("passes the surviving projects and loaded shells to draft pruning after project deletion", () => {
+    const threads = [{ id: "recovering", projectId: "project-2" }];
     getStoreState.mockReturnValue({
       projects: [{ id: "project-1" }, { id: "project-2" }],
+      threads,
     });
 
     pruneDraftThreadsForCurrentProjects();
 
-    expect(pruneOrphanedDraftThreads).toHaveBeenCalledWith(new Set(["project-1", "project-2"]));
+    expect(pruneOrphanedDraftThreads).toHaveBeenCalledWith(
+      new Set(["project-1", "project-2"]),
+      threads,
+    );
   });
 });
 

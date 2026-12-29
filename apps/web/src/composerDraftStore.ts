@@ -4,7 +4,7 @@ import {
   useContinuationLinks,
   type ContinuationOrigin,
 } from "./continuationLinks";
-import { referencedThreadIds } from "@t3tools/shared/threadReferences";
+import { threadReferenceMatches } from "@t3tools/shared/threadReferences";
 import { notifyComposerModelPick } from "./composerModelPicks";
 import type { AssistantResponseContext } from "@t3tools/contracts";
 import {
@@ -730,12 +730,10 @@ function reconcileDraftOrigin(
   prompt: string,
 ) {
   const draft = threads[threadId];
-  if (
-    !draft?.continuedFrom ||
-    draft.promoting ||
-    referencedThreadIds([prompt]).includes(draft.continuedFrom.threadId)
-  )
-    return threads;
+  if (!draft?.continuedFrom || draft.promoting) return threads;
+  // Users can temporarily exceed the send limit while editing.
+  const sourceId = draft.continuedFrom.threadId;
+  if (threadReferenceMatches(prompt).some((match) => match.threadId === sourceId)) return threads;
   const { continuedFrom: _, ...ordinary } = draft;
   return { ...threads, [threadId]: ordinary };
 }
@@ -3000,7 +2998,14 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
           } else {
             nextDraftsByThreadId[threadId] = nextDraft;
           }
-          return { draftsByThreadId: nextDraftsByThreadId };
+          return {
+            draftsByThreadId: nextDraftsByThreadId,
+            draftThreadsByThreadId: reconcileDraftOrigin(
+              state.draftThreadsByThreadId,
+              threadId,
+              "",
+            ),
+          };
         });
       },
       clearThreadDraft: (threadId) => {
@@ -3469,12 +3474,21 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
       if (draft.promoting) mergedThreads[id as ThreadId] = draft;
     }
     for (const id of Object.keys(mergedThreads) as ThreadId[]) {
-      // A recovering first send has an empty prompt and no window-local promotion flag.
-      // Only a prompt edit can remove its source chip.
+      const draft = mergedThreads[id];
+      if (!draft?.continuedFrom) continue;
       const prompt = mergedDrafts[id]?.prompt ?? "";
-      if (prompt !== (base.draftsByThreadId[id]?.prompt ?? "")) {
-        mergedThreads = reconcileDraftOrigin(mergedThreads, id, prompt);
-      }
+      if (prompt === (base.draftsByThreadId[id]?.prompt ?? "")) continue;
+      // An ordinary clear drops the origin atomically. A sending window keeps it
+      // with the cleared prompt, even though its promotion lock stays local.
+      const sender = remote.draftThreadsByThreadId[id];
+      if (
+        !prompt &&
+        !remote.draftsByThreadId[id]?.prompt &&
+        sender?.projectId === draft.projectId &&
+        persistedValuesEqual(sender.continuedFrom, draft.continuedFrom)
+      )
+        continue;
+      mergedThreads = reconcileDraftOrigin(mergedThreads, id, prompt);
     }
     useComposerDraftStore.setState({
       draftsByThreadId: mergedDrafts,
@@ -3560,7 +3574,7 @@ export function settleDraftThreadPromotion(
 
 export function pruneOrphanedDraftThreads(
   validProjectIds: ReadonlySet<string>,
-  startupThreads: ReadonlyArray<Pick<Thread, "id" | "projectId">> = [],
+  loadedThreads: ReadonlyArray<Pick<Thread, "id" | "projectId">> = [],
 ): void {
   const previousDraftsByThreadId = useComposerDraftStore.getState().draftsByThreadId;
   const removedThreadIds = new Set<ThreadId>();
@@ -3609,7 +3623,7 @@ export function pruneOrphanedDraftThreads(
         draft?.promoting ||
         // Another draft may already own the workspace key after a reload.
         (draft?.continuedFrom &&
-          startupThreads.some(
+          loadedThreads.some(
             (thread) => thread.id === threadId && thread.projectId === draft.projectId,
           )) ||
         (state.draftsByThreadId[threadId] && !isEmptyThreadDraft(state.draftsByThreadId[threadId]!))

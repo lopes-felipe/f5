@@ -232,7 +232,8 @@ function collectValidProjectIds(
 }
 
 export function pruneDraftThreadsForCurrentProjects(): void {
-  pruneOrphanedDraftThreads(collectValidProjectIds(useStore.getState().projects));
+  const { projects, threads } = useStore.getState();
+  pruneOrphanedDraftThreads(collectValidProjectIds(projects), threads);
 }
 
 export function reconcileDraftThreadsAfterStartupSnapshot(

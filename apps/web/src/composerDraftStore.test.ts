@@ -20,6 +20,10 @@ import { findSnapshotContext } from "./lib/snapshotClipboard";
 import { createComposerMention } from "./composer-editor-mentions";
 import { serverBootstrapFixture } from "./test/serverBootstrap";
 import { ProjectId, ProviderDriverKind, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import {
+  exceedsThreadReferenceLimit,
+  THREAD_REFERENCE_MAX_PER_MESSAGE,
+} from "@t3tools/shared/threadReferences";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -1302,6 +1306,27 @@ describe("composerDraftStore project draft thread mapping", () => {
     expect(useComposerDraftStore.getState().draftsByThreadId[otherThreadId]?.prompt).toBe(
       "retry this prompt",
     );
+  });
+
+  it("keeps the source chip beyond the send limit while the user edits the draft", () => {
+    const store = useComposerDraftStore.getState();
+    const origin = { scope: "local", threadId: otherThreadId };
+    const source = "[Source](f5://thread/" + otherThreadId + ")";
+    const extra = Array.from(
+      { length: THREAD_REFERENCE_MAX_PER_MESSAGE },
+      (_, index) => "[Extra](f5://thread/extra-" + index + ")",
+    );
+    const oversized = [...extra, source].join(" ");
+    store.setProjectDraftThreadId(projectId, threadId);
+    store.setPrompt(threadId, source);
+    store.setDraftThreadContext(threadId, { continuedFrom: origin });
+    store.setPrompt(threadId, oversized);
+    expect(exceedsThreadReferenceLimit(oversized)).toBe(true);
+    expect(store.getDraftThread(threadId)?.continuedFrom).toEqual(origin);
+    store.setPrompt(threadId, source);
+    expect(store.getDraftThread(threadId)?.continuedFrom).toEqual(origin);
+    store.setPrompt(threadId, extra.join(" "));
+    expect(store.getDraftThread(threadId)?.continuedFrom).toBeUndefined();
   });
 
   it.each([true, false])("rechecks the source chip on stash restore (keep: %s)", async (keep) => {
