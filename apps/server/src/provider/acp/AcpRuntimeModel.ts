@@ -533,7 +533,13 @@ export function mergeToolCallState(
 ): AcpToolCallState {
   const nextKind = typeof next.data.kind === "string" ? next.data.kind : undefined;
   const kind = nextKind ?? previous?.kind;
-  const title = next.title ?? previous?.title;
+  const title =
+    lazyMcpLabel({
+      title: typeof next.data.title === "string" ? next.data.title : undefined,
+      rawInput: next.data.rawInput ?? previous?.data.rawInput,
+    }) ??
+    next.title ??
+    previous?.title;
   const status = next.status ?? previous?.status;
   const output = next.data.rawOutput;
   const command =

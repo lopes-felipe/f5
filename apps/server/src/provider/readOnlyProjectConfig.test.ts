@@ -29,28 +29,54 @@ it("checks Antigravity allow rules again between turns and rejects malformed set
   for (const file of [
     path.join(homeDir, "antigravity-acp", "settings.json"),
     path.join(repo, ".agents", "settings.json"),
+    path.join(repo, "_agents", "settings.json"),
+    path.join(repo, ".gemini", "settings.json"),
   ]) {
     await write(file, '{"permissions":{"allow":[]}}');
     expect(await check()).toBeUndefined();
     await write(file, '{"permissions":{"allow":["command(npm)"]}}');
     expect((await check())?.file).toBe(file);
-    await write(file, "{");
-    expect((await check())?.file).toBe(file);
+    for (const bad of [
+      "{",
+      "[]",
+      '{"permissions":false}',
+      '{"permissions":{"allow":"npm"}}',
+      '{"permissions":{"defaultMode":"allow"}}',
+    ]) {
+      await write(file, bad);
+      expect((await check())?.file).toBe(file);
+    }
     await write(file, "{}");
   }
+});
+
+it("refuses a missing profile or workspace", async () => {
+  const { homeDir, cwd } = await repository();
+  expect((await antigravityReadOnlyPermissionConflict(homeDir, cwd))?.file).toBe(homeDir);
+  await mkdir(homeDir);
+  await rename(cwd, cwd + "-moved");
+  expect((await antigravityReadOnlyPermissionConflict(homeDir, cwd))?.file).toBe(cwd);
 });
 
 it("sees a complete profile or refuses while the usage poll replaces settings", async () => {
   const { homeDir, cwd } = await repository();
   const file = path.join(homeDir, "antigravity-acp", "settings.json");
   await write(file, '{"permissions":{"allow":["command(npm)"]}}');
+  const reading = Promise.all(
+    Array.from({ length: 12 }, () => antigravityReadOnlyPermissionConflict(homeDir, cwd)),
+  );
   const [reads] = await Promise.all([
-    Promise.all(
-      Array.from({ length: 12 }, () => antigravityReadOnlyPermissionConflict(homeDir, cwd)),
-    ),
+    reading,
     (async () => {
       await write(file + ".tmp", '{"useG1Credits":false}');
-      await rename(file + ".tmp", file);
+      try {
+        await rename(file + ".tmp", file);
+      } catch (error) {
+        if (process.platform !== "win32" || (error as NodeJS.ErrnoException).code !== "EPERM")
+          throw error;
+        await reading;
+        await rename(file + ".tmp", file);
+      }
     })(),
   ]);
   for (const conflict of reads) if (conflict) expect(conflict.file).toBe(file);

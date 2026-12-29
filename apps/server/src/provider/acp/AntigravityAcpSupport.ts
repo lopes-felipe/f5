@@ -26,6 +26,7 @@ import {
   AntigravityUpdateRequiredError,
 } from "../AntigravityInstallation.ts";
 import {
+  AntigravityPermissionConflict,
   antigravityReadOnlyPermissionConflict,
   readOnlyProjectConfigConflictMessage,
 } from "../readOnlyProjectConfig.ts";
@@ -425,7 +426,8 @@ export const makeAntigravityAcpRuntime = (input: {
     });
     if (input.readOnlyWorkflow || input.readOnlySandbox) {
       const conflict = yield* Effect.tryPromise({
-        try: () => antigravityReadOnlyPermissionConflict(prepared.home, input.cwd),
+        try: () =>
+          antigravityReadOnlyPermissionConflict(prepared.home, input.cwd, input.environment?.HOME),
         catch: (cause) =>
           new AcpErrors.AcpTransportError({
             detail: "Unable to verify Antigravity permission rules.",
@@ -435,7 +437,7 @@ export const makeAntigravityAcpRuntime = (input: {
       if (conflict)
         return yield* new AcpErrors.AcpTransportError({
           detail: readOnlyProjectConfigConflictMessage("Antigravity", conflict),
-          cause: conflict,
+          cause: new AntigravityPermissionConflict(conflict.file),
         });
     }
     if (

@@ -1,3 +1,5 @@
+import { Schema } from "effect";
+import { ToolCallUpdate } from "effect-acp/schema";
 import { describe, expect, it } from "vitest";
 import candidate from "./fixtures/antigravity/1.6.0-darwin-arm64.fixture.json" with { type: "json" };
 
@@ -59,6 +61,13 @@ it("denies both captured execute wrappers and allows the eager F5 thread read", 
 });
 
 it("refuses unverified lazy MCP calls even with a read-only kind", () => {
+  const decoded = Schema.decodeUnknownSync(ToolCallUpdate)({
+    toolCallId: "call",
+    kind: "read",
+    name: "call_mcp_tool",
+    rawInput: { ServerName: "user", ToolName: "read", Arguments: {} },
+  });
+  expect(decide(decoded)).toBe("deny");
   expect(
     decide({ name: "call_mcp_tool", kind: "read", rawInput: { tool: "read_project_status" } }),
   ).toBe("deny");
