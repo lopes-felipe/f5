@@ -579,26 +579,43 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   const reducedMotion = useReducedMotion();
   const [ribbonOrigin, setRibbonOrigin] = useState<RibbonPoint | null>(null);
   const grabButtonRef = useRef<HTMLButtonElement | null>(null);
+  const pendingRibbonFocus = useRef<(() => void) | null>(null);
   if (ribbonOrigin && (!isWorking || reducedMotion)) setRibbonOrigin(null);
-  const restoreRibbonFocus = useCallback(() => {
-    window.requestAnimationFrame(() => {
-      // Focus that already moved on (a control the user picked, or a ribbon
-      // remounted by Strict Mode) is left alone.
+  const restoreRibbonFocus = useCallback(
+    (button: HTMLButtonElement | null) => {
+      // Leave focus alone if the user chose another control or Strict Mode remounted the ribbon.
       const active = document.activeElement;
       if (active instanceof HTMLElement && active !== document.body) return;
-      const button = grabButtonRef.current;
       if (button?.isConnected) button.focus({ preventScroll: true });
       else onWorkingRibbonFocusLost?.();
-    });
-  }, [onWorkingRibbonFocusLost]);
+    },
+    [onWorkingRibbonFocusLost],
+  );
+  const tryRestoreRibbonFocus = useCallback(() => {
+    // LegendList can commit the visible label after the stage is gone. Keep
+    // the request until the working row removes visibility:hidden.
+    const button = grabButtonRef.current;
+    if (button && getComputedStyle(button).visibility === "hidden") return;
+    pendingRibbonFocus.current = null;
+    restoreRibbonFocus(button);
+  }, [restoreRibbonFocus]);
   const handleRibbonRelease = useCallback(
     (reason: WorkingRibbonReleaseReason) => {
+      pendingRibbonFocus.current = reason === "blur" ? null : tryRestoreRibbonFocus;
       setRibbonOrigin(null);
-      // On blur focus has already gone somewhere the user chose.
-      if (reason !== "blur") restoreRibbonFocus();
     },
-    [restoreRibbonFocus],
+    [tryRestoreRibbonFocus],
   );
+  useLayoutEffect(() => {
+    if (ribbonOrigin || !pendingRibbonFocus.current) return;
+    if (!isWorking || reducedMotion) {
+      // The old row may still be mounted, but its button will never return.
+      pendingRibbonFocus.current = null;
+      restoreRibbonFocus(null);
+      return;
+    }
+    pendingRibbonFocus.current();
+  }, [isWorking, reducedMotion, restoreRibbonFocus, ribbonOrigin]);
   const ownedEntryRowIndexMapRef = useRef<ReadonlyMap<string, number> | null>(null);
   const resolvedEntryRowIndexMapRef = entryRowIndexMapRef ?? ownedEntryRowIndexMapRef;
   const [restoredAnchor] = useState(() =>
@@ -1988,6 +2005,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       userMessageMarkup: settings.composerRichTextEnabled,
       canQuoteAssistantMessages: onQuoteAssistantMessage !== undefined,
       grabButtonRef,
+      pendingRibbonFocus,
       actions: rowActions,
     }),
     [
@@ -2328,7 +2346,9 @@ export const MessagesTimeline = memo(function MessagesTimeline({
               }
               origin={ribbonOrigin}
               onRelease={handleRibbonRelease}
-              onOrphanedFocus={restoreRibbonFocus}
+              onOrphanedFocus={() =>
+                window.requestAnimationFrame(() => restoreRibbonFocus(grabButtonRef.current))
+              }
             />
           ) : null}
           {minimapRowIndices.length > 1 ? (
@@ -3936,7 +3956,10 @@ function WorkingRowContent(props: {
 }) {
   "use memo";
   const { row, externals } = props;
-  const { actions, grabButtonRef, reducedMotion } = useTimelineRowContext();
+  const { actions, grabButtonRef, pendingRibbonFocus, reducedMotion } = useTimelineRowContext();
+  useLayoutEffect(() => {
+    if (!externals.ribbonActive) pendingRibbonFocus.current?.();
+  }, [externals.ribbonActive, pendingRibbonFocus]);
   return (
     <div className="py-0.5 pl-1.5">
       {row.thought ? (

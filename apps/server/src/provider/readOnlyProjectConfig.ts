@@ -415,6 +415,55 @@ export async function findPiProjectExtensionConflict(
 
 // ── Antigravity ────────────────────────────────────────────────────────────
 
+/** A saved allow rule can bypass the ACP approval callback. */
+export class AntigravityPermissionConflict extends Error {}
+
+export async function antigravityReadOnlyPermissionConflict(
+  home: string | undefined,
+  workspace: string,
+  homeDir?: string,
+): Promise<ReadOnlyProjectConfigConflict | undefined> {
+  for (const file of home ? [workspace, home] : [workspace]) {
+    if (
+      !(await nodeFs.stat(file).then(
+        (stat) => stat.isDirectory(),
+        () => false,
+      ))
+    )
+      return { file, reason: "is not an accessible directory" };
+  }
+  const { project } = await projectDirectories(workspace, homeDir ? { homeDir } : {});
+  const instance = home ? nodePath.join(home, "antigravity-acp", "settings.json") : undefined;
+  const files = [
+    ...(instance ? [instance] : []),
+    ...project.flatMap((directory) =>
+      [".agents", "_agents", ".gemini"].map((folder) =>
+        nodePath.join(directory, folder, "settings.json"),
+      ),
+    ),
+  ];
+  for (const file of files) {
+    const conflict = await checkProjectJson(file, "Antigravity", (config) => {
+      if (!isRecord(config)) return "is not a settings object";
+      if (config.permissions === undefined) return undefined;
+      if (!isRecord(config.permissions)) return "has invalid permissions";
+      if (Object.keys(config.permissions).some((key) => !["allow", "deny", "ask"].includes(key)))
+        return "has unverified permission settings";
+      const allow = config.permissions.allow;
+      if (allow === undefined || (Array.isArray(allow) && allow.length === 0)) return undefined;
+      return "has permissions.allow rules that could bypass F5 approvals";
+    });
+    if (conflict)
+      return file === instance
+        ? {
+            ...conflict,
+            reason: conflict.reason + ". Restart the session to rewrite the F5-managed settings",
+          }
+        : conflict;
+  }
+  return undefined;
+}
+
 /** `{}`, `[]`, or objects holding only those: a hooks file shaped like that defines nothing. */
 const isEmptyContainer = (value: unknown): boolean =>
   (Array.isArray(value) && value.length === 0) ||

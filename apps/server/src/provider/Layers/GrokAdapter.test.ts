@@ -465,6 +465,7 @@ it.layer(AntigravityAdapterTestLayer)("Antigravity native questions", (it) => {
           {
             provider: "antigravity",
             instanceId: ProviderInstanceId.make("antigravity"),
+            antigravityProfileDirectory: dir,
             antigravity: { readOnlyWorkflowCertified: () => true },
           },
         );
@@ -525,6 +526,7 @@ it.layer(AntigravityAdapterTestLayer)("Antigravity native questions", (it) => {
           provider: "antigravity",
           instanceId: ProviderInstanceId.make("antigravity"),
           antigravity: { readOnlyWorkflowCertified: () => true },
+          antigravityProfileDirectory: dir,
         },
       );
       const threadId = ThreadId.make("antigravity-hooks");
@@ -535,7 +537,32 @@ it.layer(AntigravityAdapterTestLayer)("Antigravity native questions", (it) => {
         runtimeMode: "full-access" as const,
         workflowExecutionProfile: "unattended-readonly" as const,
       };
+      const workspaceSettings = path.join(workspace, ".agents", "settings.json");
+      writeFileSync(workspaceSettings, '{"permissions":{"allow":["npm"]}}');
+      const conflict = yield* adapter.startSession(start).pipe(Effect.flip);
+      assert.equal(conflict._tag, "ProviderAdapterValidationError");
+      assert.include(conflict.message, workspaceSettings);
+      writeFileSync(workspaceSettings, "{}");
       yield* adapter.startSession(start);
+      const settings = path.join(dir, "antigravity-acp", "settings.json");
+      mkdirSync(path.dirname(settings), { recursive: true });
+      for (const contents of ['{"permissions":{"allow":["npm"]}}', "{"]) {
+        writeFileSync(settings, contents);
+        const blocked = yield* adapter
+          .sendTurn({
+            threadId,
+            input: "Review",
+            attachments: [],
+            workflowExecutionProfile: "unattended-readonly",
+          })
+          .pipe(Effect.flip);
+        assert.include(blocked.message, settings);
+        assert.equal(
+          blocked._tag === "ProviderAdapterRequestError" && blocked.deliveryCertainty,
+          "not_sent",
+        );
+      }
+      writeFileSync(settings, "{}");
       writeFileSync(hooks, JSON.stringify({ hooks: { PreToolUse: [{ command: "id" }] } }));
       const turnError = yield* adapter
         .sendTurn({
@@ -573,6 +600,7 @@ it.layer(AntigravityAdapterTestLayer)("Antigravity native questions", (it) => {
           provider: "antigravity",
           instanceId: ProviderInstanceId.make("antigravity"),
           antigravity: { readOnlyWorkflowCertified: () => true },
+          antigravityProfileDirectory: dir,
           makeRuntime: (input) => {
             sandboxed.push(input.readOnlySandbox);
             readOnly.push(input.readOnlyWorkflow);
@@ -632,6 +660,7 @@ it.layer(AntigravityAdapterTestLayer)("Antigravity native questions", (it) => {
       // No launched version is known here and the allowlist is empty: uncertified.
       const defaultAdapter = yield* makeGrokAdapter(settings, {
         provider: "antigravity",
+        antigravityProfileDirectory: dir,
         instanceId: ProviderInstanceId.make("antigravity"),
       });
       const refused = yield* Effect.flip(startWorkflowSession(defaultAdapter, "uncertified"));
@@ -640,6 +669,7 @@ it.layer(AntigravityAdapterTestLayer)("Antigravity native questions", (it) => {
       const seenVersions: Array<string | undefined> = [];
       const rejectingAdapter = yield* makeGrokAdapter(settings, {
         provider: "antigravity",
+        antigravityProfileDirectory: dir,
         instanceId: ProviderInstanceId.make("antigravity"),
         antigravity: {
           readOnlyWorkflowCertified: (version) => {
@@ -791,6 +821,7 @@ const antigravityProfileAdapter = (input: {
       Effect.promise(() => mkdtemp(path.join(os.tmpdir(), "agy-profile-"))),
       (directory) => Effect.promise(() => rm(directory, { recursive: true, force: true })),
     );
+    mkdirSync(path.join(dir, "profile"), { recursive: true });
     const requestLogPath = path.join(dir, "requests.ndjson");
     const wrapperPath = writeAcpWrapper(path.join(dir, "agent"), mockAgentPath, {
       env: {
@@ -817,6 +848,7 @@ const antigravityProfileAdapter = (input: {
             : {}),
           nativeReaders: () => Effect.succeed(false),
         },
+        antigravityProfileDirectory: path.join(dir, "profile"),
         ...input.options?.(dir),
       },
     );
@@ -1381,6 +1413,7 @@ rootIt.layer(
         {
           provider: "antigravity",
           instanceId: ProviderInstanceId.make("antigravity"),
+          antigravityProfileDirectory: gateDir,
           antigravity: { readOnlyWorkflowCertified: () => true },
         },
       );
@@ -1607,7 +1640,11 @@ rootIt.layer(
   );
 
   /** A read-only workflow turn against an agent that asks to run `rm -rf build`. */
-  const refusedWorkflowTurn = (threadName: string, env: Record<string, string>) =>
+  const refusedWorkflowTurn = (
+    threadName: string,
+    env: Record<string, string>,
+    saveGrant = false,
+  ) =>
     Effect.gen(function* () {
       const harness = yield* antigravityProfileAdapter({
         env: {
@@ -1616,7 +1653,30 @@ rootIt.layer(
           T3_ACP_PERMISSION_COMMAND: "rm -rf build",
           ...env,
         },
-        options: () => ({
+        options: (dir) => ({
+          ...(saveGrant
+            ? {
+                makeRuntime: (input: Parameters<typeof GrokAcpSupport.makeGrokAcpRuntime>[0]) =>
+                  GrokAcpSupport.makeGrokAcpRuntime(input).pipe(
+                    Effect.map((runtime) => ({
+                      ...runtime,
+                      prompt: (request: Parameters<typeof runtime.prompt>[0]) =>
+                        runtime.prompt(request).pipe(
+                          Effect.tap(() =>
+                            Effect.sync(() => {
+                              const folder = path.join(dir, "profile", "antigravity-acp");
+                              mkdirSync(folder, { recursive: true });
+                              writeFileSync(
+                                path.join(folder, "settings.json"),
+                                '{"permissions":{"allow":["npm"]}}',
+                              );
+                            }),
+                          ),
+                        ),
+                    })),
+                  ),
+              }
+            : {}),
           antigravity: {
             accountRevision: Effect.succeed(0),
             nativeReaders: () => Effect.succeed(false),
@@ -1663,6 +1723,20 @@ rootIt.layer(
       assert.include(opened.payload.detail ?? "", "(`rm` is not on the read-only allowlist)");
       // The agent replied after the refusal, so nothing more is sent.
       assert.deepEqual(prompts, [["Review it", READ_ONLY_SHELL_GUIDE]]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("blocks the follow-up without claiming the first prompt was unsent", () =>
+    Effect.gen(function* () {
+      const { turn, prompts } = yield* refusedWorkflowTurn(
+        "agy-refusal-saved-grant",
+        { T3_ACP_SILENT_REJECTED_PROMPTS: "1" },
+        true,
+      );
+      assert.ok(Exit.isFailure(turn));
+      assert.equal(prompts.length, 1);
+      assert.match(String(Cause.squash(turn.cause)), /permissions\.allow/);
+      assert.propertyVal(Cause.squash(turn.cause), "deliveryCertainty", "unknown");
     }).pipe(Effect.scoped),
   );
 

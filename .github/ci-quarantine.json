@@ -18,12 +18,6 @@
     "expires": "2026-12-16"
   },
   {
-    "file": "apps/web/src/components/chat/MessagesTimeline.browser.tsx",
-    "test": "MessagesTimeline working ribbon > drops the ribbon when the timeline gets too short",
-    "issue": 514,
-    "expires": "2026-12-16"
-  },
-  {
     "file": "apps/web/src/components/ThreadRecencyController.browser.tsx",
     "test": "ThreadRecencyController > shows the picker on Ctrl+Tab and navigates only after the modifier is released",
     "issue": 930,
