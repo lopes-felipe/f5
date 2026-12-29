@@ -9,6 +9,7 @@
 import type { ProviderUserInputAnswers, UserInputQuestion } from "@t3tools/contracts";
 import type * as EffectAcpSchema from "effect-acp/schema";
 
+import { compareCliVersions } from "../cliVersion.ts";
 import { INTERACTION_TOOL_NAMES, type InteractionQuestion } from "../../mcp/interactionMcpTools.ts";
 
 export const ANTIGRAVITY_INTERACTION_GUIDANCE =
@@ -27,12 +28,25 @@ export function antigravityAdvertisesSystemPromptAppend(
   return record(record(meta.antigravity).systemPrompt).append === true;
 }
 
-export function antigravityInteractionSessionMeta(
+export function antigravitySessionMeta(
   init: EffectAcpSchema.InitializeResponse,
+  interaction: boolean,
+  serverNames: readonly string[],
+  runtimeVersion?: string,
 ): EffectAcpSchema.NewSessionRequest["_meta"] {
-  return antigravityAdvertisesSystemPromptAppend(init)
-    ? { antigravity: { systemPrompt: { append: ANTIGRAVITY_INTERACTION_GUIDANCE } } }
-    : undefined;
+  const guidance = interaction && antigravityAdvertisesSystemPromptAppend(init);
+  const eager =
+    serverNames.length > 0 &&
+    runtimeVersion !== undefined &&
+    /^\d+\.\d+\.\d+$/.test(runtimeVersion) &&
+    compareCliVersions(runtimeVersion, "1.5.26") >= 0;
+  if (!guidance && !eager) return undefined;
+  return {
+    antigravity: {
+      ...(guidance ? { systemPrompt: { append: ANTIGRAVITY_INTERACTION_GUIDANCE } } : {}),
+      ...(eager ? { eagerMcpServers: [...serverNames] } : {}),
+    },
+  };
 }
 
 /**
