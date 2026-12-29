@@ -13159,7 +13159,7 @@ describe("ChatView timeline (full app)", () => {
     },
   );
 
-  it("continues from the pinned RCA in the header even after later replies", async () => {
+  async function mountSynthesis(status: "completed" | "running" | "error") {
     const snapshot = createSnapshotWithRichAssistantTarget();
     const id = MessageId.make("msg-assistant-rich-target");
     const turnId = TurnId.make("turn-rich-assistant-target");
@@ -13170,10 +13170,10 @@ describe("ChatView timeline (full app)", () => {
       investigatorA: {},
       investigatorB: {},
       synthesis: {
-        status: "completed",
+        status,
         threadId: THREAD_ID,
-        pinnedTurnId: turnId,
-        pinnedAssistantMessageId: id,
+        pinnedTurnId: status === "completed" ? turnId : null,
+        pinnedAssistantMessageId: status === "completed" ? id : null,
         updatedAt: NOW_ISO,
       },
     } as unknown as import("../types").InvestigationWorkflow;
@@ -13190,15 +13190,45 @@ describe("ChatView timeline (full app)", () => {
         })),
       },
       configureFixture: (next) => {
-        next.resolveWsRequest = (body) =>
-          body._tag === WS_METHODS.workflowPlatformInspectRun
+        next.resolveWsRequest = (body) => {
+          if (
+            body._tag === ORCHESTRATION_WS_METHODS.getThreadHistoryPage &&
+            body.anchorMessageId === id
+          )
+            return {
+              type: "result",
+              result: {
+                threadId: THREAD_ID,
+                detailSequence: 1,
+                messages: [],
+                checkpoints: [],
+                completedReply: {
+                  status: "found",
+                  threadId: THREAD_ID,
+                  messageId: id,
+                  turnId,
+                  text: "Pinned root cause",
+                  completedAt: isoAt(124),
+                  originalRequest: null,
+                  requestOmitted: false,
+                  hasAttachments: false,
+                },
+              },
+            };
+          return body._tag === WS_METHODS.workflowPlatformInspectRun
             ? {
                 type: "result",
                 result: { workflowDetails: { runKind: "investigation", workflow } },
               }
             : null;
+        };
       },
     });
+    return { mounted, summary, id, workflow };
+  }
+
+  it("continues from the pinned RCA in the header even after later replies", async () => {
+    const { mounted, summary, id, workflow } = await mountSynthesis("completed");
     try {
       await expect.element(page.getByTestId("composer-editor")).toBeVisible();
       useStore.setState({ investigationWorkflows: [summary] });
@@ -13232,6 +13262,35 @@ describe("ChatView timeline (full app)", () => {
     trigger.scrollIntoView({ block: "center" });
     trigger.click();
   }
+
+  it.each(["running", "error"] as const)(
+    "keeps completed message actions when a synthesis retry is %s",
+    async (status) => {
+      const { mounted, summary, id, workflow } = await mountSynthesis(status);
+      try {
+        await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+        useStore.setState({ investigationWorkflows: [summary] });
+        await vi.waitFor(() =>
+          expect(page.getByRole("button", { name: "Continue with…" }).elements()).toHaveLength(0),
+        );
+        await openRichAnswerActions();
+        await page.getByRole("menuitem", { name: "Continue with…" }).hover();
+        await page.getByRole("menuitem", { name: "Feature" }).click();
+        await vi.waitFor(() =>
+          expect(useWorkflowCreateDialogStore.getState().continuation).toMatchObject({
+            kind: "workflow",
+            selection: "message",
+            messageId: id,
+            result: "Pinned root cause",
+            originalRequest: workflow.problemPrompt,
+          }),
+        );
+      } finally {
+        useWorkflowCreateDialogStore.getState().close();
+        await mounted.cleanup();
+      }
+    },
+  );
 
   it("keeps an interrupted historical answer out of the continuation menu", async () => {
     const snapshot = createSnapshotWithRichAssistantTarget();

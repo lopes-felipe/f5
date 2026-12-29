@@ -1,1 +1,2 @@
 - Use **Continue with…** on completed replies in any workflow thread, including Implementation, to start a new thread or workflow.
+- Earlier completed replies remain available from their message menus while an investigation retries its synthesis or after a retry fails.

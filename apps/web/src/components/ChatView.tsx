@@ -1400,10 +1400,14 @@ export default memo(function ChatView({
     !serverThread.sideChatOf &&
     !serverThread.scheduledOrigin &&
     canContinue(serverThread, activeProject) &&
-    (!activeWorkflow ||
-      (!activeWorkflow.workflow.archivedAt &&
-        !activeWorkflow.workflow.deletedAt &&
-        (synthesis ? completedInvestigation(synthesis) : hasWorkflowReply(serverThread))));
+    !activeWorkflow?.workflow.archivedAt &&
+    !activeWorkflow?.workflow.deletedAt;
+  // A retry replaces the synthesis pin, but earlier completed replies remain selectable.
+  const canContinueFromHeader =
+    eligibleForContinuation &&
+    (synthesis
+      ? completedInvestigation(synthesis)
+      : !activeWorkflow || hasWorkflowReply(serverThread));
   const continueWith = useContinueWithWorkflow(eligibleForContinuation ? threadId : null);
   const handleContinue = useStableCallback(
     (destination: ContinuationDestination, selected?: SelectedResponse) => {
@@ -8811,7 +8815,7 @@ export default memo(function ChatView({
           <AppTitlebar className={isElectron ? undefined : "sm:px-4"}>
             <ChatHeaderWithPanelState
               panelThreadId={threadId}
-              onContinue={eligibleForContinuation ? handleContinue : undefined}
+              onContinue={canContinueFromHeader ? handleContinue : undefined}
               repositoryQueryOptions={repositoryQueryOptions}
               navigationHostRef={setNavigationHost}
               isServerThread={isServerThread}
