@@ -1367,11 +1367,51 @@ describe("composerDraftStore project draft thread mapping", () => {
     },
   );
 
+  const shell = { id: threadId, projectId, latestTurn: null, messages: [] };
+
+  it.each(["snapshot", "event"])(
+    "recovers an admitted continuation after reload only once the server confirms a send via %s",
+    async (confirmation) => {
+      const storage = createMockStorage();
+      setComposerDraftBaseStorageForTesting(storage);
+      try {
+        const store = useComposerDraftStore.getState();
+        const origin = { scope: "local", threadId: otherThreadId };
+        store.setProjectDraftThreadId(projectId, threadId);
+        store.setPrompt(threadId, "[Source thread](f5://thread/" + otherThreadId + ")");
+        store.setDraftThreadContext(threadId, { continuedFrom: origin, promoting: true });
+        store.clearComposerContent(threadId);
+        store.setProjectDraftThreadId(projectId, ThreadId.make("other-draft"));
+        flushComposerDraftPersistence();
+        await useComposerDraftStore.persist.rehydrate();
+        pruneOrphanedDraftThreads(new Set([projectId]), [shell]);
+        expect(store.getDraftThread(threadId)?.promoting).toBeUndefined();
+        const admitted = { ...shell, messages: [{ role: "user" }] };
+        clearPromotedDraftThreads([{ ...admitted, projectId: otherProjectId }]);
+        clearPromotedDraftThreads([shell]);
+        expect(store.getDraftThread(threadId)?.continuedFrom).toEqual(origin);
+        expect(useContinuationLinks.getState().links).toEqual([]);
+        if (confirmation === "snapshot") clearPromotedDraftThreads([admitted]);
+        else clearPromotedDraftThreads([shell], threadId);
+        expect(store.getDraftThread(threadId)).toBeNull();
+        expect(useContinuationLinks.getState().links).toEqual([
+          { ...origin, child: "thread:" + threadId },
+        ]);
+        useContinuationLinks.getState().unlink(origin.scope, "thread:" + threadId);
+        clearPromotedDraftThreads([admitted]);
+        expect(useContinuationLinks.getState().links).toEqual([]);
+      } finally {
+        resetComposerDraftBaseStorageForTesting();
+        useContinuationLinks.setState({ links: [] });
+      }
+    },
+  );
+
   it("preserves an unresolved bootstrap across server sync so rollback can rekey it", () => {
     const store = useComposerDraftStore.getState();
     store.setProjectDraftThreadId(projectId, threadId);
     store.setDraftThreadContext(threadId, { promoting: true });
-    clearPromotedDraftThreads(new Set([threadId]));
+    clearPromotedDraftThreads([shell]);
     expect(store.getDraftThread(threadId)?.promoting).toBe(true);
     store.setProjectDraftThreadId(projectId, otherThreadId);
     store.setPrompt(threadId, "retry after bootstrap rollback");
@@ -1393,12 +1433,12 @@ describe("composerDraftStore project draft thread mapping", () => {
       const store = useComposerDraftStore.getState();
       store.setProjectDraftThreadId(projectId, threadId);
       store.setDraftThreadContext(threadId, { promoting: true });
-      if (serverSeen) clearPromotedDraftThreads(new Set([threadId]));
+      if (serverSeen) clearPromotedDraftThreads([shell]);
       settleDraftThreadPromotion(threadId, "accepted", serverSeen);
       expect(store.getDraftThreadByProjectId(projectId)).toBeNull();
       if (!serverSeen) {
         expect(store.getDraftThread(threadId)?.promoting).toBe("accepted");
-        clearPromotedDraftThreads(new Set([threadId]));
+        clearPromotedDraftThreads([shell]);
       }
       expect(store.getDraftThread(threadId)).toBeNull();
     },

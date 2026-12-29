@@ -1,0 +1,45 @@
+import { ProjectId, ThreadId } from "@t3tools/contracts";
+import { afterEach, expect, it } from "vitest";
+import {
+  COMPOSER_DRAFT_STORAGE_KEY,
+  flushComposerDraftPersistence,
+  useComposerDraftStore,
+} from "./composerDraftStore";
+
+afterEach(() => {
+  useComposerDraftStore.setState(useComposerDraftStore.getInitialState(), true);
+  flushComposerDraftPersistence();
+  localStorage.removeItem(COMPOSER_DRAFT_STORAGE_KEY);
+});
+
+it.each([
+  { keep: false, promoting: false },
+  { keep: true, promoting: false },
+  { keep: false, promoting: true },
+])("reconciles the source chip on a cross-tab merge %o", ({ keep, promoting }) => {
+  const store = useComposerDraftStore.getState();
+  const id = ThreadId.make("draft");
+  const origin = { scope: "local", threadId: ThreadId.make("source") };
+  const reference = "[Source](f5://thread/source)";
+  store.setProjectDraftThreadId(ProjectId.make("project"), id, { runtimeMode: "auto" });
+  store.setPrompt(id, reference);
+  store.setDraftThreadContext(id, { continuedFrom: origin });
+  flushComposerDraftPersistence();
+  const oldValue = localStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY)!;
+  const remote = JSON.parse(oldValue);
+  const prompt = keep ? reference + " edited" : "edited";
+  remote.state.draftsByThreadId[id].prompt = prompt;
+  if (!keep) delete remote.state.draftThreadsByThreadId[id].continuedFrom;
+  store.setDraftThreadContext(id, { runtimeMode: "full-access", promoting });
+  window.dispatchEvent(
+    new StorageEvent("storage", {
+      key: COMPOSER_DRAFT_STORAGE_KEY,
+      oldValue,
+      newValue: JSON.stringify(remote),
+    }),
+  );
+  expect(useComposerDraftStore.getState().draftsByThreadId[id]?.prompt).toBe(prompt);
+  expect(store.getDraftThread(id)?.runtimeMode).toBe("full-access");
+  expect(store.getDraftThread(id)?.continuedFrom).toEqual(keep || promoting ? origin : undefined);
+  if (promoting) expect(store.getDraftThread(id)?.promoting).toBe(true);
+});

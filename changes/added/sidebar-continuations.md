@@ -1,2 +1,2 @@
 - Find new threads and workflows created with **Continue with…** under their source in the project sidebar. Collapse the group or unlink an item without changing its history.
-- Unsent drafts leave the group when saving a prompt or recovering from a failed send removes the source reference.
+- Each accepted thread stays grouped when sending to several models or reloading during the first send. Removing the source reference from an unsent draft also updates the group across windows.

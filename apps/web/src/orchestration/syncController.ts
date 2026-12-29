@@ -240,8 +240,27 @@ export function reconcileDraftThreadsAfterStartupSnapshot(
 ): void {
   pruneOrphanedDraftThreads(
     collectValidProjectIds(snapshot.projects.filter((project) => project.deletedAt === null)),
+    snapshot.threads,
   );
-  clearPromotedDraftThreads(new Set(snapshot.threads.map((thread) => thread.id)));
+  clearPromotedDraftThreads(snapshot.threads);
+}
+
+function reconcileDraftEvent(event: OrchestrationEvent) {
+  if (
+    event.type !== "thread.created" &&
+    !(event.type === "thread.message-sent" && event.payload.role === "user")
+  )
+    return;
+  const { threadId } = event.payload;
+  const draft = useComposerDraftStore.getState().getDraftThread(threadId);
+  if (!draft || draft.promoting === true) return;
+  const thread = useStore.getState().threads.find((item) => item.id === threadId);
+  // An unloaded thread may omit the accepted message from its local timeline.
+  if (thread)
+    clearPromotedDraftThreads(
+      [thread],
+      event.type === "thread.message-sent" ? threadId : undefined,
+    );
 }
 
 type StoreActions = Pick<
@@ -422,9 +441,7 @@ export function createOrchestrationSyncController(deps: OrchestrationSyncControl
       default:
         break;
     }
-    if (event.type === "thread.created") {
-      clearPromotedDraftThreads(new Set(useStore.getState().threads.map((thread) => thread.id)));
-    }
+    reconcileDraftEvent(event);
     if (event.type === "project.deleted") {
       if (typeof window !== "undefined")
         void window.desktopBridge
@@ -455,11 +472,10 @@ export function createOrchestrationSyncController(deps: OrchestrationSyncControl
     // matching events. The query-invalidation side effect has moved here
     // from the subscription callback so it observes the post-commit store
     // state rather than racing with the pending frame.
-    let sawThreadCreated = false;
     let sawThreadDeleted = false;
     let sawProjectDeleted = false;
     for (const event of batch) {
-      if (event.type === "thread.created") sawThreadCreated = true;
+      reconcileDraftEvent(event);
       if (event.type === "thread.deleted") {
         sawThreadDeleted = true;
         void cleanupDeletedThread(event.payload.threadId);
@@ -476,9 +492,6 @@ export function createOrchestrationSyncController(deps: OrchestrationSyncControl
         default:
           break;
       }
-    }
-    if (sawThreadCreated) {
-      clearPromotedDraftThreads(new Set(useStore.getState().threads.map((thread) => thread.id)));
     }
     if (sawProjectDeleted) {
       pruneDraftThreadsForCurrentProjects();

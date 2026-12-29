@@ -97,8 +97,9 @@ describe("__root draft cleanup helpers", () => {
     const pruneCallOrder = pruneOrphanedDraftThreads.mock.invocationCallOrder[0];
     const clearCallOrder = clearPromotedDraftThreads.mock.invocationCallOrder[0];
 
-    expect(pruneOrphanedDraftThreads).toHaveBeenCalledWith(new Set(["project-live"]));
-    expect(clearPromotedDraftThreads).toHaveBeenCalledWith(new Set(["thread-1", "thread-2"]));
+    const threads = [{ id: "thread-1" }, { id: "thread-2" }];
+    expect(pruneOrphanedDraftThreads).toHaveBeenCalledWith(new Set(["project-live"]), threads);
+    expect(clearPromotedDraftThreads).toHaveBeenCalledWith(threads);
     expect(pruneCallOrder).toBeDefined();
     expect(clearCallOrder).toBeDefined();
     expect(pruneCallOrder ?? 0).toBeLessThan(clearCallOrder ?? 0);

@@ -45,7 +45,7 @@ import {
 } from "@t3tools/contracts";
 import { normalizeCustomModelSlug, normalizeModelSlug } from "@t3tools/shared/model";
 import { areProviderModelOptionsEqual } from "@t3tools/shared/providerOptions";
-import { DEFAULT_INTERACTION_MODE, type ChatImageAttachment } from "./types";
+import { DEFAULT_INTERACTION_MODE, type ChatImageAttachment, type Thread } from "./types";
 import {
   INLINE_TERMINAL_CONTEXT_PLACEHOLDER,
   type TerminalContextDraft,
@@ -3458,13 +3458,22 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
       .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
       .slice(0, MAX_PROMPT_STASH_ENTRIES);
 
+    let mergedThreads = mergePersistedRecords(
+      base.draftThreadsByThreadId,
+      local.draftThreadsByThreadId,
+      remote.draftThreadsByThreadId,
+    ) as Record<ThreadId, DraftThreadState>;
+    // Admission is window-local. A storage event must not end a pending send
+    // just because its captured prompt was cleared from the composer.
+    for (const [id, draft] of Object.entries(current.draftThreadsByThreadId)) {
+      if (draft.promoting) mergedThreads[id as ThreadId] = draft;
+    }
+    for (const id of Object.keys(mergedThreads) as ThreadId[]) {
+      mergedThreads = reconcileDraftOrigin(mergedThreads, id, mergedDrafts[id]?.prompt ?? "");
+    }
     useComposerDraftStore.setState({
       draftsByThreadId: mergedDrafts,
-      draftThreadsByThreadId: mergePersistedRecords(
-        base.draftThreadsByThreadId,
-        local.draftThreadsByThreadId,
-        remote.draftThreadsByThreadId,
-      ) as Record<ThreadId, DraftThreadState>,
+      draftThreadsByThreadId: mergedThreads,
       projectDraftThreadIdByProjectId: mergePersistedRecords(
         base.projectDraftThreadIdByProjectId,
         local.projectDraftThreadIdByProjectId,
@@ -3495,13 +3504,30 @@ export function useComposerThreadDraft(threadId: ThreadId): ComposerThreadDraftS
  * sees the server thread before the draft is removed — avoids a redirect
  * to `/` caused by a gap where neither draft nor server thread exists.
  */
-export function clearPromotedDraftThreads(serverThreadIds: ReadonlySet<ThreadId>): void {
-  const store = useComposerDraftStore.getState();
-  const draftThreadIds = Object.keys(store.draftThreadsByThreadId) as ThreadId[];
-  for (const draftId of draftThreadIds) {
-    if (serverThreadIds.has(draftId) && store.getDraftThread(draftId)?.promoting !== true) {
-      store.clearDraftThread(draftId);
+export function clearPromotedDraftThreads(
+  threads: ReadonlyArray<
+    Pick<Thread, "id" | "projectId" | "latestTurn"> & {
+      readonly messages: ReadonlyArray<{ readonly role: string }>;
     }
+  >,
+  confirmedUserMessageThreadId?: ThreadId,
+): void {
+  const store = useComposerDraftStore.getState();
+  for (const thread of threads) {
+    const draft = store.draftThreadsByThreadId[thread.id];
+    if (!draft || draft.promoting === true || draft.projectId !== thread.projectId) continue;
+    if (draft.continuedFrom) {
+      // After a reload the admission callback is gone. A bootstrap shell alone
+      // can still roll back, so wait for the server's first message or turn.
+      if (
+        thread.id !== confirmedUserMessageThreadId &&
+        !thread.latestTurn &&
+        !thread.messages.some((message) => message.role === "user")
+      )
+        continue;
+      useContinuationLinks.getState().link(draft.continuedFrom, "thread:" + thread.id);
+    }
+    store.clearDraftThread(thread.id);
   }
 }
 
@@ -3527,7 +3553,10 @@ export function settleDraftThreadPromotion(
   }
 }
 
-export function pruneOrphanedDraftThreads(validProjectIds: ReadonlySet<string>): void {
+export function pruneOrphanedDraftThreads(
+  validProjectIds: ReadonlySet<string>,
+  startupThreads: ReadonlyArray<Pick<Thread, "id" | "projectId">> = [],
+): void {
   const previousDraftsByThreadId = useComposerDraftStore.getState().draftsByThreadId;
   const removedThreadIds = new Set<ThreadId>();
 
@@ -3569,9 +3598,15 @@ export function pruneOrphanedDraftThreads(validProjectIds: ReadonlySet<string>):
 
     const referencedThreadIds = new Set(Object.values(nextProjectDraftThreadIdByProjectId));
     for (const threadId of Object.keys(nextDraftThreadsByThreadId) as ThreadId[]) {
+      const draft = nextDraftThreadsByThreadId[threadId];
       if (
         referencedThreadIds.has(threadId) ||
-        nextDraftThreadsByThreadId[threadId]?.promoting ||
+        draft?.promoting ||
+        // Another draft may already own the workspace key after a reload.
+        (draft?.continuedFrom &&
+          startupThreads.some(
+            (thread) => thread.id === threadId && thread.projectId === draft.projectId,
+          )) ||
         (state.draftsByThreadId[threadId] && !isEmptyThreadDraft(state.draftsByThreadId[threadId]!))
       ) {
         continue;
