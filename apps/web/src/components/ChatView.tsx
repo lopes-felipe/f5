@@ -94,6 +94,7 @@ import { partitionDroppedAttachments } from "../lib/droppedAttachments";
 import { composerAttachmentStatus } from "../lib/attachmentValidation";
 import { foldedPasteFile } from "../lib/textPaste";
 import { ensureComposerUpload, persistComposerAttachment } from "../composerDraftStore";
+import { useContinuationLinks } from "../continuationLinks";
 import { useLocalDraftErrorStore } from "../localDraftErrorStore";
 import { defaultDraftRuntimeMode } from "../lib/draftSettingsDefaults";
 import { RepositoryLinks, repositoryLinksForThread } from "../repositoryLinkContext";
@@ -7280,8 +7281,14 @@ export default memo(function ChatView({
       return;
     }
     const baseBranch = input.baseBranch;
+    const origin = useComposerDraftStore
+      .getState()
+      .getDraftThread(input.draftThreadId)?.continuedFrom;
     const outcome = await runFanOut({
       draftThreadId: input.draftThreadId,
+      onAdmitted: (childId) => {
+        if (origin) useContinuationLinks.getState().link(origin, "thread:" + childId);
+      },
       targets: fanOutModels,
       guard: fanOutGuardRef.current,
       attempts: fanOutAttemptsRef.current,
