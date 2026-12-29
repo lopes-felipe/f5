@@ -73,13 +73,15 @@ const hasSendableContent = (threadId: ThreadId): boolean => {
 };
 
 /** Still an unsent local draft: not removed and not promoted by a send. */
-const isUnsentDraft = (threadId: ThreadId): boolean =>
-  useComposerDraftStore.getState().getDraftThread(threadId) !== null &&
-  selectThreadById(useStore.getState(), threadId) === undefined;
+function getUnsentDraft(threadId: ThreadId) {
+  const draft = useComposerDraftStore.getState().getDraftThread(threadId);
+  if (!draft || draft.promoting || selectThreadById(useStore.getState(), threadId)) return null;
+  return draft;
+}
 
-/** Drops a target draft the move opened but never filled. */
+/** A send may have started while the project switch was waiting. */
 function discardEmptyDraft(threadId: ThreadId): void {
-  if (hasSendableContent(threadId)) return;
+  if (!getUnsentDraft(threadId) || hasSendableContent(threadId)) return;
   const store = useComposerDraftStore.getState();
   store.clearThreadDraft(threadId);
   store.clearDraftThread(threadId);
@@ -135,7 +137,7 @@ export async function switchDraftProject(
   target: ProjectPickerSelection,
   deps: SwitchDraftProjectDeps,
 ): Promise<SwitchDraftProjectOutcome> {
-  const sourceDraftThread = useComposerDraftStore.getState().getDraftThread(sourceThreadId);
+  const sourceDraftThread = getUnsentDraft(sourceThreadId);
   if (!sourceDraftThread) return "unchanged";
   const sourceProject = projectById(sourceDraftThread.projectId);
   const alreadyThere =
@@ -183,7 +185,7 @@ export async function switchDraftProject(
   }
   if (created.threadId === sourceThreadId) return "unchanged";
   const targetThreadId = created.threadId;
-  if (!isUnsentDraft(sourceThreadId)) {
+  if (!getUnsentDraft(sourceThreadId)) {
     // Sent or removed while the target was opening: there is nothing left to move.
     discardEmptyDraft(targetThreadId);
     return "unchanged";
@@ -286,11 +288,7 @@ export async function switchDraftProject(
   }
 
   // 4. Keep source-bound terminal selections and anything typed during the move.
-  if (!hasSendableContent(sourceThreadId)) {
-    const store = useComposerDraftStore.getState();
-    store.clearThreadDraft(sourceThreadId);
-    store.clearDraftThread(sourceThreadId);
-  }
+  discardEmptyDraft(sourceThreadId);
   return outcome;
 }
 

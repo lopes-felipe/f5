@@ -121,17 +121,49 @@ it.each([
     const localPrompt = promoting ? "Next message" : reference + " local edit";
     store.setPrompt(id, localPrompt);
     // The sender may have flushed its next message before the storage event arrived.
-    if (promoting && unlink && clear) flushComposerDraftPersistence();
+    if (promoting && clear) flushComposerDraftPersistence();
     window.dispatchEvent(
       new StorageEvent("storage", { key: COMPOSER_DRAFT_STORAGE_KEY, oldValue, newValue }),
     );
     expect(useComposerDraftStore.getState().draftsByThreadId[id]?.prompt).toBe(localPrompt);
     expect(Boolean(store.getDraftThread(id)?.promoting)).toBe(promoting);
     expect(store.getDraftThread(id)?.continuedFrom).toEqual(unlink ? null : origin);
+    flushComposerDraftPersistence();
+    const saved = JSON.parse(localStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY)!);
+    expect(saved.state.draftsByThreadId[id]?.prompt).toBe(localPrompt);
     if (!promoting) store.setDraftThreadContext(id, { promoting: true });
     settleDraftThreadPromotion(id, "accepted", true);
     expect(useContinuationLinks.getState().links).toEqual(
       unlink ? [] : [{ ...origin, child: "thread:" + id }],
+    );
+  },
+);
+
+it.each(["", "Local follow-up"])(
+  "merges a remote edit during admission with a flushed local prompt of %j",
+  (prompt) => {
+    const store = useComposerDraftStore.getState();
+    const id = ThreadId.make("draft");
+    store.setProjectDraftThreadId(ProjectId.make("project"), id);
+    store.setModel(id, "gpt-5.3-codex");
+    store.setPrompt(id, "First message");
+    flushComposerDraftPersistence();
+    const oldValue = localStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY)!;
+    const remote = JSON.parse(oldValue);
+    remote.state.draftsByThreadId[id].prompt = "Remote follow-up";
+    store.setDraftThreadContext(id, { promoting: true });
+    store.clearComposerContent(id);
+    if (prompt) store.setPrompt(id, prompt);
+    flushComposerDraftPersistence();
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: COMPOSER_DRAFT_STORAGE_KEY,
+        oldValue,
+        newValue: JSON.stringify(remote),
+      }),
+    );
+    expect(useComposerDraftStore.getState().draftsByThreadId[id]?.prompt).toBe(
+      prompt || "Remote follow-up",
     );
   },
 );

@@ -3455,7 +3455,15 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
     for (const [threadId, draft] of Object.entries(current.draftsByThreadId) as Array<
       [ThreadId, ComposerThreadDraftState]
     >) {
+      // A delayed storage event can arrive after the next message has flushed,
+      // when pendingValue() no longer reflects the sending window's edits.
+      const protectNextMessage =
+        current.draftThreadsByThreadId[threadId]?.promoting &&
+        draft.prompt.length > 0 &&
+        (!remote.draftsByThreadId[threadId]?.prompt ||
+          draft.prompt !== base.draftsByThreadId[threadId]?.prompt);
       if (
+        protectNextMessage ||
         draft.nonPersistedImageIds.length > 0 ||
         (current.imageImportsByThreadId[threadId]?.pendingCount ?? 0) > 0
       ) {

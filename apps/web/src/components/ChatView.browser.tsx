@@ -5459,6 +5459,14 @@ describe("ChatView timeline (full app)", () => {
         },
         { timeout: 8_000, interval: 16 },
       );
+      // Fan-out holds the promotion lock without setting pendingTurnDispatch.
+      const store = useComposerDraftStore.getState();
+      store.setDraftThreadContext(THREAD_ID, { promoting: true });
+      await vi.waitFor(() => expect(document.querySelector("[data-project-picker]")).toBeNull());
+      store.setDraftThreadContext(THREAD_ID, { promoting: false });
+      await vi.waitFor(() =>
+        expect(document.querySelectorAll("[data-project-picker]")).toHaveLength(2),
+      );
     } finally {
       await draft.cleanup();
     }

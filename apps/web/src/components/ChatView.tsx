@@ -8729,7 +8729,11 @@ export default memo(function ChatView({
   };
   // Only an unsent draft can change project; once a send starts the project is committed.
   const draftProjectPicker: ComposerProjectPickerControls | undefined =
-    isLocalDraftThread && draftThread && !isSendBusy && !hasPendingTurnDispatch
+    isLocalDraftThread &&
+    draftThread &&
+    !draftThread.promoting &&
+    !isSendBusy &&
+    !hasPendingTurnDispatch
       ? {
           projects: pickerProjects,
           selection: isScratchProject(activeProject)
