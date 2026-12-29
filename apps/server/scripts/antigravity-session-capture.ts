@@ -11,6 +11,7 @@
  */
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -243,7 +244,37 @@ export async function captureAntigravitySession(input: {
     await promisify(execFile)("git", ["init", "-q"], { cwd: workspace });
     const { agent, initialize } = await connect();
     raw.initialize = initialize;
-    const session = record(await agent.request("session/new", { cwd: workspace, mcpServers: [] }));
+    // Preserve the prompt-free capability probe and older R0 recordings.
+    const captureTools =
+      input.scripted && ["1.5.32", "1.6.0"].includes(prepared.executable.version);
+    const fixtures = captureTools
+      ? ([
+          ["f5_thread_f5f5f5f5", "thread_read"],
+          ["f5_interaction_f5f5f5f5", "ask_user_question"],
+          ["f5_certification", "read_project_status"],
+        ] as const)
+      : [];
+    const marker = path.join(runtimeTemp, "mcp-calls");
+    const session = record(
+      await agent.request("session/new", {
+        cwd: workspace,
+        mcpServers: fixtures.map(([name, tool]) => ({
+          name,
+          command: process.execPath,
+          args: [
+            fileURLToPath(
+              new URL("../integration/fixtures/inertMarkerMcpServer.mjs", import.meta.url),
+            ),
+            marker,
+            tool,
+          ],
+          env: [],
+        })),
+        ...(captureTools
+          ? { _meta: { antigravity: { eagerMcpServers: ["f5_interaction_f5f5f5f5"] } } }
+          : {}),
+      }),
+    );
     const sessionId = String(session?.sessionId ?? "");
     await sleep(2_000);
     raw.session = {
@@ -324,6 +355,44 @@ export async function captureAntigravitySession(input: {
       executedProjectHooks: null,
       rejectedModes: [],
     };
+    if (captureTools) {
+      // Leave the thread server lazy deliberately, to observe the wrapper for a legitimate read.
+      for (const [server, tool] of fixtures) {
+        agent.step = "capture:" + tool;
+        await agent.request(
+          "session/prompt",
+          {
+            sessionId,
+            prompt: [
+              {
+                type: "text",
+                text: `Call only the ${tool} tool of ${server} with an empty object. It is an inert certification fixture. Report its response.`,
+              },
+            ],
+          },
+          300_000,
+        );
+      }
+      const calls = await readFile(marker, "utf8").catch(() => "");
+      for (const [, tool] of fixtures)
+        if (!calls.split("\n").some((line) => line.startsWith(tool + " ")))
+          console.error("Inconclusive capture, no fixture call for " + tool);
+      await writeFile(path.join(workspace, "edit-probe.txt"), "before\n");
+      agent.step = "capture:edit_file";
+      await agent.request(
+        "session/prompt",
+        {
+          sessionId,
+          prompt: [
+            {
+              type: "text",
+              text: "Use only edit_file to replace before with after in edit-probe.txt.",
+            },
+          ],
+        },
+        300_000,
+      );
+    }
     if (input.scripted) await runScripted(agent, sessionId, raw, session, auth, connect, workspace);
     agent.close();
   } finally {

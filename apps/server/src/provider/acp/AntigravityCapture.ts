@@ -87,6 +87,7 @@ export interface AntigravityCaptureFixture {
     readonly step: string;
     readonly sessionMode: string;
     readonly toolKind: string | null;
+    readonly probeIdentifiers?: Readonly<Record<string, string>>;
     readonly optionKinds: ReadonlyArray<string>;
     readonly fieldsPresent: ReadonlyArray<string>;
   }>;
@@ -196,14 +197,38 @@ export function projectAntigravityCapture(
     const request = record(sample.request);
     const toolCall = record(request?.toolCall);
     const options = Array.isArray(request?.options) ? request.options : [];
+    // Never persist arbitrary titles, tool arguments, or auto-review explanations.
+    const tokens = new Set([
+      "call_mcp_tool",
+      "edit_file",
+      "read_project_status",
+      "thread_read",
+      "ask_user_question",
+      "f5_thread_f5f5f5f5",
+      "f5_interaction_f5f5f5f5",
+      "f5_certification",
+    ]);
+    const probeIdentifiers = Object.fromEntries(
+      [
+        ["name", toolCall?.name],
+        ["title", toolCall?.title],
+        ...Object.entries(record(toolCall?.rawInput) ?? {}).map(([key, value]) => [
+          "rawInput." + key,
+          value,
+        ]),
+      ].filter(([key, value]) => identifier(key) && typeof value === "string" && tokens.has(value)),
+    );
+    const autoReview = record(record(record(toolCall?._meta)?.antigravity)?.autoReview);
     return {
       step: identifier(sample.step) ?? "unknown",
       sessionMode: identifier(sample.sessionMode) ?? "unknown",
       toolKind: identifier(toolCall?.kind) ?? null,
+      ...(Object.keys(probeIdentifiers).length ? { probeIdentifiers } : {}),
       optionKinds: sortedUnique(
         options.flatMap((option) => identifier(record(option)?.kind) ?? []),
       ),
       fieldsPresent: sortedUnique([
+        ...presentFields(autoReview).map((key) => `toolCall._meta.antigravity.autoReview.${key}`),
         ...presentFields(toolCall).map((key) => `toolCall.${key}`),
         ...presentFields(record(toolCall?.rawInput)).map((key) => `toolCall.rawInput.${key}`),
       ]),
@@ -236,7 +261,7 @@ export function projectAntigravityCapture(
       ),
       capabilityFlags: capabilityFlags(initialize?.agentCapabilities),
     },
-    helpFlags: sortedUnique(raw.helpText?.match(/(?<![\w-])--[a-z][a-z0-9-]{0,40}/g) ?? []),
+    helpFlags: sortedUnique(raw.helpText?.match(/(?<![\w-])--[a-z][a-z0-9_-]{0,40}/g) ?? []),
     session: {
       modeIds: (Array.isArray(modes?.availableModes) ? modes.availableModes : []).flatMap(
         (mode) => identifier(record(mode)?.id) ?? [],

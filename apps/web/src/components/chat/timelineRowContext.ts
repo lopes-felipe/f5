@@ -224,6 +224,7 @@ export interface TimelineRowContextValue {
   userMessageMarkup: boolean;
   canQuoteAssistantMessages: boolean;
   grabButtonRef: MutableRefObject<HTMLButtonElement | null>;
+  pendingRibbonFocus: MutableRefObject<(() => void) | null>;
   actions: TimelineRowActions;
 }
 
