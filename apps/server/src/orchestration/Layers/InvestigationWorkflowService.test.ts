@@ -1939,6 +1939,47 @@ describe("InvestigationWorkflowService", () => {
     expect(reconciled.synthesis.threadId).toBe("synthesis");
   });
 
+  it("excerpts long reports so a two-investigator synthesis starts within the limit", async () => {
+    const reviewed = makeFullyReviewedWorkflow();
+    const workflow: InvestigationWorkflow = {
+      ...reviewed,
+      synthesis: {
+        ...reviewed.synthesis,
+        status: "not_started",
+        pinnedTurnId: null,
+        pinnedAssistantMessageId: null,
+      },
+    };
+    const longReports: Record<string, string> = {
+      [workflow.investigatorA.investigationThreadId]: "i".repeat(42_000),
+      "cross-review-a": "c".repeat(31_000),
+      "self-review-a": "s".repeat(59_000),
+    };
+    harness = await createHarness(
+      makeReadModel({
+        workflow,
+        threads: makeFullyReviewedThreads(workflow).map((thread) => {
+          if (thread.id === "synthesis") return makeThread({ id: thread.id });
+          const text = longReports[thread.id];
+          return text
+            ? { ...thread, messages: thread.messages.map((message) => ({ ...message, text })) }
+            : thread;
+        }),
+      }),
+    );
+
+    await harness.start();
+
+    const synthesisTurn = threadTurnStartCommands(harness.dispatched).find((command) =>
+      command.message.text.includes("Produce the final merged Root Cause Analysis"),
+    );
+    expect(synthesisTurn?.message.text.length).toBeLessThanOrEqual(116_000);
+    expect(synthesisTurn?.message.text).toContain("i".repeat(10_000));
+    expect(synthesisTurn?.message.text).toContain("Investigation B report");
+    expect(synthesisTurn?.message.text).toContain("Own-model review B report");
+    expect(harness.getSnapshot().investigationWorkflows[0]!.synthesis.status).toBe("running");
+  });
+
   it("records a refused synthesis prompt as an error without marking synthesis running", async () => {
     const completedWorkflow = makeCompletedInvestigationWorkflow();
     const workflow = makeCompletedInvestigationWorkflow({
