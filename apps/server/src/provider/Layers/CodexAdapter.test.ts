@@ -4847,6 +4847,42 @@ it.effect("charges merged deltas by their text, so tiny-chunk bursts fit a small
   }).pipe(Effect.scoped);
 });
 
+it.effect("keeps a burst of plan deltas in order without exhausting admission", () => {
+  const manager = new FakeCodexManager();
+  return Effect.gen(function* () {
+    const gate = yield* makeGatedAdapter(manager, ["plan-0"]);
+    yield* Effect.gen(function* () {
+      const adapter = yield* CodexAdapter;
+      const collected = yield* collectUntilCompleted(adapter, 1);
+      const base = mergeBase("plan-burst");
+      const parts = Array.from({ length: 2048 }, (_, i) => "Step " + i + "\n");
+      // Switch items and back while the first write is blocked. The plan is shared by turn.
+      for (const [index, delta] of parts.entries()) {
+        manager.emit("event", {
+          ...base,
+          id: asEventId("plan-" + index),
+          kind: "notification",
+          method: "item/plan/delta",
+          itemId: asItemId(index === 1024 ? "other-plan" : "plan"),
+          payload: { delta },
+        });
+        if (index === 0) yield* Deferred.await(gate.entered);
+      }
+      emitTurnCompleted(manager, base, "plan-completed");
+      yield* Deferred.succeed(gate.release, undefined);
+      const events = yield* Fiber.join(collected);
+      assert.equal(manager.interruptTurnImpl.mock.calls.length, 0);
+      assert.ok(!events.some((event) => event.type === "runtime.error"));
+      const plans = events.filter((event) => event.type === "turn.proposed.delta");
+      assert.deepEqual(
+        plans.map((event) => event.itemId),
+        ["plan", "plan", "other-plan", "plan"],
+      );
+      assert.equal(plans.map((event) => event.payload.delta).join(""), parts.join(""));
+    }).pipe(Effect.provide(gate.layer));
+  }).pipe(Effect.scoped);
+});
+
 it.effect("does not merge a delta into a notification whose preparation started", () => {
   const manager = new FakeCodexManager();
   return Effect.gen(function* () {

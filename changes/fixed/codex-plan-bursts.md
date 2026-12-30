@@ -1,0 +1,1 @@
+- Fixed an issue where a burst of text from Codex could interrupt a plan and leave the workflow waiting for history recovery.

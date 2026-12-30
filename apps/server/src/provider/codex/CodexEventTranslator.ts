@@ -403,7 +403,7 @@ export function mergeableContentDelta(
 ): { readonly identity: string; readonly delta: string } | undefined {
   if (
     event.kind !== "notification" ||
-    !CONTENT_DELTA_METHODS.has(event.method) ||
+    (event.method !== "item/plan/delta" && !CONTENT_DELTA_METHODS.has(event.method)) ||
     event.turnId === undefined ||
     event.itemId === undefined
   )
