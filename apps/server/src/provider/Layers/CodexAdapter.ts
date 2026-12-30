@@ -1485,6 +1485,9 @@ export const makeCodexAdapter = (options?: CodexAdapterLiveOptions) =>
               }
               contextSlots!.delete(mergeable.identity);
             }
+            // Plan text is buffered by turn. A different plan item must seal the
+            // previous slot so later text cannot jump ahead of it.
+            if (event.method === "item/plan/delta") openDeltaSlots.delete(key);
           } else if (!diagnosticBatch) {
             openDeltaSlots.delete(key);
           }
