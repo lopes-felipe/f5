@@ -7603,16 +7603,25 @@ export const makeWorkflowService = Effect.gen(function* () {
       }
       for (const { threadId, delivery } of deliveries) {
         if (!delivery || delivery.state === "abandoned") continue;
-        // Acceptance confirms delivery, not success. Only a matching settled Stop
-        // permits a fresh dispatch here. Leave active and unrelated receipts alone.
         const thread = snapshot.threads.find((entry) => entry.id === threadId);
-        if (
-          delivery.state === "accepted" &&
-          thread?.latestTurn?.state === "interrupted" &&
-          delivery.providerTurnId === thread.latestTurn.turnId &&
-          !hasRunningSessionTurn(thread)
-        )
-          continue;
+        const turn = thread?.latestTurn;
+        if (delivery.state === "accepted" && turn && delivery.providerTurnId === turn.turnId) {
+          if (turn.state === "interrupted" && !hasRunningSessionTurn(thread)) continue;
+          // Accepting incomplete history stops the author session but leaves the turn
+          // in error. Waiting on its old receipt would restore authoring with no work.
+          if (
+            turn.state === "error" &&
+            turn.completedAt !== null &&
+            thread?.session?.status === "stopped" &&
+            thread.session.activeTurnId === null &&
+            planningBranches(workflow).some(
+              (branch) =>
+                branch.authorThreadId === threadId &&
+                planningWorkflowBranchFailureStage(branch) === "authoring",
+            )
+          )
+            continue;
+        }
         // A branch that failed while condensing already has its revision saved. An accepted
         // delivery with no turn still running is a settled attempt whose result was unusable,
         // so Retry resets the condense attempts instead of waiting on it.

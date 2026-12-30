@@ -1,0 +1,1 @@
+- Fixed a case where retrying a failed plan after accepting incomplete history showed the author as running without starting a new turn.
