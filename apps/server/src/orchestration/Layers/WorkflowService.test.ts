@@ -14787,6 +14787,63 @@ describe("WorkflowService", () => {
       },
     );
 
+    it("restarts only the timed-out revision after the provider accepted it and stopped", async () => {
+      const { workflow: base, threads } = revisionFixture({
+        statusA: "revised",
+        statusB: "error",
+        contextTokens: 5_000,
+      });
+      const timeout = "Workflow read-only turn timed out after 30 minutes";
+      const workflow = {
+        ...base,
+        branchA: { ...base.branchA, revisionTurnId: "revision-a" },
+        branchB: { ...base.branchB, error: timeout },
+      };
+      const { branchA, branchB } = workflow;
+      const author = branchB.authorThreadId;
+      const { thread } = stoppedWorkflowTurn(author, NOW);
+      const failedThreads = threads.map((entry) =>
+        entry.id === author
+          ? makeThread({
+              ...entry,
+              latestTurn: { ...thread.latestTurn, state: "error" },
+              session: { ...entry.session!, lastError: timeout },
+            })
+          : entry,
+      );
+      harness = await createHarness(makeReadModel({ workflow, threads: failedThreads }), {
+        recheckDelivery: (threadId) =>
+          Effect.succeed({
+            ...makeProviderTurnDelivery(threadId, "accepted"),
+            providerTurnId: thread.latestTurn.turnId,
+            errorCode: null,
+            errorDetail: null,
+            certainty: null,
+          }),
+      });
+
+      await Effect.runPromise(harness.service.retryWorkflow({ workflowId: workflow.id }));
+
+      const starts = harness.dispatched.filter((command) => command.type === "thread.turn.start");
+      expect(starts).toHaveLength(1);
+      expect(starts[0]).toMatchObject({
+        threadId: author,
+        interactionMode: "plan",
+        workflowExecutionProfile: "attended-readonly",
+      });
+      expect(starts[0]!.message.text).toContain(crossReview);
+      expect(starts[0]!.message.text).toContain(selfReview);
+      expect(harness.getSnapshot().planningWorkflows[0]).toMatchObject({
+        branchA,
+        branchB: {
+          status: "revising",
+          error: null,
+          planTurnId: branchB.planTurnId,
+          reviews: branchB.reviews,
+        },
+      });
+    });
+
     it("retries a large plan without resending it while the author thread still holds it", async () => {
       // About 90k characters: rendering it again would breach the 116k message limit.
       const largePlan = "# Original plan\n\n" + "y".repeat(90_000);

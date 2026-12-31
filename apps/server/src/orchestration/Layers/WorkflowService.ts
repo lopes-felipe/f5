@@ -7524,6 +7524,7 @@ export const makeWorkflowService = Effect.gen(function* () {
 
       const updatedAt = new Date().toISOString();
       const failedThreadIds = new Set<ThreadId>();
+      const failedAuthorThreadIds = new Set<ThreadId>();
       if (workflow.readerPass?.status === "error") {
         const threadId =
           workflow.readerPass.errorStage === "reader"
@@ -7535,6 +7536,7 @@ export const makeWorkflowService = Effect.gen(function* () {
       for (const branch of planningBranches(workflow)) {
         const stage = planningWorkflowBranchFailureStage(branch);
         if (stage === "authoring" || stage === "revision") {
+          failedAuthorThreadIds.add(branch.authorThreadId);
           failedThreadIds.add(branch.authorThreadId);
         }
         for (const review of branch.reviews) {
@@ -7607,18 +7609,14 @@ export const makeWorkflowService = Effect.gen(function* () {
         const turn = thread?.latestTurn;
         if (delivery.state === "accepted" && turn && delivery.providerTurnId === turn.turnId) {
           if (turn.state === "interrupted" && !hasRunningSessionTurn(thread)) continue;
-          // Accepting incomplete history stops the author session but leaves the turn
-          // in error. Waiting on its old receipt would restore authoring with no work.
+          // A timeout or accepting incomplete history can stop the author after delivery.
+          // Waiting on that receipt would leave authoring or revision idle after Retry.
           if (
             turn.state === "error" &&
             turn.completedAt !== null &&
             thread?.session?.status === "stopped" &&
             thread.session.activeTurnId === null &&
-            planningBranches(workflow).some(
-              (branch) =>
-                branch.authorThreadId === threadId &&
-                planningWorkflowBranchFailureStage(branch) === "authoring",
-            )
+            failedAuthorThreadIds.has(threadId)
           )
             continue;
         }

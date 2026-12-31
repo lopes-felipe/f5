@@ -1,1 +1,1 @@
-- Fixed a case where retrying a failed plan after accepting incomplete history showed the author as running without starting a new turn.
+- Retrying a failed plan now restarts drafting or revision when the author session stopped after a timeout or incomplete history.
