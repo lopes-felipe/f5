@@ -13995,6 +13995,75 @@ describe("WorkflowService", () => {
     },
   );
 
+  it.each([
+    { session: "stopped", replacement: false, starts: 1 },
+    { session: "stopped", replacement: true, starts: 0 },
+    { session: "running", replacement: false, starts: 0 },
+  ] as const)(
+    "retries an accepted authoring error with a $session session and replacement=$replacement",
+    async ({ session, replacement, starts }) => {
+      const base = makeWorkflow();
+      const author = base.branchA.authorThreadId;
+      const { thread } = stoppedWorkflowTurn(author, NOW);
+      const delivery = {
+        ...makeProviderTurnDelivery(author, "accepted"),
+        providerTurnId: replacement ? TurnId.makeUnsafe("replacement") : thread.latestTurn.turnId,
+        errorCode: null,
+        errorDetail: null,
+        certainty: null,
+      };
+      const workflow = makeWorkflow({
+        templateId: "builtin.planning.dual",
+        templateVersion: 2,
+        selfReviewEnabled: false,
+        branchA: {
+          ...base.branchA,
+          status: "error",
+          errorStage: "authoring",
+          error: "Provider output is incomplete.",
+        },
+        branchB: { ...base.branchB, status: "plan_saved", planTurnId: "saved-b" },
+        merge: {
+          ...base.merge,
+          status: "not_started",
+          threadId: null,
+          turnId: null,
+          approvedPlanId: null,
+        },
+      });
+      const failedAuthor = makeThread({
+        ...thread,
+        interactionMode: "plan",
+        latestTurn: { ...thread.latestTurn, state: "error" },
+        session: {
+          ...thread.session,
+          status: session,
+          activeTurnId: session === "running" ? thread.latestTurn.turnId : null,
+        },
+      });
+      harness = await createHarness(makeReadModel({ workflow, threads: [failedAuthor] }), {
+        recheckDelivery: () => Effect.succeed(delivery),
+      });
+
+      await Effect.runPromise(harness.service.retryWorkflow({ workflowId: workflow.id }));
+
+      const dispatched = turnStartsForThread(harness.dispatched, author);
+      expect(dispatched).toHaveLength(starts);
+      if (starts) {
+        expect(dispatched[0]).toMatchObject({
+          interactionMode: "plan",
+          workflowExecutionProfile: "attended-readonly",
+        });
+      }
+      const retried = harness.getSnapshot().planningWorkflows[0]!;
+      expect(retried.branchA).toMatchObject({ status: "authoring", planTurnId: null });
+      expect(retried.branchB).toEqual(workflow.branchB);
+      expect(
+        turnStartsForThread(harness.dispatched, workflow.branchB!.authorThreadId),
+      ).toHaveLength(0);
+    },
+  );
+
   it("recovers completed accepted authoring instead of creating a duplicate turn", async () => {
     const authorThreadId = ThreadId.makeUnsafe("author-a");
     const acceptedTurnId = TurnId.makeUnsafe("accepted-author-turn");
@@ -14717,6 +14786,63 @@ describe("WorkflowService", () => {
         });
       },
     );
+
+    it("restarts only the timed-out revision after the provider accepted it and stopped", async () => {
+      const { workflow: base, threads } = revisionFixture({
+        statusA: "revised",
+        statusB: "error",
+        contextTokens: 5_000,
+      });
+      const timeout = "Workflow read-only turn timed out after 30 minutes";
+      const workflow = {
+        ...base,
+        branchA: { ...base.branchA, revisionTurnId: "revision-a" },
+        branchB: { ...base.branchB, error: timeout },
+      };
+      const { branchA, branchB } = workflow;
+      const author = branchB.authorThreadId;
+      const { thread } = stoppedWorkflowTurn(author, NOW);
+      const failedThreads = threads.map((entry) =>
+        entry.id === author
+          ? makeThread({
+              ...entry,
+              latestTurn: { ...thread.latestTurn, state: "error" },
+              session: { ...entry.session!, lastError: timeout },
+            })
+          : entry,
+      );
+      harness = await createHarness(makeReadModel({ workflow, threads: failedThreads }), {
+        recheckDelivery: (threadId) =>
+          Effect.succeed({
+            ...makeProviderTurnDelivery(threadId, "accepted"),
+            providerTurnId: thread.latestTurn.turnId,
+            errorCode: null,
+            errorDetail: null,
+            certainty: null,
+          }),
+      });
+
+      await Effect.runPromise(harness.service.retryWorkflow({ workflowId: workflow.id }));
+
+      const starts = harness.dispatched.filter((command) => command.type === "thread.turn.start");
+      expect(starts).toHaveLength(1);
+      expect(starts[0]).toMatchObject({
+        threadId: author,
+        interactionMode: "plan",
+        workflowExecutionProfile: "attended-readonly",
+      });
+      expect(starts[0]!.message.text).toContain(crossReview);
+      expect(starts[0]!.message.text).toContain(selfReview);
+      expect(harness.getSnapshot().planningWorkflows[0]).toMatchObject({
+        branchA,
+        branchB: {
+          status: "revising",
+          error: null,
+          planTurnId: branchB.planTurnId,
+          reviews: branchB.reviews,
+        },
+      });
+    });
 
     it("retries a large plan without resending it while the author thread still holds it", async () => {
       // About 90k characters: rendering it again would breach the 116k message limit.

@@ -1,0 +1,1 @@
+- Retrying a failed plan now restarts drafting or revision when the author session stopped after a timeout or incomplete history.

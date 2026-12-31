@@ -7524,6 +7524,7 @@ export const makeWorkflowService = Effect.gen(function* () {
 
       const updatedAt = new Date().toISOString();
       const failedThreadIds = new Set<ThreadId>();
+      const failedAuthorThreadIds = new Set<ThreadId>();
       if (workflow.readerPass?.status === "error") {
         const threadId =
           workflow.readerPass.errorStage === "reader"
@@ -7535,6 +7536,7 @@ export const makeWorkflowService = Effect.gen(function* () {
       for (const branch of planningBranches(workflow)) {
         const stage = planningWorkflowBranchFailureStage(branch);
         if (stage === "authoring" || stage === "revision") {
+          failedAuthorThreadIds.add(branch.authorThreadId);
           failedThreadIds.add(branch.authorThreadId);
         }
         for (const review of branch.reviews) {
@@ -7603,16 +7605,21 @@ export const makeWorkflowService = Effect.gen(function* () {
       }
       for (const { threadId, delivery } of deliveries) {
         if (!delivery || delivery.state === "abandoned") continue;
-        // Acceptance confirms delivery, not success. Only a matching settled Stop
-        // permits a fresh dispatch here. Leave active and unrelated receipts alone.
         const thread = snapshot.threads.find((entry) => entry.id === threadId);
-        if (
-          delivery.state === "accepted" &&
-          thread?.latestTurn?.state === "interrupted" &&
-          delivery.providerTurnId === thread.latestTurn.turnId &&
-          !hasRunningSessionTurn(thread)
-        )
-          continue;
+        const turn = thread?.latestTurn;
+        if (delivery.state === "accepted" && turn && delivery.providerTurnId === turn.turnId) {
+          if (turn.state === "interrupted" && !hasRunningSessionTurn(thread)) continue;
+          // A timeout or accepting incomplete history can stop the author after delivery.
+          // Waiting on that receipt would leave authoring or revision idle after Retry.
+          if (
+            turn.state === "error" &&
+            turn.completedAt !== null &&
+            thread?.session?.status === "stopped" &&
+            thread.session.activeTurnId === null &&
+            failedAuthorThreadIds.has(threadId)
+          )
+            continue;
+        }
         // A branch that failed while condensing already has its revision saved. An accepted
         // delivery with no turn still running is a settled attempt whose result was unusable,
         // so Retry resets the condense attempts instead of waiting on it.
