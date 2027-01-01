@@ -1,0 +1,1 @@
+- `bun run perf:server` no longer reports a terminal history mismatch when reopening a terminal adds the expected input mode reset sequence.

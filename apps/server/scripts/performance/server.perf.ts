@@ -11,7 +11,12 @@ import { Effect, Layer, ManagedRuntime, Stream } from "effect";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { expect, it, vi } from "vitest";
-import { CommandId, ThreadId, PROVIDER_SEND_TURN_MAX_IMAGE_BYTES } from "@t3tools/contracts";
+import {
+  CommandId,
+  ThreadId,
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+  TERMINAL_HISTORY_MAX_BYTES,
+} from "@t3tools/contracts";
 import {
   prepareAttachmentIngress,
   persistPreparedAttachmentIngress,
@@ -28,6 +33,7 @@ import { OrchestrationEventStore } from "../../src/persistence/Services/Orchestr
 import { OrchestrationEventStoreLive } from "../../src/persistence/Layers/OrchestrationEventStore.ts";
 import { makeSqlitePersistenceLive } from "../../src/persistence/Layers/Sqlite.ts";
 import { TerminalManagerRuntime } from "../../src/terminal/Layers/Manager.ts";
+import { neutralizeInheritedHistory } from "../../src/terminal/historyPersistence.ts";
 import type { PtyProcess, PtyExitEvent } from "../../src/terminal/Services/PTY.ts";
 import { measureAssistantStream, measureReadModelMemory } from "./assistantStream.ts";
 import {
@@ -149,8 +155,10 @@ it("records server component performance with deterministic workloads", async ()
   };
   const directory = mkdtempSync(path.join(tmpdir(), "f5-performance-"));
   const processes: FixturePty[] = [];
+  const historyLineLimit = 5_000;
   const terminals = new TerminalManagerRuntime({
     logsDir: path.join(directory, "terminals"),
+    historyLineLimit,
     shellResolver: () => process.execPath,
     ptyAdapter: {
       spawn: () => {
@@ -223,7 +231,18 @@ it("records server component performance with deterministic workloads", async ()
     report.observations.push(maximumObservation("terminal.historyBytes", peak, 4 * 1024 * 1024));
     const historyDigest = (history: string) => createHash("sha256").update(history).digest("hex");
     const expectedHistories = await Promise.all(
-      inputs.map(async (input) => historyDigest((await terminals.open(input)).history)),
+      inputs.map(async (input) => {
+        const { history } = await terminals.open(input);
+        // Cold opens reset input modes after ANSI output. The fixture leaves room
+        // for the reset, and the capped plain-text history needs no suffix.
+        const restored = neutralizeInheritedHistory(
+          history,
+          historyLineLimit,
+          TERMINAL_HISTORY_MAX_BYTES,
+        );
+        expect(restored.startsWith(history)).toBe(true);
+        return historyDigest(restored);
+      }),
     );
     report.measurements["terminal.persist-reconnect-20"] = await measure(async () => {
       for (const input of inputs) await terminals.close(input);
